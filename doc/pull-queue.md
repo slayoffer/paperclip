@@ -8,8 +8,8 @@ Status changes, assignment changes, dependency changes, and interaction answers 
 The server's delivery coordinator reconciles missed events and startup state.
 
 A ready task has `todo` or `backlog` status, resolved dependencies, and no pending interaction or scheduled monitor.
-A dependency resolves when its task reaches `done`. A cancelled dependency remains unresolved.
-A completed dependency with a workspace still requires successful workspace finalization.
+Dependencies resolve when their tasks reach `done` or `cancelled`.
+Workspace finalization can still hold a dependent while its blocker's workspace operation is active.
 The queue orders tasks by priority, creation time, and identifier.
 It excludes conversation tasks, inactive companies, and paused agents.
 
