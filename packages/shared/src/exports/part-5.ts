@@ -30,6 +30,7 @@ export {
   MAX_TASK_DRAIN_TTL_MS,
   DEFAULT_OWNED_TASK_DRAIN_TTL_MS,
   stopTaskDrainRequestSchema,
+  type StopTaskDrainRequest,
   taskDrainLeaseSchema,
   type TaskDrainLease,
   startTaskDrainRequestSchema,

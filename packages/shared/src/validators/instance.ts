@@ -150,6 +150,8 @@ export const stopTaskDrainRequestSchema = z.object({
   leaseId: z.string().uuid(),
 }).strict();
 
+export type StopTaskDrainRequest = z.infer<typeof stopTaskDrainRequestSchema>;
+
 export const taskDrainLeaseSchema = z.object({
   leaseId: z.string().uuid(),
   ownerId: z.string().min(1),

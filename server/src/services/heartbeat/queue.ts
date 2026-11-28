@@ -1,4 +1,5 @@
 import { taskDrainBlocksAdmission } from "../task-drain.js";
+import { boundRunIssueId } from "../run-task-binding.js";
 import { issueOwnerParkingReason } from "../issue-owner-parking.js";
 import { getProcessRunningRunsCap } from "../instance-run-cap.js";
 import { ownerRecoveryResumeEnabled } from "../recovery/owner-resume.js";
@@ -1690,12 +1691,17 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
   async function releaseRunClaimedJustBeforeSuppression(runId: string) {
     const now = new Date();
     await db.transaction(async (tx) => {
-      const [candidate] = await tx.select({ companyId: heartbeatRuns.companyId, contextSnapshot: heartbeatRuns.contextSnapshot })
+      const [candidate] = await tx.select({
+        companyId: heartbeatRuns.companyId,
+        issueId: heartbeatRuns.issueId,
+        nativeIssueId: heartbeatRuns.nativeIssueId,
+        contextSnapshot: heartbeatRuns.contextSnapshot,
+      })
         .from(heartbeatRuns).where(and(eq(heartbeatRuns.id, runId), eq(heartbeatRuns.status, "running"))).for("update");
       if (!candidate) return;
       await notifyDeliveryWork(tx, DELIVERY_QUEUES.agentTimers);
       await notifyChatRunMilestones(tx, { companyId: candidate.companyId, runId,
-        issueId: readNonEmptyString(parseObject(candidate.contextSnapshot).issueId) ?? undefined });
+        issueId: boundRunIssueId(candidate) ?? undefined });
       const released = await tx
         .update(heartbeatRuns)
         .set({
@@ -1718,8 +1724,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           .where(and(eq(agentWakeupRequests.id, released.wakeupRequestId), ne(agentWakeupRequests.status, "cancelled")));
       }
 
-      const context = parseObject(released.contextSnapshot);
-      const issueId = readNonEmptyString(context.issueId);
+      const issueId = boundRunIssueId(released);
       if (issueId) {
         await tx
           .update(issues)

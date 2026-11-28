@@ -4,6 +4,7 @@ import { resolveOwnerSession, ownerSessionEngineEligible, shouldResetOwnerSessio
 import { hasWorkspaceRestoreFailure } from "@paperclipai/shared";
 import { copyLegacyRestartProviderState } from "./legacy-restart-provider-state.js";
 import { taskDrainService } from "./task-drain.js";
+import { isRunnerReattachment } from "./heartbeat-task-drain-admission.js";
 import { issueOwnerParkingReason } from "./issue-owner-parking.js";
 import { markLegacyRestartBoundary, readLegacyRestartCheckpoint, saveLegacyRestartCheckpoint, saveLegacyRestartProviderHome, recordLegacyRestartFallback, restartSuspendedLegacyRuns, type LegacyRestartCheckpoint } from "./legacy-restart-recovery.js";
 import { registerHeldPreparationResumer } from "./interrupted-preparation-hold-settlement.js";
@@ -1918,9 +1919,10 @@ export function heartbeatService(
     const attemptStartedAtMs = Date.now();
     let attestedQuestionResponseAtMs: number | null = null;
     const suppression = await getSchedulingSuppression();
-    const reattachingRunner = runOptions.nativeRestartRecovery?.kind === "reattach_existing_runner" ||
-      runOptions.nativeRestartRecovery?.kind === "reattach_remote_runner";
-    const admittedRestart = reattachingRunner || Boolean(runOptions.legacyRestartRecovery || runOptions.nativeRestartRecovery);
+    const reattachingRunner = isRunnerReattachment(runOptions.nativeRestartRecovery);
+    // A native restart that launches a runner needs admission. Reattaching
+    // an existing runner only observes work already admitted before the drain.
+    const admittedRestart = reattachingRunner || Boolean(runOptions.legacyRestartRecovery);
     const admittedBeforeDrain = admittedRestart && suppression.reason === "task_drain" && !isControllerLeaseQuiesced();
     if (suppression.suppressed && !admittedBeforeDrain) {
       if (runOptions.nativeLeaseOwner || runOptions.nativeRestartRecovery || runOptions.legacyRestartRecovery) return;
