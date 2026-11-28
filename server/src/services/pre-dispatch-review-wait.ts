@@ -66,10 +66,23 @@ export function isPreDispatchReviewWait(
     (finalResponseWait || (run.controllerBootId === null && run.controllerLeaseExpiresAt === null && run.executionStage === null));
 }
 
+/** The dispatch gate cancelled this attempt before an executor claimed it. */
+export function isPreDispatchDependencyWait(run: Run): boolean {
+  return run.runtimeMode === "legacy" && run.status === "cancelled" &&
+    run.errorCode === "issue_dependencies_blocked" &&
+    (run.scheduledRetryAt !== null ||
+      (run.resultJson?.stopReason === run.errorCode && run.resultJson?.timeoutSource === "stale_queued_run_gate")) &&
+    run.resultJson?.workspaceRestoreFailure !== "restore_unsafe_archive" &&
+    !hasRequiredWorkspaceRecovery(run.resultJson) &&
+    [run.startedAt, run.runtimeModeResolvedAt, run.processPid, run.processGroupId, run.processStartedAt,
+      run.nativeIssueId, run.nativeSessionId, run.sessionIdAfter, run.controllerBootId,
+      run.controllerLeaseExpiresAt, run.executionStage].every(value => value === null);
+}
+
 /** The row receipt is a candidate, not permission to discard conflicting
  * retained execution or cleanup evidence. Historical false holds must be
  * checked against the same evidence that gates explicit user admission. */
-export async function isPreDispatchReviewWaitVerified(db: Db, run: Run): Promise<boolean> {
+export async function isPreDispatchWaitVerified(db: Pick<Db, "select">, run: Run): Promise<boolean> {
   if (run.runtimeMode === "legacy" && run.status === "cancelled" && run.finishedAt !== null &&
       staleDispatchErrorCodes.some(errorCode => errorCode === run.errorCode) &&
       [run.startedAt, run.runtimeModeResolvedAt, run.processPid, run.processGroupId, run.processStartedAt,
@@ -81,7 +94,7 @@ export async function isPreDispatchReviewWaitVerified(db: Db, run: Run): Promise
     )).limit(1);
     if (unstarted) return true;
   }
-  if (!isPreDispatchReviewWait(run)) return false;
+  if (!isPreDispatchReviewWait(run) && !isPreDispatchDependencyWait(run)) return false;
   const [coordinator] = await db.select({ id: nativeRunFinalizations.runId }).from(nativeRunFinalizations).where(and(
     eq(nativeRunFinalizations.companyId, run.companyId), eq(nativeRunFinalizations.runId, run.id),
   )).limit(1);

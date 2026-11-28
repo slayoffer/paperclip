@@ -3,6 +3,8 @@ import { notifyNativeResultCommit } from "./native-result-commit-notifications.j
 import { notifyNativeWorkspaceFinalization } from "./native-workspace-finalization-notifications.js";
 import { notifyNativeStatusReassessment } from "./native-status-reassessment-notifications.js";
 import { notifyTerminalWorkspaceWork } from "./terminal-workspace-work.js";
+import { withWorkspaceFinalizationActivity } from "./workspace-finalization-activity.js";
+export { isNativeWorkspaceFinalizationOperationActive } from "./workspace-finalization-activity.js";
 import { randomUUID } from "node:crypto";
 import type { Db } from "@paperclipai/db";
 import { workspaceOperations } from "@paperclipai/db";
@@ -149,22 +151,6 @@ const liveWorkspaceFinalizeOperationIds = new Set<string>();
 
 export function isWorkspaceFinalizeOperationLive(operationId: string): boolean {
   return liveWorkspaceFinalizeOperationIds.has(operationId);
-}
-
-type NativeFinalizationActivityScope = {
-  operationId: string;
-  companyId: string;
-  runId: string;
-  issueId: string;
-};
-// Presentation-only positive proof. Persisted running rows can outlive a crash;
-// this registry only exists while this process awaits the actual export callback.
-const liveNativeFinalizationOperations = new Map<string, NativeFinalizationActivityScope>();
-
-export function isNativeWorkspaceFinalizationOperationActive(scope: NativeFinalizationActivityScope): boolean {
-  const active = liveNativeFinalizationOperations.get(scope.operationId);
-  return Boolean(active && active.companyId === scope.companyId
-    && active.runId === scope.runId && active.issueId === scope.issueId);
 }
 
 /**
@@ -744,22 +730,10 @@ export function workspaceOperationService(db: Db) {
           };
 
           const timeoutMs = recordInput.timeoutMs ?? defaultRuntimeControlTimeoutMs(runtimeControlAction);
-          const runWithActivity = async () => {
-            const nativeFinalization = recordInput.phase === "workspace_finalize"
-              && recordInput.metadata?.owningService === "native_workspace_finalizer"
-              && input.heartbeatRunId && input.issueId;
-            if (nativeFinalization) liveNativeFinalizationOperations.set(id, {
-              operationId: id, companyId: input.companyId,
-              runId: input.heartbeatRunId!, issueId: input.issueId!,
-            });
-            try {
-              return await recordInput.run(reportProgress);
-            } finally {
-              // Join the underlying callback, even if the recorder's timeout
-              // already fired. A deadline cannot prove physical export stopped.
-              liveNativeFinalizationOperations.delete(id);
-            }
-          };
+          const runWithActivity = () => withWorkspaceFinalizationActivity({
+            operationId: id, companyId: input.companyId, runId: input.heartbeatRunId,
+            issueId: input.issueId, phase: recordInput.phase, metadata: recordInput.metadata,
+          }, () => recordInput.run(reportProgress));
           const settle = async () => {
             if (!timeoutMs || timeoutMs <= 0) return await runWithActivity();
             const timeout = new Promise<never>((_resolve, reject) => {

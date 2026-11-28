@@ -53,6 +53,16 @@ import { notifyChatPublicationWork } from "./chat-work-notifications.js";
 import { notifyTerminalWorkspaceWork } from "./terminal-workspace-work.js";
 import { requestRestorePointDeletion } from "./git-restore-point-ledger.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
+import { PgTransaction } from "drizzle-orm/pg-core";
+import { listIssueDependencyReadinessMap as readDependencyReadinessMap, type IssueDependencyReadiness } from "./issue-dependency-readiness.js";
+import { createIssueBlockerAttention, createIssueDependencyReadiness, listUnresolvedBlockerDetails } from "./issue-blocker-details.js";
+import { assertRealBlockedWait, blockedStateIntegrityEnabled, blockerIsResolved } from "./blocked-state-integrity.js";
+import { preserveBridgeHolds, releaseResolvedBlockedDependents } from "./blocked-dependency-release.js";
+import { assertAssigneeExternalWait } from "./external-wait.js";
+import { releaseReadyDependencyWait } from "./issue-dependency-release.js";
+import { listWakeableBlockedDependents } from "./issue-wakeable-dependents.js";
+import { executeIssuePostCommitActions, type IssuePostCommitAction } from "./issue-post-commit-actions.js";
+import { getWakeableParentAfterChildCompletion } from "./issue-parent-completion.js";
 import { recordChatHandoff, recordAcceptedChatHandoff, lockAcceptedChatHandoffSource, recordChatCompletion, existingChatCompletionReply, acknowledgeChatCompletionReply } from "./chat-completion-delivery.js";
 import { mirrorSlackBoardComment, slackBoardReplyBindings } from "./slack-board-messages.js";
 import { agentRunWritesRevoked, assertAgentRunWriteAllowed } from "../agent-run-cancellation.js";
@@ -313,8 +323,6 @@ export const ISSUE_SUBTREE_DIAGNOSTICS_MAX_WAKE_REQUESTS_PER_NODE = 5;
 export const ISSUE_SUBTREE_DIAGNOSTICS_MAX_ACTIVITY_RECORDS_PER_NODE = 5;
 const ISSUE_LIST_RELATED_QUERY_CHUNK_SIZE = 500;
 export const MAX_CHILD_ISSUES_CREATED_BY_HELPER = 25;
-const MAX_CHILD_COMPLETION_SUMMARIES = 20;
-const CHILD_COMPLETION_SUMMARY_BODY_MAX_CHARS = 500;
 // Non-human author sentinels that agents post under. These ARE eligible for
 // agent-attribution derivation even though `local-board` is also materialized
 // as a row in the `user` table (it is the implicit board admin). Genuine human
@@ -334,47 +342,8 @@ const ISSUE_WAKE_DIAGNOSTICS_ACTIVITY_ACTIONS = [
   "issue.tree_hold_wakeup_deferred",
 ] as const;
 
-export type IssuePostCommitAction = {
-  type: "cancel_native_question_run";
-  runId: string;
-  issueId: string;
-  issueStatus: string;
-};
-
-/** Execute side effects that must never run before the issue transaction commits. */
-export async function executeIssuePostCommitActions(
-  db: Db,
-  actions: readonly IssuePostCommitAction[],
-): Promise<void> {
-  if (actions.length === 0) return;
-  const { heartbeatService } = await import("./heartbeat.js");
-  const heartbeat = heartbeatService(db);
-  const cancelledRunIds = new Set<string>();
-  for (const action of actions) {
-    if (cancelledRunIds.has(action.runId)) continue;
-    cancelledRunIds.add(action.runId);
-    try {
-      await heartbeat.cancelRun(
-        action.runId,
-        "Task closed while waiting for operator input",
-        {
-          resultJson: {
-            cancelledByIssueStatus: action.issueStatus,
-            cancelledIssueId: action.issueId,
-          },
-        },
-      );
-    } catch (err) {
-      // The durable marker written by the issue transaction remains available
-      // to startup and periodic recovery. Do not report a post-commit failure
-      // as though the already-committed issue transition had rolled back.
-      logger.warn(
-        { err, runId: action.runId, issueId: action.issueId },
-        "native question cancellation deferred to recovery sweep",
-      );
-    }
-  }
-}
+export { executeIssuePostCommitActions, type IssuePostCommitAction } from "./issue-post-commit-actions.js";
+export type { IssueDependencyReadiness } from "./issue-dependency-readiness.js";
 
 function wakeRequestTargetsIssue(issueId: string) {
   return sql`(
@@ -1966,6 +1935,7 @@ type IssueWithLabels = IssueRow & {
   labels: IssueLabelRow[];
   labelIds: string[];
   watchdog?: IssueWatchdogSummary | null;
+  dependencyReadiness?: IssueDependencyReadiness;
 };
 type IssueWithLabelsAndRun = IssueWithLabels & {
   activeRun: IssueActiveRunRow | null;
@@ -2155,27 +2125,7 @@ type IssueSubtreeDiagnosticsActivityResultRow =
   IssueSubtreeDiagnosticsActivityRow & {
     rowNumber: number | string;
   };
-export type IssueDependencyReadiness = {
-  issueId: string;
-  blockerIssueIds: string[];
-  unresolvedBlockerIssueIds: string[];
-  unresolvedBlockerCount: number;
-  /** Blockers whose status is `done` but whose execution workspace has not yet finalized. */
-  pendingFinalizeBlockerIssueIds: string[];
-  allBlockersDone: boolean;
-  isDependencyReady: boolean;
-};
-export type ChildIssueCompletionSummary = {
-  id: string;
-  identifier: string | null;
-  title: string;
-  status: string;
-  priority: string;
-  assigneeAgentId: string | null;
-  assigneeUserId: string | null;
-  updatedAt: Date;
-  summary: string | null;
-};
+export type { ChildIssueCompletionSummary } from "./issue-parent-completion.js";
 
 function sameRunLock(checkoutRunId: string | null, actorRunId: string | null) {
   if (actorRunId) return checkoutRunId === actorRunId;
@@ -2206,17 +2156,6 @@ function chunkList<T>(values: T[], size: number): T[][] {
     chunks.push(values.slice(index, index + size));
   }
   return chunks;
-}
-
-function truncateInlineSummary(
-  value: string | null | undefined,
-  maxChars = CHILD_COMPLETION_SUMMARY_BODY_MAX_CHARS,
-) {
-  const normalized = value?.trim();
-  if (!normalized) return null;
-  return normalized.length > maxChars
-    ? `${normalized.slice(0, Math.max(0, maxChars - 15)).trimEnd()} [truncated]`
-    : normalized;
 }
 
 function truncateByCodePoint(value: string, maxChars: number): string {
@@ -2458,20 +2397,6 @@ async function findAcceptedPlanDocumentInteraction(
   return null;
 }
 
-function createIssueDependencyReadiness(
-  issueId: string,
-): IssueDependencyReadiness {
-  return {
-    issueId,
-    blockerIssueIds: [],
-    unresolvedBlockerIssueIds: [],
-    unresolvedBlockerCount: 0,
-    pendingFinalizeBlockerIssueIds: [],
-    allBlockersDone: true,
-    isDependencyReady: true,
-  };
-}
-
 /**
  * Returns the set of execution-workspace ids whose most recent workspace operation
  * is NOT a successful `workspace_finalize`. These workspaces have either an in-flight
@@ -2608,21 +2533,9 @@ async function listPendingFinalizeBlockerIssueIds(
   dbOrTx: Pick<Db, "select">,
   companyId: string,
   blockerWorkspacePairs: Array<{ blockerIssueId: string; executionWorkspaceId: string }>,
-  lockSources = false,
 ): Promise<Set<string>> {
   const pending = new Set<string>();
   const pairs = [...new Map(blockerWorkspacePairs.map(pair => [`${pair.blockerIssueId}:${pair.executionWorkspaceId}`, pair])).values()];
-  if (lockSources) {
-    const workspaceIds = [...new Set(pairs.map(pair => pair.executionWorkspaceId))];
-    for (const chunk of chunkList(workspaceIds, ISSUE_LIST_RELATED_QUERY_CHUNK_SIZE)) {
-      await dbOrTx.select({ id: executionWorkspaces.id }).from(executionWorkspaces)
-        .where(and(eq(executionWorkspaces.companyId, companyId), inArray(executionWorkspaces.id, chunk)))
-        .for("update", { noWait: true });
-      await dbOrTx.select({ id: workspaceOperations.id }).from(workspaceOperations)
-        .where(and(eq(workspaceOperations.companyId, companyId), inArray(workspaceOperations.executionWorkspaceId, chunk)))
-        .for("share", { noWait: true });
-    }
-  }
   // Each pair occurs in both the source and the workspace scope.
   for (const chunk of chunkList(pairs, ISSUE_LIST_RELATED_QUERY_CHUNK_SIZE / 2)) {
     const values = sql.join(chunk.map(pair => sql`(${pair.blockerIssueId}::uuid, ${pair.executionWorkspaceId}::uuid)`), sql`, `);
@@ -2724,156 +2637,58 @@ async function listIssueDependencyReadinessMap(
   lockSources = false,
   proposedBlockers?: { issueId: string; blockerIssueIds: string[] },
 ) {
-  const uniqueIssueIds = [...new Set(issueIds.filter(Boolean))];
-  const readinessMap = new Map<string, IssueDependencyReadiness>();
-  for (const issueId of uniqueIssueIds) {
-    readinessMap.set(issueId, createIssueDependencyReadiness(issueId));
-  }
-  if (uniqueIssueIds.length === 0) return readinessMap;
-  if (proposedBlockers?.blockerIssueIds.length === 0) return readinessMap;
-
-  const blockerQuery = proposedBlockers
-    ? dbOrTx
-        .select({
-          issueId: sql<string>`${proposedBlockers.issueId}::uuid`,
-          blockerIssueId: issues.id,
-          blockerStatus: issues.status,
-          blockerExecutionWorkspaceId: issues.executionWorkspaceId,
-        })
-        .from(issues)
-        .where(and(
-          eq(issues.companyId, companyId),
-          inArray(issues.id, [...new Set(proposedBlockers.blockerIssueIds)]),
-        ))
-    : dbOrTx
-        .select({
-          issueId: issueRelations.relatedIssueId,
-          blockerIssueId: issueRelations.issueId,
-          blockerStatus: issues.status,
-          blockerExecutionWorkspaceId: issues.executionWorkspaceId,
-        })
-        .from(issueRelations)
-        .innerJoin(issues, eq(issueRelations.issueId, issues.id))
-        .where(and(
-          eq(issueRelations.companyId, companyId),
-          eq(issueRelations.type, "blocks"),
-          inArray(issueRelations.relatedIssueId, uniqueIssueIds),
-        ));
-
-  const blockerRows = await (lockSources ? blockerQuery.for("update", { noWait: true }) : blockerQuery);
-
-  // Collect issue/workspace pairs of "done" blockers — these are the only ones
-  // subject to the workspace-finalize barrier. Blockers that aren't done already
-  // mark the dependent as not-ready and don't need a finalize check.
-  const doneBlockerWorkspacePairs: Array<{
-    blockerIssueId: string;
-    executionWorkspaceId: string;
-  }> = [];
-  for (const row of blockerRows) {
-    if (row.blockerStatus === "done" && row.blockerExecutionWorkspaceId) {
-      doneBlockerWorkspacePairs.push({
-        blockerIssueId: row.blockerIssueId,
-        executionWorkspaceId: row.blockerExecutionWorkspaceId,
-      });
+  // Keep the 1117 source locks for admission checks. All callers then use the
+  // same readiness decision as release processing and the recovery sweep.
+  if (lockSources && issueIds.length > 0) {
+    const blockerScope = proposedBlockers
+      ? dbOrTx.select({ status: issues.status, issueId: issues.id, workspaceId: issues.executionWorkspaceId })
+          .from(issues)
+          .where(and(eq(issues.companyId, companyId), inArray(issues.id, [...new Set(proposedBlockers.blockerIssueIds)])))
+      : dbOrTx.select({ status: issues.status, issueId: issues.id, workspaceId: issues.executionWorkspaceId })
+          .from(issueRelations)
+          .innerJoin(issues, eq(issueRelations.issueId, issues.id))
+          .where(and(eq(issueRelations.companyId, companyId), eq(issues.companyId, companyId),
+            eq(issueRelations.type, "blocks"), inArray(issueRelations.relatedIssueId, [...new Set(issueIds)])));
+    const lockedBlockers = await blockerScope.for("update", { noWait: true });
+    const workspaceIds = [...new Set(lockedBlockers.flatMap((blocker) =>
+      (blocker.status === "done" || blocker.status === "cancelled") && blocker.workspaceId
+        ? [blocker.workspaceId]
+        : [],
+    ))];
+    for (const chunk of chunkList(workspaceIds, ISSUE_LIST_RELATED_QUERY_CHUNK_SIZE)) {
+      await dbOrTx.select({ id: executionWorkspaces.id }).from(executionWorkspaces)
+        .where(and(eq(executionWorkspaces.companyId, companyId), inArray(executionWorkspaces.id, chunk)))
+        .for("update", { noWait: true });
+      await dbOrTx.select({ id: workspaceOperations.id }).from(workspaceOperations)
+        .where(and(eq(workspaceOperations.companyId, companyId), inArray(workspaceOperations.executionWorkspaceId, chunk)))
+        .for("share", { noWait: true });
     }
   }
-  const pendingFinalizeBlockerIssueIds =
-    await listPendingFinalizeBlockerIssueIds(
-      dbOrTx,
-      companyId,
-      doneBlockerWorkspacePairs,
-      lockSources,
-    );
-
-  for (const row of blockerRows) {
-    const current =
-      readinessMap.get(row.issueId) ??
-      createIssueDependencyReadiness(row.issueId);
-    current.blockerIssueIds.push(row.blockerIssueId);
-    // Only done blockers resolve dependents; cancelled blockers stay unresolved
-    // until an operator removes or replaces the blocker relationship explicitly.
-    if (row.blockerStatus !== "done") {
-      current.unresolvedBlockerIssueIds.push(row.blockerIssueId);
-      current.unresolvedBlockerCount += 1;
-      current.allBlockersDone = false;
-      current.isDependencyReady = false;
-    } else if (
-      row.blockerExecutionWorkspaceId &&
-      pendingFinalizeBlockerIssueIds.has(row.blockerIssueId)
-    ) {
-      // Workspace-finalize barrier: the blocker's most recent run on its
-      // execution workspace hasn't recorded a successful workspace_finalize.
-      // Treat the dependent as not-ready until sync-back lands (or the run
-      // finalizes); a subsequent finalize wake will re-evaluate readiness.
-      // `allBlockersDone` is cleared too so that callers using it as a
-      // proxy for "this dependent can proceed" still see the gate.
-      current.unresolvedBlockerIssueIds.push(row.blockerIssueId);
-      current.unresolvedBlockerCount += 1;
-      current.pendingFinalizeBlockerIssueIds.push(row.blockerIssueId);
-      current.allBlockersDone = false;
-      current.isDependencyReady = false;
-    }
-    readinessMap.set(row.issueId, current);
-  }
-
-  return readinessMap;
+  return readDependencyReadinessMap(dbOrTx, companyId, issueIds, proposedBlockers);
 }
 
-async function listUnresolvedBlockerDetails(
+async function assertIssueReadyToStart(
   dbOrTx: Pick<Db, "select">,
   companyId: string,
-  unresolvedBlockerIssueIds: string[],
-  pendingFinalizeBlockerIssueIds: string[] = [],
+  issueId: string,
+  requestedBlockers?: string[],
+  lockSources = false,
 ) {
-  if (unresolvedBlockerIssueIds.length === 0) return [];
-  const pendingFinalizeIds = new Set(pendingFinalizeBlockerIssueIds);
-  const rows = await dbOrTx
-    .select({
-      issueId: issues.id,
-      identifier: issues.identifier,
-      title: issues.title,
-    })
-    .from(issues)
-    .where(
-      and(
-        eq(issues.companyId, companyId),
-        inArray(issues.id, unresolvedBlockerIssueIds),
-      ),
-    );
-  const rowsById = new Map(rows.map((row) => [row.issueId, row]));
-  return unresolvedBlockerIssueIds.map((issueId) => {
-    const row = rowsById.get(issueId);
-    return {
-      issueId,
-      identifier: row?.identifier ?? null,
-      title: row?.title ?? null,
-      reason: pendingFinalizeIds.has(issueId)
-        ? ("pending_finalize" as const)
-        : ("not_done" as const),
-    };
+  const proposed = requestedBlockers === undefined ? undefined : {
+    issueId,
+    blockerIssueIds: await preserveBridgeHolds(dbOrTx, companyId, issueId, requestedBlockers),
+  };
+  const readiness = (await listIssueDependencyReadinessMap(dbOrTx, companyId, [issueId], lockSources, proposed)).get(issueId);
+  const unresolvedBlockerIssueIds = readiness?.unresolvedBlockerIssueIds ?? [];
+  if (unresolvedBlockerIssueIds.length === 0) return;
+  throw unprocessable("Issue is blocked by unresolved blockers", {
+    unresolvedBlockerIssueIds,
+    unresolvedBlockers: await listUnresolvedBlockerDetails(
+      dbOrTx, companyId, unresolvedBlockerIssueIds, readiness?.pendingFinalizeBlockerIssueIds,
+    ),
   });
 }
 
-async function listUnresolvedBlockerIssueIds(
-  dbOrTx: Pick<Db, "select">,
-  companyId: string,
-  blockerIssueIds: string[],
-) {
-  const uniqueBlockerIssueIds = [...new Set(blockerIssueIds.filter(Boolean))];
-  if (uniqueBlockerIssueIds.length === 0) return [];
-  return dbOrTx
-    .select({ id: issues.id })
-    .from(issues)
-    .where(
-      and(
-        eq(issues.companyId, companyId),
-        inArray(issues.id, uniqueBlockerIssueIds),
-        // Cancelled blockers intentionally remain unresolved until the relation changes.
-        ne(issues.status, "done"),
-      ),
-    )
-    .then((rows) => rows.map((row) => row.id));
-}
 async function getProjectDefaultGoalId(
   db: ProjectGoalReader,
   companyId: string,
@@ -3608,27 +3423,6 @@ async function liveDescendantCountMapForIssues(
   return map;
 }
 
-function createIssueBlockerAttention(
-  input: Partial<IssueBlockerAttention> = {},
-): IssueBlockerAttention {
-  return {
-    state: input.state ?? "none",
-    reason: input.reason ?? null,
-    unresolvedBlockerCount: input.unresolvedBlockerCount ?? 0,
-    coveredBlockerCount: input.coveredBlockerCount ?? 0,
-    stalledBlockerCount: input.stalledBlockerCount ?? 0,
-    attentionBlockerCount: input.attentionBlockerCount ?? 0,
-    pendingFinalizeBlockerIssueIds: input.pendingFinalizeBlockerIssueIds ?? [],
-    sampleBlockerIdentifier: input.sampleBlockerIdentifier ?? null,
-    sampleStalledBlockerIdentifier:
-      input.sampleStalledBlockerIdentifier ?? null,
-    blockingTreeLive: input.blockingTreeLive ?? false,
-    directBlockerIssueId: input.directBlockerIssueId ?? null,
-    terminalBlockerIssueId: input.terminalBlockerIssueId ?? null,
-    terminalBlocker: input.terminalBlocker ?? null,
-  };
-}
-
 function blockerSampleIdentifier(
   node: IssueBlockerAttentionNode | null | undefined,
 ) {
@@ -3858,12 +3652,13 @@ async function readIssueBlockerAttentionBatch(
   companyId: string,
   issueRows: IssueBlockerAttentionInputNode[],
 ) {
+  const integrity = blockedStateIntegrityEnabled();
   const roots = issueRows.filter(
-    (row) => row.companyId === companyId && row.status === "blocked",
+    (row) => row.companyId === companyId && (integrity || row.status === "blocked"),
   );
   const attentionMap = new Map<string, IssueBlockerAttention>();
   for (const row of issueRows) {
-    if (row.status !== "blocked") {
+    if (!integrity && row.status !== "blocked") {
       attentionMap.set(row.id, createIssueBlockerAttention());
     }
   }
@@ -3961,7 +3756,7 @@ async function readIssueBlockerAttentionBatch(
             or(ne(explicitBlocker.status, "done"), pendingFinalizeBlockerCondition(companyId, sql`${explicitBlocker.id}`, sql`${explicitBlocker.executionWorkspaceId}`)),
           ),
         ).limit(rowLimit);
-      const childRowsPromise: Promise<IssueBlockerAttentionQueryRow[]> = dbOrTx
+      const childRowsPromise: Promise<IssueBlockerAttentionQueryRow[]> = integrity ? Promise.resolve([]) : dbOrTx
         .select({
           issueId: issues.parentId,
           blockerIssueId: issues.id,
@@ -4000,7 +3795,7 @@ async function readIssueBlockerAttentionBatch(
       let complete = explicitBlockerRows.length < rowLimit && childRows.length < rowLimit;
       const unresolvedExplicitBlockerRows = explicitBlockerRows.filter(
         (row) =>
-          row.status !== "done" ||
+          !blockerIsResolved(row.status) ||
           pendingFinalizeBlockerIssueIds.has(row.blockerIssueId),
       );
       for (const row of [...unresolvedExplicitBlockerRows, ...childRows]) {
@@ -4513,11 +4308,11 @@ async function readIssueBlockerAttentionBatch(
     if (topLevelEdges.length === 0) {
       attentionMap.set(
         root.id,
-        createIssueBlockerAttention({
-          state: "needs_attention",
-          reason: "attention_required",
-          terminalBlockerIssueId: root.id,
-        }),
+        createIssueBlockerAttention(
+          root.status === "blocked"
+            ? { state: "needs_attention", reason: "attention_required", terminalBlockerIssueId: root.id }
+            : {},
+        ),
       );
       continue;
     }
@@ -6976,7 +6771,8 @@ export function issueService(db: Db) {
       .then((rows) => rows[0] ?? null));
     if (!row) return null;
     const [enriched] = await withIssueLabels(db, [row]);
-    return enriched;
+    const dependencyReadiness = (await listIssueDependencyReadinessMap(db, row.companyId, [row.id])).get(row.id);
+    return { ...enriched, ...(dependencyReadiness ? { dependencyReadiness } : {}) };
   }
 
   async function getIssueByIdentifier(identifier: string) {
@@ -6987,7 +6783,8 @@ export function issueService(db: Db) {
       .then((rows) => rows[0] ?? null));
     if (!row) return null;
     const [enriched] = await withIssueLabels(db, [row]);
-    return enriched;
+    const dependencyReadiness = (await listIssueDependencyReadinessMap(db, row.companyId, [row.id])).get(row.id);
+    return { ...enriched, ...(dependencyReadiness ? { dependencyReadiness } : {}) };
   }
 
   async function projectHistoricalRunComments<
@@ -7710,7 +7507,7 @@ export function issueService(db: Db) {
     actor: { agentId?: string | null; userId?: string | null } = {},
     dbOrTx: any,
   ) {
-    const deduped = [...new Set(blockedByIssueIds)];
+    const deduped = await preserveBridgeHolds(dbOrTx, companyId, issueId, blockedByIssueIds);
     if (deduped.some((candidate) => candidate === issueId)) {
       throw unprocessable("Issue cannot be blocked by itself");
     }
@@ -9493,6 +9290,8 @@ export function issueService(db: Db) {
       return readiness.get(issueId) ?? createIssueDependencyReadiness(issueId);
     },
 
+    releaseDependencyWait: (companyId: string, issueId: string) => releaseReadyDependencyWait(db, companyId, issueId),
+
     listDependencyReadiness: async (
       companyId: string,
       issueIds: string[],
@@ -9520,169 +9319,17 @@ export function issueService(db: Db) {
       return listIssueReviewAttentionMap(dbOrTx, companyId, issueRows);
     },
 
-    listWakeableBlockedDependents: async (blockerIssueId: string) => {
-      const blockerIssue = await db
-        .select({ id: issues.id, companyId: issues.companyId })
-        .from(issues)
-        .where(eq(issues.id, blockerIssueId))
-        .then((rows) => rows[0] ?? null);
-      if (!blockerIssue) return [];
+    listWakeableBlockedDependents: (
+      blockerIssueId: string,
+      dbOrTx: Db | DbTransaction = db,
+      postCommitActivityPublications?: ActivityPublication[],
+      postCommitActions?: IssuePostCommitAction[],
+    ) => listWakeableBlockedDependents(db, blockerIssueId, dbOrTx, postCommitActivityPublications, postCommitActions),
 
-      const candidates = await db
-        .select({
-          id: issues.id,
-          assigneeAgentId: issues.assigneeAgentId,
-          status: issues.status,
-          blockedTransitionAt: issues.blockedTransitionAt,
-        })
-        .from(issueRelations)
-        .innerJoin(issues, eq(issueRelations.relatedIssueId, issues.id))
-        .where(
-          and(
-            eq(issueRelations.companyId, blockerIssue.companyId),
-            eq(issueRelations.type, "blocks"),
-            eq(issueRelations.issueId, blockerIssueId),
-            isNull(issues.conversationAgentId),
-          ),
-        );
-      if (candidates.length === 0) return [];
-
-      const wakeableCandidates = candidates.filter(
-        (candidate) =>
-          candidate.assigneeAgentId &&
-          !["backlog", "done", "cancelled"].includes(candidate.status),
-      );
-      if (wakeableCandidates.length === 0) return [];
-
-      // Defer to the unified readiness check so that a dependent only fires when
-      // (a) every blocker is done AND (b) every done blocker's workspace has
-      // recorded a successful workspace_finalize. The finalize hook also calls
-      // this function on completion, so a wake initially gated by an in-flight
-      // sync-back will re-fire once the restore lands locally.
-      const readinessMap = await listIssueDependencyReadinessMap(
-        db,
-        blockerIssue.companyId,
-        wakeableCandidates.map((candidate) => candidate.id),
-      );
-
-      return wakeableCandidates
-        .map((candidate) => {
-          const readiness =
-            readinessMap.get(candidate.id) ??
-            createIssueDependencyReadiness(candidate.id);
-          return { candidate, readiness };
-        })
-        .filter(
-          ({ readiness }) =>
-            readiness.isDependencyReady && readiness.blockerIssueIds.length > 0,
-        )
-        .map(({ candidate, readiness }) => ({
-          id: candidate.id,
-          assigneeAgentId: candidate.assigneeAgentId!,
-          blockerIssueIds: readiness.blockerIssueIds,
-          blockedTransitionAt: candidate.blockedTransitionAt,
-        }));
-    },
-
-    getWakeableParentAfterChildCompletion: async (
+    getWakeableParentAfterChildCompletion: (
       parentIssueId: string,
       completedChildResult?: { issueId: string; summary: string | null } | null,
-    ) => {
-      const parent = await db
-        .select({
-          id: issues.id,
-          conversationAgentId: issues.conversationAgentId,
-          originKind: issues.originKind,
-          assigneeAgentId: issues.assigneeAgentId,
-          status: issues.status,
-          companyId: issues.companyId,
-        })
-        .from(issues)
-        .where(eq(issues.id, parentIssueId))
-        .then((rows) => rows[0] ?? null);
-      if (!parent || parent.conversationAgentId || !parent.assigneeAgentId || ["backlog", "cancelled"].includes(parent.status) ||
-          (parent.status === "done" && parent.originKind !== "onboarding_first_task")) {
-        return null;
-      }
-
-      const children = await db
-        .select({
-          id: issues.id,
-          identifier: issues.identifier,
-          title: issues.title,
-          status: issues.status,
-          displayStatus: issueDisplayStatusSql(),
-          priority: issues.priority,
-          assigneeAgentId: issues.assigneeAgentId,
-          assigneeUserId: issues.assigneeUserId,
-          updatedAt: issues.updatedAt,
-        })
-        .from(issues)
-        .where(
-          and(
-            eq(issues.companyId, parent.companyId),
-            eq(issues.parentId, parentIssueId),
-          ),
-        )
-        .orderBy(asc(issues.issueNumber), asc(issues.createdAt));
-      if (children.length === 0) return null;
-      if (
-        !children.every(
-          (child) => child.status === "done" || child.status === "cancelled",
-        )
-      ) {
-        return null;
-      }
-
-      const childIdsForSummaries = children
-        .slice(0, MAX_CHILD_COMPLETION_SUMMARIES)
-        .map((child) => child.id);
-      const commentRows =
-        childIdsForSummaries.length > 0
-          ? await db
-              .select({
-                issueId: issueComments.issueId,
-                body: issueComments.body,
-                createdAt: issueComments.createdAt,
-              })
-              .from(issueComments)
-              .where(
-                and(
-                  eq(issueComments.companyId, parent.companyId),
-                  inArray(issueComments.issueId, childIdsForSummaries),
-                  isNull(issueComments.deletedAt),
-                ),
-              )
-              .orderBy(desc(issueComments.createdAt), desc(issueComments.id))
-          : [];
-      const latestCommentByIssueId = new Map<string, string>();
-      for (const comment of commentRows) {
-        if (!latestCommentByIssueId.has(comment.issueId)) {
-          latestCommentByIssueId.set(comment.issueId, comment.body);
-        }
-      }
-      const childIssueSummaries: ChildIssueCompletionSummary[] = children
-        .slice(0, MAX_CHILD_COMPLETION_SUMMARIES)
-        .map((child) => ({
-          ...child,
-          summary: truncateInlineSummary(
-            child.id === completedChildResult?.issueId
-              ? (completedChildResult.summary ??
-                  latestCommentByIssueId.get(child.id))
-              : latestCommentByIssueId.get(child.id),
-          ),
-        }));
-
-      return {
-        onboardingCompletion: parent.originKind === "onboarding_first_task",
-        id: parent.id,
-        assigneeAgentId: parent.assigneeAgentId,
-        childIssueIds: children.map((child) => child.id),
-        childIssueSummaries,
-        childIssueSummaryTruncated:
-          children.length > childIssueSummaries.length,
-      };
-    },
+    ) => getWakeableParentAfterChildCompletion(db, parentIssueId, completedChildResult),
 
     createChild: async (parentIssueId: string, data: IssueChildCreateInput) => {
       const parent = await db
@@ -10908,6 +10555,7 @@ export function issueService(db: Db) {
             tx,
           );
         }
+        await assertRealBlockedWait(tx, issue);
         if (initialPlan?.trim()) {
           await documentService(tx as unknown as Db).upsertIssueDocument({
             issueId: issue.id, key: "plan", title: "Plan", format: "markdown", body: initialPlan,
@@ -11272,6 +10920,7 @@ export function issueService(db: Db) {
         /** Server-owned transfer being applied; never accepted from HTTP input. */
         caseHandoffId?: string;
         actorRunStopId?: string | null;
+        blockedWaitCommentBody?: string | null;
         actorUserId?: string | null;
         companyGuard?: string;
         workspaceSelectionActor?: AuthorizationActor;
@@ -11364,6 +11013,7 @@ export function issueService(db: Db) {
         actorRunId,
         caseHandoffId,
         actorRunStopId,
+        blockedWaitCommentBody,
         actorUserId,
         companyGuard,
         workspaceSelectionActor,
@@ -11499,36 +11149,7 @@ export function issueService(db: Db) {
         throw unprocessable("in_progress issues require an assignee");
       }
       if (patch.status === "in_progress") {
-        const dependencyReadiness =
-          blockedByIssueIds === undefined
-            ? (
-                await listIssueDependencyReadinessMap(
-                  dbOrTx,
-                  existing.companyId,
-                  [id],
-                )
-              ).get(id)
-            : null;
-        const unresolvedBlockerIssueIds =
-          blockedByIssueIds !== undefined
-            ? await listUnresolvedBlockerIssueIds(
-                dbOrTx,
-                existing.companyId,
-                blockedByIssueIds,
-              )
-            : (dependencyReadiness?.unresolvedBlockerIssueIds ?? []);
-        if (unresolvedBlockerIssueIds.length > 0) {
-          const unresolvedBlockers = await listUnresolvedBlockerDetails(
-            dbOrTx,
-            existing.companyId,
-            unresolvedBlockerIssueIds,
-            dependencyReadiness?.pendingFinalizeBlockerIssueIds,
-          );
-          throw unprocessable("Issue is blocked by unresolved blockers", {
-            unresolvedBlockerIssueIds,
-            unresolvedBlockers,
-          });
-        }
+        await assertIssueReadyToStart(dbOrTx, existing.companyId, id, blockedByIssueIds);
       }
       const shouldValidateNextAssignee =
         Boolean(nextAssigneeAgentId) &&
@@ -11730,6 +11351,9 @@ export function issueService(db: Db) {
           } else if (issueData.visibility === "private") {
             patch.privacyRootIssueId = receiptExisting.id;
           }
+        }
+        if (actorAgentId && patch.unblockDescriptor?.kind === "external" && patch.unblockDescriptor.owner === "board") {
+          assertAssigneeExternalWait(receiptExisting, actorAgentId, patch, patch.unblockDescriptor);
         }
         if (actorAgentId && actorRunId) {
           // Recheck under a run lock: a request admitted before Stop must not
@@ -11996,6 +11620,14 @@ export function issueService(db: Db) {
             }
           }
           if (updated.status === "done" || updated.status === "cancelled") {
+            const intents = await releaseResolvedBlockedDependents(tx, updated, async (issueId) =>
+              (await listIssueDependencyReadinessMap(tx, updated.companyId, [issueId])).get(issueId)?.isDependencyReady ?? false, activityPublications);
+            for (const intentId of intents) queuedPostCommitActions.push({
+              type: "dispatch_dependency_wake", companyId: updated.companyId, intentId,
+            });
+            if (postCommitActions) postCommitActions.push({
+              type: "close_terminal_workspaces", companyId: updated.companyId, issueId: updated.id,
+            });
             await finalizeSummarySlotsForTerminalIssue(tx, updated);
             // Every terminal transition funnels through here, including direct
             // service callers (tree control, recovery, status cards)
@@ -12106,6 +11738,9 @@ export function issueService(db: Db) {
             tx,
           );
         }
+        // Recheck the saved links under the row locks. The sync keeps open bridge holds.
+        if (patch.status === "in_progress") await assertIssueReadyToStart(tx, existing.companyId, id, undefined, true);
+        await assertRealBlockedWait(tx, updated, actorAgentId === updated.assigneeAgentId ? blockedWaitCommentBody : null);
         if (
           issueData.executionWorkspaceSettings !== undefined &&
           nextExecutionWorkspaceId &&
@@ -12268,11 +11903,11 @@ export function issueService(db: Db) {
       const result = await (dbOrTx === db
         ? db.transaction(runUpdate)
         : runUpdate(dbOrTx));
-      if (dbOrTx === db && !postCommitActivityPublications) {
+      if (dbOrTx === db && !(db instanceof PgTransaction) && !postCommitActivityPublications) {
         for (const publication of ownedActivityPublications)
           publishActivity(publication);
       }
-      if (dbOrTx === db && !postCommitActions) {
+      if (dbOrTx === db && !(db instanceof PgTransaction) && !postCommitActions) {
         await executeIssuePostCommitActions(db, ownedPostCommitActions);
       }
       return result ? withParentAdjustment(result, parentAdjustment) : result;

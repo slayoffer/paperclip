@@ -1,5 +1,7 @@
 import { taskDrainBlocksAdmission } from "../task-drain.js";
 import { boundRunIssueId } from "../run-task-binding.js";
+import { assertDurableBridgeWakeupReceipt, assertDurableBridgeWakeupRequest } from "../durable-bridge-wakeup.js";
+import { isDeferredBridgeReceipt, resumeDeferredBridgeReceipt } from "../review-bridge-wakes.js";
 import { issueOwnerParkingReason } from "../issue-owner-parking.js";
 import { getProcessRunningRunsCap } from "../instance-run-cap.js";
 import { ownerRecoveryResumeEnabled } from "../recovery/owner-resume.js";
@@ -1914,7 +1916,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     // A server restart or a message/cleanup race can leave a deferred wake
     // after its owner has released the issue lock. Revisit it through the same
     // release admission, so recovery holds and operator Stops still apply.
-    const strandedQueues = await db.select({ wake: agentWakeupRequests })
+    const strandedQueues = await db.select({ wake: agentWakeupRequests, bridgeReceipt: isDeferredBridgeReceipt() })
       .from(agentWakeupRequests)
       .innerJoin(issues, and(eq(issues.companyId, agentWakeupRequests.companyId),
         sql`${issues.id}::text = ${agentWakeupRequests.payload}->>'issueId'`,
@@ -1929,7 +1931,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           sql`jsonb_typeof(${agentWakeupRequests.payload} #> '{_paperclipWakeContext,wakeCommentIds}') = 'array'`,
           sql`${agentWakeupRequests.payload} #> '{_paperclipWakeContext,wakeCommentIds}' <> '[]'::jsonb`,
         ), sql`${agentWakeupRequests.payload}->>'mutation' = 'interaction'`,
-        dependencyResolvedWakePayloadSql),
+        dependencyResolvedWakePayloadSql, isDeferredBridgeReceipt()),
         sql`${agentWakeupRequests.payload}->'queuedCommentInterrupt' is null`,
         sql`NOT EXISTS (SELECT 1 FROM heartbeat_runs live_issue_run
           WHERE live_issue_run.company_id = ${issues.companyId}
@@ -1939,7 +1941,19 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         cutoff ? gte(agentWakeupRequests.requestedAt, cutoff) : undefined))
       .orderBy(asc(agentWakeupRequests.updatedAt)).limit(50);
     const releasedNativeSources = new Set<string>();
-    for (const { wake } of strandedQueues) {
+    for (const { wake, bridgeReceipt } of strandedQueues) {
+      if (bridgeReceipt) {
+        await db.update(agentWakeupRequests).set({ updatedAt: new Date() }).where(and(
+          eq(agentWakeupRequests.id, wake.id), eq(agentWakeupRequests.status, "deferred_issue_execution"),
+        ));
+        await resumeDeferredBridgeReceipt(db, wake.companyId, wake.id, (agentId, opts, requestId, bridgeRecovery) =>
+          enqueueWakeup(agentId, opts, requestId, undefined, undefined, bridgeRecovery),
+        ).catch(err => {
+          scope.onError?.(err);
+          logger.warn({ err, requestId: wake.id }, "failed to resume saved bridge dispatch");
+        });
+        continue;
+      }
       const dependencyWake = isDependencyResolvedWakePayload(wake.payload);
       if (!dependencyWake && !queuedCommentIdsFromWakePayload(wake.payload).length &&
           !await readQueuedInteractionResponse(db, wake.companyId, String(wake.payload?.issueId), wake.payload)) continue;
@@ -2329,7 +2343,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
   const wakeupWithDiagnostics = (agentId: string, opts: WakeupOptions = {}) => diagnosticWakeup(agentId, opts);
   const wakeupForOutbox = createOutboxWakeup(trackWakeup);
 
-  async function enqueueWakeup(agentId: string, opts: WakeupOptions = {}, executionWaitRequestId?: string, diagnosticRequestId?: string, onSkip?: (reason: string) => void) {
+  async function enqueueWakeup(agentId: string, opts: WakeupOptions = {}, executionWaitRequestId?: string, diagnosticRequestId?: string, onSkip?: (reason: string) => void, bridgeReceiptRecovery = false) {
     const source = opts.source ?? "on_demand";
     const triggerDetail = opts.triggerDetail ?? null;
     const contextSnapshot: Record<string, unknown> = {
@@ -2392,6 +2406,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     let issueId =
       readNonEmptyString(enrichedContextSnapshot.issueId) ?? issueIdFromPayload;
     const durableRequest = opts.durableChatRequest;
+    const durableBridge = opts.durableBridgeRequest;
+    if (durableBridge && (durableRequest || opts.durableCaseHandoffRequest || opts.durableDotRequest || opts.durableMuseRequest || opts.taskRetryRequestId)) {
+      throw new Error("ambiguous_durable_wakeup");
+    }
     let taskRetryActorId: string | null = null;
     delete enrichedContextSnapshot.boardMessageRetry;
     if (opts.taskRetryRequestId) {
@@ -2544,6 +2562,13 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       });
       opts = { ...opts, idempotencyKey: durableRequest.idempotencyKey };
     }
+    if (durableBridge) {
+      assertDurableBridgeWakeupRequest(durableBridge, {
+        agentId, companyId: agent.companyId, issueId,
+        requestedByActorType: opts.requestedByActorType, requestedByActorId: opts.requestedByActorId,
+      });
+      opts = { ...opts, idempotencyKey: durableBridge.idempotencyKey, allowRunCoalescing: false };
+    }
     if (
       Object.hasOwn(enrichedContextSnapshot, "chatFailedRunRetry") &&
       !durableRequest?.failedRunRetry
@@ -2575,7 +2600,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         opts.idempotencyKey !== museRequest.idempotencyKey)) {
       throw conflict("Muse work request does not match its admission authority.");
     }
-    const receiptRequest = durableRequest ?? dotRequest ?? museRequest ?? caseReceipt;
+    const receiptRequest = durableRequest ?? durableBridge ?? dotRequest ?? museRequest ?? caseReceipt;
     const durableReceiptFields = receiptRequest
       ? { id: receiptRequest.id, requestedAt: receiptRequest.requestedAt }
       : diagnosticRequestId ? { id: diagnosticRequestId } : {};
@@ -2588,6 +2613,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         .limit(1)
         .then((rows) => rows[0] ?? null);
       if (receipt && durableRequest) assertDurableChatWakeupReceipt(durableRequest, receipt);
+      if (receipt && durableBridge) assertDurableBridgeWakeupReceipt(durableBridge, receipt);
       if (receipt && caseRequest && (receipt.companyId !== agent.companyId || receipt.agentId !== agentId ||
           receipt.payload?.issueId !== caseRequest.issueId || receipt.idempotencyKey !== `case-handoff:${caseRequest.handoffId}`))
         throw conflict("Case handoff wake receipt identity changed");
@@ -2660,7 +2686,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     ): Promise<{ created: boolean; waitSaved?: boolean }> => {
       // A temporary refusal must leave the handoff retryable, without burning
       // its one durable receipt ID on a skipped wake.
-      if (caseRequest) return { created: false };
+      if (caseRequest || durableBridge || bridgeReceiptRecovery) return { created: false };
       if (onSkip) { onSkip(skipReason); return { created: false }; }
       if (executionWaitRequestId) {
         const waitSaved = await writeDeferredExecutionWait(db, { companyId: agent.companyId, requestId: executionWaitRequestId }, {
@@ -2730,7 +2756,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     // that run. A task that never ran has none: its message stays in the task,
     // and stranded-work recovery starts the task once the hold lifts.
     const canSaveDeferredMessage = async () => {
-      if (executionWaitRequestId || caseRequest || durableRequest || !issueId || !isUuidLike(issueId) ||
+      if (executionWaitRequestId || caseRequest || durableRequest || durableBridge || !issueId || !isUuidLike(issueId) ||
           opts.requestedByActorType !== "user" || !wakeCommentId) return false;
       const [latest] = await db.select({ id: heartbeatRuns.id }).from(heartbeatRuns)
         .where(and(eq(heartbeatRuns.companyId, agent.companyId), sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${issueId}`))
@@ -3144,6 +3170,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           await tx.execute(
             sql`select id from issues where id = ${issueId} and company_id = ${agent.companyId} for update`,
           );
+          if (durableBridge) await durableBridge.authorize(tx);
 
           // Producers can race after their optimistic readiness checks. The
           // issue lock makes this receipt check atomic with wake insertion.
@@ -3157,6 +3184,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               eq(agentWakeupRequests.agentId, agentId), eq(agentWakeupRequests.status, "deferred_issue_execution"),
               // A user message can join a queue originally created by a
               // system wake. Admission validates the saved user comment or board click.
+              bridgeReceiptRecovery ? isDeferredBridgeReceipt() :
               (opts.queuedCommentInterruptId ?? opts.queuedCommentRequestId) === executionWaitRequestId
                 ? undefined : eq(agentWakeupRequests.requestedByActorType,
                     durableRequest ? opts.requestedByActorType ?? "" : "user"),
@@ -3168,10 +3196,22 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             ));
             // The issue lock serializes cleanup callbacks and periodic workers.
             // An adopted, discarded, or edited receipt is no longer authority.
-            if (!pending || (!opts.taskRetryRequestId && !(wakeCommentId && queuedCommentIdsFromWakePayload(pending.payload).includes(wakeCommentId)) &&
+            if (!pending || (!bridgeReceiptRecovery && !opts.taskRetryRequestId && !(wakeCommentId && queuedCommentIdsFromWakePayload(pending.payload).includes(wakeCommentId)) &&
                 !(opts.queuedCommentInterruptId && await readQueuedInteractionResponse(tx as unknown as Db,
                   agent.companyId, issueId, pending.payload)))) {
               return { kind: "deferred" as const };
+            }
+            if (bridgeReceiptRecovery) {
+              const [bridgeIssue] = await tx.select().from(issues).where(and(
+                eq(issues.companyId, agent.companyId), eq(issues.id, issueId),
+              ));
+              if (!bridgeIssue || bridgeIssue.hiddenAt || bridgeIssue.status !== "todo" ||
+                  bridgeIssue.assigneeAgentId !== agentId || bridgeIssue.statusVersion !== pending.payload?.statusVersion) {
+                const now = new Date();
+                await tx.update(agentWakeupRequests).set({ status: "cancelled", updatedAt: now, finishedAt: now })
+                  .where(and(eq(agentWakeupRequests.id, pending.id), eq(agentWakeupRequests.status, "deferred_issue_execution")));
+                return { kind: "deferred" as const };
+              }
             }
             if (opts.taskRetryRequestId && durableRequest?.failedRunRetry) {
               if (pending.id !== durableRequest.id || pending.payload?.taskRetryRequestId !== opts.taskRetryRequestId)
@@ -3665,7 +3705,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 requestId: executionWaitRequestId }, condition, { replace: true });
               return { kind: "deferred" as const, admitted: true };
             }
-            if (durableRequest || wakeCommentId ||
+            if (durableRequest || durableBridge || wakeCommentId ||
                 hasInteractionContinuationWakeContext(enrichedContextSnapshot) ||
                 readNonEmptyString(enrichedContextSnapshot.nativeStatusWakeIntentId)) {
               await notifyDeferredExecutionWork(tx, { companyId: agent.companyId });
@@ -4102,6 +4142,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             !blockedInteractionWake
           ) {
             if (caseRequest) waitForCaseAdmission("issue_dependencies_blocked", "Case handoff is waiting for task dependencies to resolve");
+            if (bridgeReceiptRecovery) return { kind: "deferred" as const };
             await recordExecutionWait(tx as unknown as Db, {
               issueId: issue.id,
               coalesce: coalesceExecutionWait,
@@ -4286,7 +4327,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           if (activeExecutionRun) {
             // The case ledger owns retry. Do not place its exact receipt in a
             // generic deferred queue that cannot retain handoff authority.
-            if (caseRequest) return { kind: "deferred" as const };
+            if (caseRequest || bridgeReceiptRecovery) return { kind: "deferred" as const };
             // The resolved action is already a durable retry outbox. Do not merge
             // its fresh-session contract into unrelated work or create a second
             // deferred wake that could later replay the same reconciliation.
@@ -4635,11 +4676,13 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           };
           // A deferred durable chat wake already owns this ID and source.
           // Promote that receipt in the same transaction as its successor.
-          const wakeupRequest = durableRequest && executionWaitRequestId === durableRequest.id
+          const reusedReceiptId = bridgeReceiptRecovery ? executionWaitRequestId
+            : durableRequest && executionWaitRequestId === durableRequest.id ? durableRequest.id : undefined;
+          const wakeupRequest = reusedReceiptId
             ? await tx.update(agentWakeupRequests).set({
                 payload, status: "queued", error: null, finishedAt: null, updatedAt: new Date(),
-              }).where(and(eq(agentWakeupRequests.id, durableRequest.id),
-                eq(agentWakeupRequests.companyId, agent.companyId),
+              }).where(and(eq(agentWakeupRequests.id, reusedReceiptId),
+                eq(agentWakeupRequests.companyId, agent.companyId), bridgeReceiptRecovery ? isDeferredBridgeReceipt() : undefined,
                 eq(agentWakeupRequests.status, "deferred_issue_execution"), isNull(agentWakeupRequests.runId)))
                 .returning().then(rows => rows[0])
             : await tx.insert(agentWakeupRequests).values(wakeupValues).returning().then(rows => rows[0]);
@@ -4857,6 +4900,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     }
 
     if (durableRequest) throw new Error("chat_inbound_wakeup_binding_denied");
+    if (durableBridge || bridgeReceiptRecovery) throw new Error("bridge_wakeup_binding_denied");
 
     const activeRuns = await db
       .select()

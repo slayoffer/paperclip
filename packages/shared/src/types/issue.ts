@@ -1,4 +1,6 @@
 import type { ChatProvider } from "./chat-channels.js";
+import type { IssueDependencyReadiness, IssueUnblockDescriptor } from "./issue-dependency-readiness.js";
+export type { IssueDependencyReadiness, IssueUnblockDescriptor, IssueUnblockOwner } from "./issue-dependency-readiness.js";
 import type { TaskWorkspaceIntent, TaskWorkspacePendingSelection } from "./task-workspace.js";
 import type { ExecutionProjection, ExecutionBlocker, TaskInterruptionPresentation } from "./execution-projection.js";
 import type { IssueThreadInteractionBase, IssueThreadInteractionActorFields } from "./issue-interaction-base.js";
@@ -619,13 +621,6 @@ export interface IssueBlockedInboxAttention {
   };
 }
 
-export type IssueUnblockOwner = { agentId: string } | { userId: string } | "board";
-
-export interface IssueUnblockDescriptor {
-  owner: IssueUnblockOwner;
-  action: string;
-}
-
 /** Wake context of `issue_blocker_stalled`: the stalled issue and the recovery action it waits on. */
 export interface IssueBlockerStalledWakeContext {
   stalledIssueId: string;
@@ -987,6 +982,7 @@ export interface Issue {
   labels?: IssueLabel[];
   blockedBy?: IssueRelationIssueSummary[];
   blocks?: IssueRelationIssueSummary[];
+  dependencyReadiness?: IssueDependencyReadiness;
   blockerAttention?: IssueBlockerAttention;
   reviewAttention?: IssueReviewAttention;
   blockedInboxAttention?: IssueBlockedInboxAttention | null;
@@ -1072,6 +1068,7 @@ export type CompactIssue = Pick<
   labelIds?: string[];
   labels?: IssueLabel[];
   blockedBy?: IssueRelationIssueSummary[];
+  dependencyReadiness?: IssueDependencyReadiness;
   blockerAttention?: IssueBlockerAttention;
   reviewAttention?: IssueReviewAttention;
   blockedInboxAttention?: IssueBlockedInboxAttention | null;

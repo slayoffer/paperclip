@@ -18,6 +18,7 @@ import { explicitOperatorRunIdentity } from "../run-identity.js";
 import {
   type DurableChatWakeupRequest,
 } from "../durable-chat-wakeup.js";
+import type { DurableBridgeWakeupRequest } from "../durable-bridge-wakeup.js";
 import { createHash } from "node:crypto";
 import {
   and,
@@ -809,6 +810,7 @@ export interface WakeupOptions {
   /** Exact failed run selected by an authenticated board Retry request. */
   failedRunId?: string | null;
   durableChatRequest?: DurableChatWakeupRequest;
+  durableBridgeRequest?: DurableBridgeWakeupRequest;
   /** Server-owned Dot admission receipt; never accepted from API payloads. */
   durableDotRequest?: {
     id: string;

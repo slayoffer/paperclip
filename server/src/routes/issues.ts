@@ -11,6 +11,13 @@ import { subscribeCompanyLiveEvents } from "../services/live-events.js";
 import { INBOX_MINE_ISSUE_STATUS_FILTER, latestFailedRunsByAgent } from "@paperclipai/shared";
 import { getHeartbeatRunReadDecisions, redactHeartbeatRunListRow } from "../services/heartbeat-run-privacy.js";
 import { taskInterruptionPresentation, taskInterruptionPresentations } from "../services/task-interruption-presentation.js";
+import { dispatchBridgeWakes } from "../services/review-bridge-wakes.js";
+import { releaseBridgeWait } from "../services/review-bridge-waits.js";
+import { isReviewBridgeWait, parseBridgeEvent } from "../services/review-bridge-contract.js";
+import { getRestoredBlockedDependencyWake } from "../services/restored-dependency-wake.js";
+import { blockedStateIntegrityEnabled } from "../services/blocked-state-integrity.js";
+import { assertBlockedIssueUpdate } from "../services/issue-blocked-validation.js";
+import { createDependencyResolvedWakeup } from "./issue-dependency-wakeup.js";
 import { isClosedIssueStatus, shouldImplicitlyMoveCommentedIssueToTodo, shouldHumanCommentResumeInProgressScheduledRetry, isExplicitResumeCapableStatus, isAssigneeSelfCommentOnTerminalIssue } from "./issue-comment-lifecycle.js";
 import type { IssueThreadInteraction } from "@paperclipai/shared";
 import { interactionResolutionOutboxService } from "../services/interaction-resolution-outbox.js";
@@ -345,8 +352,6 @@ import {
 } from "../services/onboarding-first-task-assets.js";
 import {
   ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
-  buildIssueBlockersResolvedWakeStateKey,
-  findExistingIssueBlockersResolvedWakeForReadyState,
   shouldWakeOnRestoredBlockedDependency,
 } from "../services/issue-dependency-wakeups.js";
 import { assertEnvironmentSelectionForCompany } from "./environment-selection.js";
@@ -416,8 +421,7 @@ import {
 import { externalObjectService } from "../services/external-objects.js";
 import { getExternalChannelBindingSummary } from "../services/chat-channel-binding.js";
 import { deliverAgentUnblockNotification } from "../services/routable-blocked.js";
-import { SELF_BLOCK_REFUSAL, selfBlockGuardEnabled, skipSelfUnblockWake } from "../services/self-block-guard.js";
-import { hasSavedReviewWait } from "../services/review-wait.js";
+import { skipSelfUnblockWake } from "../services/self-block-guard.js";
 import {
   assertIssueReviewVerdictActorAllowed,
   isIssueReviewVerdictInteraction,
@@ -4370,6 +4374,14 @@ export function issueRoutes(
   async function revalidateActiveSourceRecoveryAfterCommittedWrite(
     input: Parameters<typeof revalidateActiveSourceRecovery>[0],
   ) {
+    try {
+      if (input.actor?.actorType === "user" && (input.resumeRequested || input.reopened || input.blockedToTodoRecovery)) {
+        await releaseBridgeWait(db, input.issue.companyId, input.issue.id, true);
+      }
+      await dispatchBridgeWakes(db, heartbeat.wakeup, { companyId: input.issue.companyId, issueId: input.issue.id });
+    } catch (err) {
+      logger.warn({ err, issueId: input.issue.id }, "review bridge wake deferred to recovery");
+    }
     try {
       return await revalidateActiveSourceRecovery(input);
     } catch (err) {
@@ -9377,6 +9389,10 @@ export function issueRoutes(
     );
     if (!issue) return;
     if (!(await timing.time("authorization", () => assertIssueReadAllowed(req, res, issue, { allowBreakGlass: true })))) return;
+    const { dependencyReadiness, ...issueWithoutReadiness } = issue;
+    const blockerIds = dependencyReadiness?.blockerIssueIds ?? [];
+    const readableBlockerIds = await readableIssueEdgeIds(req, issue.companyId, blockerIds);
+    const visibleIssue = blockerIds.every((blockerId) => readableBlockerIds.has(blockerId)) ? issue : issueWithoutReadiness;
     // Saved cards are structural conversation data. Include their local
     // projection before first paint, independently of slow recovery, workspace
     // and related-task enrichment. This never refreshes external providers.
@@ -9386,12 +9402,12 @@ export function issueRoutes(
         timing.time("work_products", () => workProductsSvc.listForIssue(issue.id)),
       ]);
       res.setHeader("Server-Timing", timing.header());
-      res.json({ ...issue, ...documentPayload, workProducts });
+      res.json({ ...visibleIssue, ...documentPayload, workProducts });
       return;
     }
     if (req.query.view === "light") {
       res.setHeader("Server-Timing", timing.header());
-      res.json(issue);
+      res.json(visibleIssue);
       return;
     }
     return withCompanyAgentReadBatch(db, issue.companyId, async () => {
@@ -9474,7 +9490,7 @@ export function issueRoutes(
     const executionBlocker = await timing.time("execution_blocker", () => getExecutionBlocker(db, issue.companyId, issue.id, { readProjection: true }));
     res.setHeader("Server-Timing", timing.header());
     res.json({
-      ...issue,
+      ...visibleIssue,
       ...inboxArchiveFields,
       goalId: goal?.id ?? issue.goalId,
       ancestors,
@@ -14392,6 +14408,7 @@ export function issueRoutes(
         !(isBlocked && !!commentBody && (await getExecutionBlocker(db, existing.companyId, existing.id))?.workspaceRepairRequired) &&
         (explicitMoveToTodoRequested ||
           (!!commentBody &&
+            !isReviewBridgeWait(existing.unblockDescriptor) &&
             !commentWakeSuppressed(commentBody, req.actor) &&
             shouldImplicitlyMoveCommentedIssueToTodo({
               issueStatus: existing.status,
@@ -14642,137 +14659,13 @@ export function issueRoutes(
         }
       }
 
-      const nextStatus = updateFields.status ?? existing.status;
-      if (updateFields.unblockDescriptor && nextStatus !== "blocked") {
-        throw unprocessable("unblockDescriptor requires blocked status");
-      }
-      const descriptor = updateFields.unblockDescriptor ?? null;
-      if (descriptor && typeof descriptor === "object") {
-        const owner = descriptor.owner;
-        if (
-          req.actor.type === "agent" &&
-          (owner === "board" || "userId" in owner) &&
-          !(await hasSavedReviewWait(db, {
-            ...existing,
-            assigneeAgentId: updateFields.assigneeAgentId === undefined
-              ? existing.assigneeAgentId : updateFields.assigneeAgentId,
-          }, req.actor.agentId === existing.assigneeAgentId ? req.actor.agentId : undefined, descriptor))
-        ) {
-          throw forbidden(
-            "Agents may only name themselves as an unblock owner",
-          );
-        }
-        if (owner !== "board" && "agentId" in owner) {
-          const target = await db
-            .select({ id: agents.id })
-            .from(agents)
-            .where(
-              and(
-                eq(agents.id, owner.agentId),
-                eq(agents.companyId, existing.companyId),
-              ),
-            )
-            .limit(1)
-            .then((rows) => rows[0] ?? null);
-          if (!target)
-            throw unprocessable(
-              "Unblock owner agent must belong to the issue company",
-            );
-          if (
-            req.actor.type === "agent" &&
-            req.actor.agentId !== owner.agentId
-          ) {
-            throw forbidden(
-              "Agents may only name themselves as an unblock owner",
-            );
-          }
-          if (req.actor.type === "agent" && req.actor.agentId === owner.agentId && selfBlockGuardEnabled()) {
-            res.status(409).json({ error: SELF_BLOCK_REFUSAL, details: { code: "self_block_refused" } });
-            return;
-          }
-        } else if (owner !== "board" && "userId" in owner) {
-          const member = await db
-            .select({ id: companyMemberships.id })
-            .from(companyMemberships)
-            .where(
-              and(
-                eq(companyMemberships.companyId, existing.companyId),
-                eq(companyMemberships.principalType, "user"),
-                eq(companyMemberships.principalId, owner.userId),
-                eq(companyMemberships.status, "active"),
-              ),
-            )
-            .limit(1)
-            .then((rows) => rows[0] ?? null);
-          if (!member)
-            throw unprocessable(
-              "Unblock owner user must be an active company member",
-            );
-        }
-      }
-      const enteringBlocked =
-        existing.status !== "blocked" && updateFields.status === "blocked";
-      if (enteringBlocked) {
-        const requestedBlockerIds = Array.isArray(req.body.blockedByIssueIds)
-          ? [...new Set(req.body.blockedByIssueIds as string[])]
-          : null;
-        const hasUnresolvedBlocker = requestedBlockerIds
-          ? requestedBlockerIds.length > 0 &&
-            (await db
-              .select({ id: issueRows.id })
-              .from(issueRows)
-              .where(
-                and(
-                  eq(issueRows.companyId, existing.companyId),
-                  inArray(issueRows.id, requestedBlockerIds),
-                  notInArray(issueRows.status, ["done", "cancelled"]),
-                ),
-              )
-              .limit(1)
-              .then((rows) => rows.length > 0))
-          : (await svc.getDependencyReadiness(existing.id))
-              .unresolvedBlockerCount > 0;
-        const [pendingInteraction, pendingApproval] = await Promise.all([
-          db
-            .select({ id: issueThreadInteractions.id })
-            .from(issueThreadInteractions)
-            .where(
-              and(
-                eq(issueThreadInteractions.companyId, existing.companyId),
-                eq(issueThreadInteractions.issueId, existing.id),
-                eq(issueThreadInteractions.status, "pending"),
-                activeIssueInteractionCondition(),
-              ),
-            )
-            .limit(1)
-            .then((rows) => rows[0] ?? null),
-          db
-            .select({ id: approvals.id })
-            .from(issueApprovals)
-            .innerJoin(approvals, eq(issueApprovals.approvalId, approvals.id))
-            .where(
-              and(
-                eq(issueApprovals.companyId, existing.companyId),
-                eq(issueApprovals.issueId, existing.id),
-                eq(approvals.status, "pending"),
-              ),
-            )
-            .limit(1)
-            .then((rows) => rows[0] ?? null),
-        ]);
-        if (
-          !hasUnresolvedBlocker &&
-          !pendingInteraction &&
-          !pendingApproval &&
-          !descriptor
-        ) {
-          res.status(422).json({
-            error:
-              "Entering blocked requires unresolved blockers, a pending interaction/approval, or unblockDescriptor",
-          });
-          return;
-        }
-      }
+      const enteringBlocked = existing.status !== "blocked" && updateFields.status === "blocked";
+      await assertBlockedIssueUpdate({
+        db, actor: req.actor, existing, updateFields,
+        requestedBlockerIds: req.body.blockedByIssueIds,
+        getDependencyReadiness: svc.getDependencyReadiness,
+        commentBody,
+      });
       if (
         reviewRequest !== undefined &&
         transition.patch.executionState === undefined
@@ -15059,6 +14952,7 @@ export function issueRoutes(
         workspaceSelectionActor: req.actor,
         expectedExecutionPolicy,
         expectedStatusVersion,
+        blockedWaitCommentBody: actor.agentId === existing.assigneeAgentId ? commentBody : null,
         actorAgentId: actor.agentId ?? null,
         actorRunId: actor.agentId ? actor.runId : null,
         actorRunStopId: actor.agentId && interruptedRunId === actor.runId ? issueMutationStopId : null,
@@ -15210,11 +15104,12 @@ export function issueRoutes(
       const commentWithAdapterOverrides = Boolean(
         commentBody && updateFields.assigneeAdapterOverrides !== undefined,
       );
-      const transactionalCommentSourceTrust = commentAttachmentIds?.length || commentWithAdapterOverrides || supersedingComment
+      const transactionalHandoff = blockedStateIntegrityEnabled() && Boolean(commentBody?.includes("```handoff"));
+      const transactionalCommentSourceTrust = transactionalHandoff || commentAttachmentIds?.length || commentWithAdapterOverrides || supersedingComment
         ? await sourceTrustForActorWrite(existing, actor)
         : undefined;
       const shouldUseTransactionalIssueUpdate =
-        checkWipAdmission || Boolean(commentAttachmentIds?.length) ||
+        checkWipAdmission || transactionalHandoff || Boolean(commentAttachmentIds?.length) ||
         commentWithAdapterOverrides || supersedingComment ||
         Boolean(decision) ||
         shouldRelayStop ||
@@ -15286,7 +15181,7 @@ export function issueRoutes(
               return null;
             const updated = await updateIssue(tx);
             if (!updated) return null;
-            if (commentAttachmentIds?.length || commentWithAdapterOverrides || supersedingComment) {
+            if (transactionalHandoff || commentAttachmentIds?.length || commentWithAdapterOverrides || supersedingComment) {
               // Adapter settings, reassignment, comment and upload binding commit together.
               // A failed comment or invalid receipt rolls back the issue update.
               transactionalComment = await svc.addComment(
@@ -16212,48 +16107,9 @@ export function issueRoutes(
           source: string;
           mutation: string;
         }) => {
-          const idempotencyKey = buildIssueBlockersResolvedWakeStateKey({
-            dependentIssueId: input.dependentIssueId,
-            blockerIssueIds: input.blockerIssueIds,
-            blockedTransitionAt: input.blockedTransitionAt,
-          });
-          try {
-            const existingWake =
-              await findExistingIssueBlockersResolvedWakeForReadyState(db, {
-                companyId: issue.companyId,
-                dependentIssueId: input.dependentIssueId,
-                blockerIssueIds: input.blockerIssueIds,
-                blockedTransitionAt: input.blockedTransitionAt,
-              });
-            if (existingWake) return;
-          } catch (err) {
-            logger.warn(
-              { err, issueId: input.dependentIssueId, idempotencyKey },
-              "failed to check existing dependency wake before issue update wake",
-            );
-          }
-          addWakeup(input.agentId, {
-            source: "automation",
-            triggerDetail: "system",
-            reason: ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
-            payload: {
-              issueId: input.dependentIssueId,
-              resolvedBlockerIssueId: input.resolvedBlockerIssueId,
-              blockerIssueIds: input.blockerIssueIds,
-              mutation: input.mutation,
-            },
-            idempotencyKey,
-            requestedByActorType: actor.actorType,
-            requestedByActorId: actor.actorId,
-            contextSnapshot: {
-              issueId: input.dependentIssueId,
-              taskId: input.dependentIssueId,
-              wakeReason: ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
-              source: input.source,
-              resolvedBlockerIssueId: input.resolvedBlockerIssueId,
-              blockerIssueIds: input.blockerIssueIds,
-            },
-          });
+          const wakeup = await createDependencyResolvedWakeup(db, issue.companyId, actor, input,
+            typeof svc.releaseDependencyWait === "function" ? () => svc.releaseDependencyWait(issue.companyId, input.dependentIssueId) : undefined);
+          if (wakeup) addWakeup(input.agentId, wakeup);
         };
 
         if (executionStageWakeup && deferWakeForGoal !== true) {
@@ -16347,7 +16203,7 @@ export function issueRoutes(
           const shouldWakeAssigneeForComment =
             shouldWakeAssigneeForIssueComment({
               selfComment,
-              noWake: commentWakeSuppressed(commentBody, req.actor),
+              noWake: isReviewBridgeWait(existing.unblockDescriptor) || Boolean(commentBody && parseBridgeEvent(commentBody)) || commentWakeSuppressed(commentBody, req.actor),
               resumeRequested: resumeRequested === true,
               commentCreatedByRunId: comment.createdByRunId,
               issueAtCommentStart: existing,
@@ -16412,9 +16268,9 @@ export function issueRoutes(
           }
         }
 
-        const becameDone =
-          existing.status !== "done" && issue.status === "done";
-        if (becameDone) {
+        const blockerEnded =
+          existing.status !== issue.status && ["done", "cancelled"].includes(issue.status);
+        if (blockerEnded) {
           const dependents = await svc.listWakeableBlockedDependents(issue.id);
           for (const dependent of dependents) {
             await addDependencyResolvedWakeup({
@@ -16438,29 +16294,14 @@ export function issueRoutes(
           actorType: actor.actorType,
           actorAgentId: actor.agentId ?? null,
         });
-        if (
-          restoredBlockedReadyDependency &&
-          typeof dependencyReadinessSvc.getDependencyReadiness === "function"
-        ) {
-          const readiness = await dependencyReadinessSvc.getDependencyReadiness(
-            issue.id,
-          );
-          const resolvedBlockerIssueId = readiness.blockerIssueIds[0] ?? null;
-          if (
-            resolvedBlockerIssueId &&
-            readiness.isDependencyReady &&
-            readiness.blockerIssueIds.length > 0
-          ) {
-            await addDependencyResolvedWakeup({
-              agentId: issue.assigneeAgentId!,
-              dependentIssueId: issue.id,
-              resolvedBlockerIssueId,
-              blockerIssueIds: readiness.blockerIssueIds,
-              blockedTransitionAt: issue.blockedTransitionAt,
-              source: "issue.blockers_restored",
-              mutation: "blocked_dependency_restored",
-            });
-          }
+        const restoredDependencyWake = restoredBlockedReadyDependency ? await getRestoredBlockedDependencyWake(db, {
+          existing,
+          issue,
+          blockersSupplied: Array.isArray(req.body.blockedByIssueIds),
+          getDependencyReadiness: dependencyReadinessSvc.getDependencyReadiness,
+        }) : null;
+        if (restoredDependencyWake) {
+          await addDependencyResolvedWakeup(restoredDependencyWake);
         }
 
         const stopRelay = stopRelayResult.value;
@@ -16532,7 +16373,7 @@ export function issueRoutes(
         }
         if (becameTerminal && issue.parentId) {
           const parent = await svc.getWakeableParentAfterChildCompletion(
-            issue.parentId,
+            issue.parentId, { issueId: issue.id, summary: null },
           );
           if (parent) {
             addWakeup(parent.assigneeAgentId, {
@@ -19197,7 +19038,7 @@ export function issueRoutes(
         !assigneeSelfCommentOnTerminal &&
         !(isBlocked && (await getExecutionBlocker(db, issue.companyId, issue.id))?.workspaceRepairRequired) &&
         (explicitMoveToTodoRequested ||
-          (!commentWakeSuppressed(req.body.body, req.actor) &&
+          (!isReviewBridgeWait(issue.unblockDescriptor) && !commentWakeSuppressed(req.body.body, req.actor) &&
           shouldImplicitlyMoveCommentedIssueToTodo({
             issueStatus: issue.status,
             assigneeAgentId: issue.assigneeAgentId,
@@ -19868,48 +19709,9 @@ export function issueRoutes(
           blockerIssueIds: string[];
           blockedTransitionAt?: Date | string | null;
         }) => {
-          const idempotencyKey = buildIssueBlockersResolvedWakeStateKey({
-            dependentIssueId: input.dependentIssueId,
-            blockerIssueIds: input.blockerIssueIds,
-            blockedTransitionAt: input.blockedTransitionAt,
-          });
-          try {
-            const existingWake =
-              await findExistingIssueBlockersResolvedWakeForReadyState(db, {
-                companyId: currentIssue.companyId,
-                dependentIssueId: input.dependentIssueId,
-                blockerIssueIds: input.blockerIssueIds,
-                blockedTransitionAt: input.blockedTransitionAt,
-              });
-            if (existingWake) return;
-          } catch (err) {
-            logger.warn(
-              { err, issueId: input.dependentIssueId, idempotencyKey },
-              "failed to check existing dependency wake before issue comment wake",
-            );
-          }
-          addWakeup(input.agentId, {
-            source: "automation",
-            triggerDetail: "system",
-            reason: ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
-            payload: {
-              issueId: input.dependentIssueId,
-              resolvedBlockerIssueId: input.resolvedBlockerIssueId,
-              blockerIssueIds: input.blockerIssueIds,
-              mutation: "comment",
-            },
-            idempotencyKey,
-            requestedByActorType: actor.actorType,
-            requestedByActorId: actor.actorId,
-            contextSnapshot: {
-              issueId: input.dependentIssueId,
-              taskId: input.dependentIssueId,
-              wakeReason: ISSUE_BLOCKERS_RESOLVED_WAKE_REASON,
-              source: "issue.blockers_resolved",
-              resolvedBlockerIssueId: input.resolvedBlockerIssueId,
-              blockerIssueIds: input.blockerIssueIds,
-            },
-          });
+          const wakeup = await createDependencyResolvedWakeup(db, currentIssue.companyId, actor, { ...input, source: "issue.blockers_resolved", mutation: "comment" },
+            typeof svc.releaseDependencyWait === "function" ? () => svc.releaseDependencyWait(currentIssue.companyId, input.dependentIssueId) : undefined);
+          if (wakeup) addWakeup(input.agentId, wakeup);
         };
 
         if (commentDecisionStageWakeup) {
@@ -19946,7 +19748,7 @@ export function issueRoutes(
         // explicit resume from a completed prior run remains a valid new turn.
         const shouldWakeAssigneeForComment = shouldWakeAssigneeForIssueComment({
           selfComment,
-          noWake: commentWakeSuppressed(req.body.body, req.actor),
+          noWake: isReviewBridgeWait(issue.unblockDescriptor) || Boolean(parseBridgeEvent(req.body.body)) || commentWakeSuppressed(req.body.body, req.actor),
           resumeRequested: resumeRequested === true,
           commentCreatedByRunId: comment.createdByRunId,
           issueAtCommentStart: issue,
@@ -20069,7 +19871,7 @@ export function issueRoutes(
         }
         if (becameTerminal && currentIssue.parentId) {
           const parent = await svc.getWakeableParentAfterChildCompletion(
-            currentIssue.parentId,
+            currentIssue.parentId, { issueId: currentIssue.id, summary: null },
           );
           if (parent) {
             addWakeup(parent.assigneeAgentId, {

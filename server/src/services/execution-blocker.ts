@@ -107,6 +107,8 @@ export async function hasPendingRunCleanup(db: Db, companyId: string, runId: str
 
 /** Resolved recovery bookkeeping can still carry an effective no-replay hold. */
 export function executionBlockerPredicate() {
+  // The dependency sweep owns settlement of explicitly blocked historical
+  // retries. Keep their saved hold visible until it records the dispatch proof.
   return and(
     not(conversationRecoveryActionPredicate()!),
     not(preDispatchExecutionWaitRecoveryActionPredicate()),
@@ -118,6 +120,11 @@ export function executionBlockerPredicate() {
         and (${heartbeatRuns.issueId} is null or ${heartbeatRuns.issueId} = ${issueRecoveryActions.sourceIssueId})
         and ${neverStartedDispatchCancellationPredicate()}
         and ${heartbeatRuns.errorCode} <> 'issue_continuation_waiting_on_review'
+        and not (
+          ${heartbeatRuns.errorCode} = 'issue_dependencies_blocked'
+          and ${issueRecoveryActions.kind} = 'active_run_watchdog'
+          and coalesce(${issueRecoveryActions.evidence}->'automaticRecovery'->>'replay', '') = 'blocked'
+        )
         and coalesce(${issueRecoveryActions.evidence}->>'workspaceRestoreFailure', '') <> 'restore_unsafe_archive'
         and coalesce(${issueRecoveryActions.evidence}->'workspaceRestoreRecovery'->>'schema', '') <> ${LEGACY_WORKSPACE_RECOVERY_SCHEMA}
     ))`,

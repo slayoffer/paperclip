@@ -1,11 +1,14 @@
 import { registerTaskWatchdogWork } from "../task-watchdog-work.js";
-import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import { issueRecoveryActions, issueRelations, issues, type Db } from "@paperclipai/db";
 import type { createDeliveryWorkCoordinator } from "../delivery-work-coordinator.js";
 import { DELIVERY_QUEUES, type DeliveryQueue } from "../delivery-work-notifications.js";
 import type { IssueRecoveryScope } from "../issue-recovery-notifications.js";
 import { registerScopedDeadlineWork } from "../scoped-deadline-work.js";
 import { recoveryActionSweepCondition } from "./blocker-stall-wakeups.js";
+import { pendingBridgeWakeCondition } from "../review-bridge-waits.js";
+import { dependencyReleaseRetryCondition } from "../issue-dependency-release.js";
+import { historicalDependencyRecoveryCondition, pendingDependencyWakeCondition } from "../dependency-release-wakes.js";
 
 type Entry = { id: string; companyId: string; dueAt: number };
 type Scope = { companyId: string; issueId: string; onDeferredDeadline: (at: number) => void };
@@ -32,7 +35,7 @@ export function registerIssueRecoveryWork(
   },
   canRun: () => boolean,
 ) {
-  function register(queue: DeliveryQueue, statuses: string[] | null, check: (scope: Scope) => Promise<unknown>) {
+  function register(queue: DeliveryQueue, statuses: string[] | null, check: (scope: Scope) => Promise<unknown>, additionalWork?: SQL) {
     const cursors = new Map<string, string>();
     let enabled = false;
     return registerScopedDeadlineWork<Entry, IssueRecoveryScope>(coordinator, {
@@ -49,7 +52,8 @@ export function registerIssueRecoveryWork(
           scope ? eq(issues.companyId, scope.companyId) : undefined,
           scope?.issueId ? eq(issues.id, scope.issueId) : undefined,
           cursor ? gt(issues.id, cursor) : undefined,
-          statuses ? inArray(issues.status, statuses) : or(isNotNull(issues.checkoutRunId), isNotNull(issues.executionRunId)),
+          statuses ? or(inArray(issues.status, statuses), additionalWork)
+            : or(isNotNull(issues.checkoutRunId), isNotNull(issues.executionRunId)),
           statuses ? isNull(issues.hiddenAt) : undefined,
           statuses ? isNull(issues.assigneeUserId) : undefined,
           statuses ? or(isNotNull(issues.assigneeAgentId), eq(issues.status, "in_review")) : undefined,
@@ -109,7 +113,8 @@ export function registerIssueRecoveryWork(
   }
   const assignments = register(DELIVERY_QUEUES.strandedAssignments, ["todo", "in_progress", "in_review"], async scope => {
     requireSuccessfulRecoverySweep(await owner.stranded(scope));
-  });
+  }, or(and(eq(issues.status, "blocked"), sql`${issues.unblockDescriptor}->>'kind' = 'review_bridge'`),
+    pendingBridgeWakeCondition(issues.id, issues.companyId)));
   const orphanBlockers = registerCompany(DELIVERY_QUEUES.orphanBlockers, "blockers", async scope => {
     requireSuccessfulRecoverySweep(await owner.orphanBlockers(scope));
   });
@@ -127,7 +132,7 @@ export function registerIssueRecoveryWork(
   const dependencies = register(DELIVERY_QUEUES.resolvedDependencies, ["blocked"], async scope => {
     const result = await owner.dependencies(scope);
     if (result.enqueueFailed > 0) throw new Error("Resolved dependency wake remains undelivered");
-  });
+  }, or(dependencyReleaseRetryCondition(), pendingDependencyWakeCondition(), historicalDependencyRecoveryCondition()));
   const locks = register(DELIVERY_QUEUES.staleIssueLocks, null, owner.locks);
   const watchdogs = registerTaskWatchdogWork(db, coordinator, {
     reconcile: owner.watchdogs, enabled: async () => !(await owner.schedulingSuppressed()),

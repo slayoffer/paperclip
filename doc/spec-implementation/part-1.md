@@ -10,6 +10,11 @@ Task-only [environment selection](../workspace-operations.md#task-environment-se
 
 The fork also supports [saved review waits](../review-waits.md).
 An agent can record a board-owned wait for its latest saved review handoff.
+A matching board event or the deadline releases the wait through durable wake delivery.
+
+The fork permits [external waits](../external-waits.md) from the unchanged assignee.
+A board-owned external descriptor requires one future action deadline within seven days.
+The external watchdog releases the wait at its deadline.
 
 The fork supports optional [owner sessions](../owner-sessions.md) for the local command engines.
 The default is off. A selected owner resumes one thread per project across issue worktrees.

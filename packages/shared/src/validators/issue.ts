@@ -1,5 +1,6 @@
 import { CHAT_PROVIDERS } from "../types/chat-channels.js";
 import { taskWorkspaceSelectionSchema } from "./task-workspace.js";
+import { issueUnblockDescriptorSchema } from "./issue-unblock.js";
 import { isValidExistingBranchName } from "./issue-branch-name.js";
 export { isValidExistingBranchName } from "./issue-branch-name.js";
 import {
@@ -765,18 +766,7 @@ const createIssueBaseSchema = z.object({
   visibility: z.enum(["open", "private"]).optional().default("open"),
   parentId: z.string().guid().optional().nullable(),
   blockedByIssueIds: z.array(z.string().guid()).optional(),
-  unblockDescriptor: z
-    .object({
-      owner: z.union([
-        z.object({ agentId: z.string().guid() }).strict(),
-        z.object({ userId: z.string().trim().min(1) }).strict(),
-        z.literal("board"),
-      ]),
-      action: multilineTextSchema.pipe(z.string().trim().min(1).max(2_000)),
-    })
-    .strict()
-    .optional()
-    .nullable(),
+  unblockDescriptor: issueUnblockDescriptorSchema,
   /**
    * Inherit the project and workspace strategy of this issue. The new task never
    * shares the source issue's realized workspace; it gets its own from the project base.

@@ -1,4 +1,15 @@
 import { wakeWaitersOfStalledIssues, type BlockerStallWakeup } from "./blocker-stall-wakeups.js";
+import { blockedStateIntegrityEnabled, hasNonDependencyBlockedWait } from "../blocked-state-integrity.js";
+import { releaseReadyDependencyWait, dependencyReleaseRetryCondition } from "../issue-dependency-release.js";
+import { resolveSuppressedDependencyRecoveries } from "../dependency-recovery-resolution.js";
+import {
+  dispatchPendingDependencyReleaseWakes,
+  historicalDependencyRecoveryCondition,
+  pendingDependencyWakeCondition,
+} from "../dependency-release-wakes.js";
+import { dispatchBridgeWakes } from "../review-bridge-wakes.js";
+import { isReviewBridgeWait } from "../review-bridge-contract.js";
+import { pendingBridgeWakeCondition } from "../review-bridge-waits.js";
 import { notifyScheduledRetryDispatch } from "../run-dispatch-notifications.js";
 import { OWNER_UNPROVABLE_CAUSE } from "./owner-gone-attestation.js";
 import { promoteDeferredWorkIntents } from "../work-intent-outbox.js";
@@ -254,7 +265,7 @@ type RecoveryWakeupOptions = {
   allowRunCoalescing?: boolean;
 };
 
-type RecoveryWakeup = (
+export type RecoveryWakeup = (
   agentId: string,
   opts?: RecoveryWakeupOptions,
 ) => Promise<typeof heartbeatRuns.$inferSelect | null>;
@@ -4028,6 +4039,10 @@ export function recoveryService(
 
     if (await issueOwnerParkingReason(db, current, "recovery.disposition") ||
         await isRecoveryIssueTokenBudgetBlocked(db, current)) return "skipped";
+    if (current.status === "blocked" && isReviewBridgeWait(current.unblockDescriptor)) {
+      await resolveDispositionRepairActionAsCovered(current, "recorded_bridge_wait");
+      return "covered";
+    }
     if (await hasStandingTimerContinuation(db, issuesSvc, current) &&
         !await nativeBlockedUnblockAction(current, latestRun)) {
       await resolveDispositionRepairActionAsCovered(current, "standing_driver_timer_continuation");
@@ -4664,6 +4679,19 @@ export function recoveryService(
     skipExternalConversationSettlement?: boolean;
     skipRelatedRecovery?: boolean;
   }) {
+    await dispatchBridgeWakes(db, deps.enqueueWakeup, opts);
+    if (opts?.issueId && opts.companyId && opts.onDeferredDeadline) {
+      const [bridgeWork] = await db.select({
+        status: issues.status,
+        descriptor: issues.unblockDescriptor,
+        pending: pendingBridgeWakeCondition(issues.id, issues.companyId),
+      }).from(issues).where(and(eq(issues.companyId, opts.companyId), eq(issues.id, opts.issueId))).limit(1);
+      if (bridgeWork?.pending) opts.onDeferredDeadline(Date.now() + 60_000);
+      if (bridgeWork?.status === "blocked" && isReviewBridgeWait(bridgeWork.descriptor)) {
+        const until = Date.parse(bridgeWork.descriptor.until);
+        if (Number.isFinite(until) && until > Date.now()) opts.onDeferredDeadline(until);
+      }
+    }
     const candidates = await db
       .select(recoveryIssueFields)
       .from(issues)
@@ -4682,6 +4710,7 @@ export function recoveryService(
             : undefined,
           isNull(issues.hiddenAt),
           not(unadmittedChatWakeupCondition(issues.id, issues.companyId)),
+          not(pendingBridgeWakeCondition(issues.id, issues.companyId)),
           notExists(db.select({ id: caseHandoffs.id }).from(caseHandoffs).where(and(
             eq(caseHandoffs.companyId, issues.companyId),
             eq(caseHandoffs.issueId, issues.id),
@@ -5989,6 +6018,13 @@ export function recoveryService(
       issueIds: [] as string[],
     };
 
+    const dispatch = await dispatchPendingDependencyReleaseWakes(db, deps.enqueueWakeup, opts);
+    result.checked += dispatch.checked;
+    result.healed += dispatch.healed;
+    result.deferredOrFailed += dispatch.deferredOrFailed;
+    result.enqueueFailed += dispatch.enqueueFailed;
+    result.issueIds.push(...dispatch.issueIds);
+
     const source = opts?.source ?? "issue_graph_liveness.backstop";
     const requestedByActorId =
       source === "workspace.finalize"
@@ -6002,7 +6038,7 @@ export function recoveryService(
 
     const queryCandidates = (afterIssueId: string | null) => {
       const filters = [
-        eq(issues.status, "blocked"),
+        or(eq(issues.status, "blocked"), dependencyReleaseRetryCondition(), historicalDependencyRecoveryCondition())!,
         isNull(issues.conversationAgentId),
         visibleIssueCondition(),
         sql`${issues.assigneeAgentId} is not null`,
@@ -6025,6 +6061,7 @@ export function recoveryService(
             identifier: issues.identifier,
             assigneeAgentId: issues.assigneeAgentId,
             blockedTransitionAt: issues.blockedTransitionAt,
+            releaseStatusVersion: sql<number>`${issues.statusVersion} + case when ${issues.status} = 'blocked' then 1 else 0 end`,
             totalCount: sql<number>`count(*) over()::int`,
           })
           .from(issueRelations)
@@ -6041,6 +6078,7 @@ export function recoveryService(
           identifier: issues.identifier,
           assigneeAgentId: issues.assigneeAgentId,
           blockedTransitionAt: issues.blockedTransitionAt,
+          releaseStatusVersion: sql<number>`${issues.statusVersion} + case when ${issues.status} = 'blocked' then 1 else 0 end`,
           totalCount: sql<number>`count(*) over()::int`,
         })
         .from(issues)
@@ -6064,7 +6102,7 @@ export function recoveryService(
     const candidates = candidateRows.map(
       ({ totalCount: _totalCount, ...candidate }) => candidate,
     );
-    result.checked = candidates.length;
+    result.checked += candidates.length;
     result.candidateLimitSkipped = Math.max(
       0,
       totalCandidateCount - candidates.length,
@@ -6113,6 +6151,7 @@ export function recoveryService(
         const agentId = candidate.assigneeAgentId;
         if (!agentId) continue;
 
+        await resolveSuppressedDependencyRecoveries(db, companyId, candidate.id);
         const readiness = readinessMap.get(candidate.id);
         const resolvedBlockerIssueId = readiness?.blockerIssueIds[0] ?? null;
         if (
@@ -6130,28 +6169,38 @@ export function recoveryService(
         // wake for an earlier partial resolution has a different key, so it does
         // not suppress this wake. The shared helper still suppresses a duplicate
         // wake for the SAME ready state, which bounds reconciliation.
-        const idempotencyKey = buildIssueBlockersResolvedWakeStateKey({
-          dependentIssueId: candidate.id,
-          blockerIssueIds: readiness.blockerIssueIds,
-          blockedTransitionAt: candidate.blockedTransitionAt,
-        });
-        const existingWake =
-          await findExistingIssueBlockersResolvedWakeForReadyState(db, {
-            companyId,
-            dependentIssueId: candidate.id,
-            blockerIssueIds: readiness.blockerIssueIds,
-            blockedTransitionAt: candidate.blockedTransitionAt,
-          });
-        if (existingWake) {
-          result.existingWakeSkipped += 1;
-          continue;
-        }
         // The assignee agent opened this blocked cycle itself, knowing its recorded
         // blockers were resolved: it is waiting on something outside the blocker
         // graph. Re-waking it here made it re-block on every sweep (each re-block
         // stamps a new cycle, so the ready-state key never repeats).
         if (await wasBlockedByAssigneeAgent(companyId, candidate.id, agentId, candidate.blockedTransitionAt, readiness.blockerIssueIds)) {
           result.selfBlockedSkipped += 1;
+          continue;
+        }
+        if (await hasNonDependencyBlockedWait(db, candidate.id)) {
+          result.notReadySkipped += 1;
+          continue;
+        }
+        const enforceBlockedIntegrity = blockedStateIntegrityEnabled();
+        if (enforceBlockedIntegrity) await issuesSvc.listWakeableBlockedDependents(resolvedBlockerIssueId);
+        if (!(await releaseReadyDependencyWait(db, companyId, candidate.id))) {
+          result.notReadySkipped += 1;
+          continue;
+        }
+        const idempotencyKey = buildIssueBlockersResolvedWakeStateKey({
+          dependentIssueId: candidate.id,
+          blockerIssueIds: readiness.blockerIssueIds,
+          blockedTransitionAt: candidate.blockedTransitionAt,
+        }) + (enforceBlockedIntegrity ? "" : ":release");
+        const existingWake = await findExistingIssueBlockersResolvedWakeForReadyState(db, {
+          companyId,
+          dependentIssueId: candidate.id,
+          blockerIssueIds: readiness.blockerIssueIds,
+          blockedTransitionAt: candidate.blockedTransitionAt,
+        });
+        if (existingWake && (enforceBlockedIntegrity || existingWake.status !== "completed"
+          || existingWake.idempotencyKey?.endsWith(":release"))) {
+          result.existingWakeSkipped += 1;
           continue;
         }
 
@@ -6225,6 +6274,7 @@ export function recoveryService(
             entityId: candidate.id,
             details: {
               source,
+              dependencyReleaseStatusVersion: candidate.releaseStatusVersion,
               wakeupRunId: wake.id,
               idempotencyKey,
               resolvedBlockerIssueId,
@@ -6263,6 +6313,12 @@ export function recoveryService(
       // Counted with the dependency wakes, so the worker retries a failed one.
       result.enqueueFailed += stalls.failed;
       if (stalls.retryAt !== null) opts?.onDeferredDeadline?.(stalls.retryAt);
+    }
+    if (opts?.issueId && opts.companyId && opts.onDeferredDeadline) {
+      const [pending] = await db.select({ id: issues.id }).from(issues).where(and(
+        eq(issues.companyId, opts.companyId), eq(issues.id, opts.issueId), pendingDependencyWakeCondition(),
+      )).limit(1);
+      if (pending || result.deferredOrFailed > 0) opts.onDeferredDeadline(Date.now() + 60_000);
     }
     return result;
   }

@@ -14,6 +14,9 @@ import {
   issues,
 } from "@paperclipai/db";
 import { parseIssueExecutionState } from "../issue-execution-policy.js";
+import { blockedStateIntegrityEnabled, hasOutsideWait, hasPendingHandoffWait } from "../blocked-state-integrity.js";
+import { externalWaitDeadline } from "../external-wait.js";
+import { isReviewBridgeWait } from "../review-bridge-contract.js";
 
 const ACTIVE_RUN_STATUSES = ["queued", "running", "scheduled_retry"] as const;
 
@@ -30,7 +33,7 @@ type DispositionRepairIssue = Pick<
   | "executionPolicy"
   | "executionState"
   | "monitorNextCheckAt"
->;
+> & Partial<Pick<typeof issues.$inferSelect, "identifier" | "unblockDescriptor">>;
 
 export const dispositionRepairIssueFields = {
   id: issues.id,
@@ -41,6 +44,8 @@ export const dispositionRepairIssueFields = {
   executionPolicy: issues.executionPolicy,
   executionState: issues.executionState,
   monitorNextCheckAt: issues.monitorNextCheckAt,
+  identifier: issues.identifier,
+  unblockDescriptor: issues.unblockDescriptor,
 };
 
 export type DispositionRepairSourceState = {
@@ -94,7 +99,18 @@ type DurableWaitingFacts = {
   hasPendingApproval: boolean;
 };
 
-function dispositionRepairDurablePathReason(issue: DispositionRepairIssue, facts: DurableWaitingFacts) {
+async function dispositionRepairDurablePathReason(db: Pick<Db, "select">, issue: DispositionRepairIssue, facts: DurableWaitingFacts) {
+  const descriptor = issue.unblockDescriptor;
+  if (issue.status === "blocked" && descriptor && (
+    isReviewBridgeWait(descriptor) || externalWaitDeadline(descriptor) !== null
+    || (blockedStateIntegrityEnabled() && (hasOutsideWait(descriptor) || await hasPendingHandoffWait(db, {
+      id: issue.id,
+      companyId: issue.companyId,
+      identifier: issue.identifier ?? null,
+      assigneeAgentId: issue.assigneeAgentId,
+      unblockDescriptor: descriptor,
+    })))
+  )) return "recorded_wait";
   return issue.assigneeUserId
     ? "user_owner"
     : facts.hasBlocker
@@ -136,7 +152,7 @@ export async function readDispositionRepairDurableWaitingState(
         and ${approvals.companyId} = ${issue.companyId}
         and ${issueApprovals.issueId} = ${issue.id}
         and ${approvals.status} in ('pending', 'revision_requested')) as "hasPendingApproval"`);
-  const durablePathReason = dispositionRepairDurablePathReason(issue, facts!);
+  const durablePathReason = await dispositionRepairDurablePathReason(db, issue, facts!);
   return { hasDurableWaitingPath: durablePathReason !== null, durablePathReason };
 }
 
@@ -244,7 +260,7 @@ export async function collectDispositionRepairSourceState(
         .where(
           and(
             eq(agentWakeupRequests.companyId, issue.companyId),
-            inArray(agentWakeupRequests.status, ["queued", "deferred_issue_execution"]),
+            inArray(agentWakeupRequests.status, ["queued", "deferred_issue_execution", "pending_bridge_dispatch", "dispatching_bridge"]),
             sql`${agentWakeupRequests.payload} ->> 'issueId' = ${issue.id}`,
             input.excludeWakeupRequestId
               ? ne(agentWakeupRequests.id, input.excludeWakeupRequestId)
@@ -260,7 +276,7 @@ export async function collectDispositionRepairSourceState(
         .where(and(eq(issueDocuments.companyId, issue.companyId), eq(issueDocuments.issueId, issue.id))),
     ]);
 
-  const durablePathReason = dispositionRepairDurablePathReason(issue, {
+  const durablePathReason = await dispositionRepairDurablePathReason(db, issue, {
     hasBlocker: blockers.length > 0,
     hasPendingInteraction: interactions.some((row) => row.status === "pending"),
     hasPendingApproval: linkedApprovals.some((row) => row.status === "pending" || row.status === "revision_requested"),
@@ -269,6 +285,10 @@ export async function collectDispositionRepairSourceState(
   const durableState = {
     source: {
       status: issue.status,
+      ...(blockedStateIntegrityEnabled() || isReviewBridgeWait(issue.unblockDescriptor)
+        || externalWaitDeadline(issue.unblockDescriptor) !== null
+        ? { unblockDescriptor: issue.unblockDescriptor ?? null }
+        : {}),
       assigneeAgentId: issue.assigneeAgentId,
       assigneeUserId: issue.assigneeUserId,
       executionPolicy: issue.executionPolicy,
