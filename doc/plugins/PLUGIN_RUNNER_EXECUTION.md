@@ -165,7 +165,7 @@ after it saves the agent. Core does not require a computer before this save.
 - [Lease and SDK RPC integration](../../server/src/__tests__/plugin-runner-task.integration.test.ts)
 - [Real Runner setup and recovery](../../server/src/services/native-runtime/plugin-runner-probe.test.ts)
 - [Task ownership and cancellation](../../server/src/services/native-runtime/plugin-runner-task.test.ts)
-- [Credential transfer](../../server/src/services/native-runtime/plugin-runner-credentials.test.ts)
+- [Credential handoff](../../server/src/services/native-runtime/plugin-runner-credentials.test.ts)
 
 The Runner fixture uses a synthetic Codex provider and local sockets.
 It does not qualify a deployed plugin, live account, or production WSS proxy.

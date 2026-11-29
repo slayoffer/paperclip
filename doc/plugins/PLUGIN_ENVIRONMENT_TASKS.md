@@ -38,7 +38,7 @@ See [the schemas](../../packages/plugins/sdk/src/environment-tasks.ts) for all f
 | `copilot_metadata` | `copilot_metadata` | Verify a Copilot account and model on a private setup lease. Send no prompt. |
 | `connection` | `connection` | Return an authenticated WSS endpoint and its generation. |
 | `status` | `status` | Report the phase and observed process termination. |
-| `check_project_auth` | `project_auth` | Validate the prepared project configuration before managed credential transfer. |
+| `check_project_auth` | `project_auth` | Validate the prepared project configuration before managed credential handoff. |
 | `read_file` | `file` | Read one bounded, task-scoped file from the active task. |
 | `read_state` | `state` | Read the exact retained Runner checkpoint. |
 | `archive_state` | `state` | Archive suspended authority with an idempotent archive key. Keep provider session files. |
@@ -265,7 +265,7 @@ checks. Providers that omit the capability do not support predecessor recovery.
 ## Launch authentication validation
 
 Declare `projectAuthCheckVersion: 1` in `describe` for each native task launch.
-Core calls `check_project_auth` after preparation and before credential transfer.
+Core calls `check_project_auth` after preparation and before credential handoff.
 The request names the configuration ID, provider, and authorized project IDs.
 It contains no credential.
 
@@ -291,7 +291,7 @@ Set `allowed: true` only after the checks pass.
 Core saves this result on the task lease. Core requires the exact configuration,
 provider, and project set before each submission.
 A new preparation or check removes the prior validation. A failed check does not
-authorize credential transfer. The dispatch update also checks that validation
+authorize credential handoff. The dispatch update also checks that validation
 has not changed while Core waited for database work.
 
 ## Retained checkpoint operations

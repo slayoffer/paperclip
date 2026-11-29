@@ -56,7 +56,7 @@ of this case. Authentication freshness is **saved browser session + saved produc
 connection**, not fresh provider consent. Product-managed refresh stays inside
 the normal managed-account boundary.
 
-After verified native retirement, a refreshed Google credential transfers to the
+After verified native retirement, a refreshed Google credential moves to the
 existing encrypted, fsynced recovery journal before database rotation. The next
 authorized task, Test or model discovery recovers it with the same grant,
 generation and account checks. A failed journal write or unconfirmed retirement

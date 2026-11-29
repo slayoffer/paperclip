@@ -44,7 +44,6 @@ function normalizePath(url: string): string {
  */
 export type SecretSensitiveRouteFamily =
   | "ephemeral_enrollment"
-  | "credential_transfer"
   | "provider_webhook"
   | "muse"
   | "mcp_files"
@@ -91,13 +90,6 @@ export function isPrivateMuseHttpRequest(url:string|undefined):boolean {
     try {const decoded=decodeURIComponent(pathname);if(decoded===pathname)break;pathname=decoded;} catch {break;}
   }
   return false;
-}
-
-/** Transfer input and gateway headers have no diagnostic value. */
-export function isCredentialTransferHttpRequest(url: string | undefined): boolean {
-  return Boolean(url && /^\/api\/companies\/[^/]+\/credential-transfers(?:\/|$)/i.test(
-    normalizePath(url).replace(/^https?:\/\/[^/]*/i, ""),
-  ));
 }
 
 /** Provider payloads are private even when a method/signature is rejected. */
@@ -160,7 +152,6 @@ export function secretSensitiveRouteFamily(
   method: string | undefined,
   url: string | undefined,
 ): SecretSensitiveRouteFamily | null {
-  if (isCredentialTransferHttpRequest(url)) return "credential_transfer";
   if (url && /^\/api\/instance\/ephemeral-enrollment(?:\/|$)/i.test(normalizePath(url).replace(/^https?:\/\/[^/]*/i, ""))) return "ephemeral_enrollment";
   if (isPrivateWebhookHttpRequest(method, url)) return "provider_webhook";
   if (isPrivateMuseHttpRequest(url)) return "muse";

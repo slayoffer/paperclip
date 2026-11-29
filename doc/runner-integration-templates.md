@@ -174,7 +174,7 @@ missing temporary files do not reset the campaign's budget or prove old outcomes
 
 For a real publication approval gate, record the action, exact artifact identity,
 destination, existing authority, and whether it is current or superseded. Keep
-source publication, build, image publication, and credential transfer distinct.
+source publication, build, image publication, and credential handoff distinct.
 Do not introduce new approval requirements beyond the actual execution policy.
 
 ## 6. Release handoff

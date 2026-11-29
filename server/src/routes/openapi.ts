@@ -1,7 +1,6 @@
 import type { OpenApiPathRegistration, OpenApiResponse } from "./openapi-types.js";
 import { registerRunStatsPaths } from "./openapi-run-stats.js";
 import { commonOpenApiResponses } from "./openapi-responses.js";
-import { registerCredentialTransferPaths } from "./openapi-credential-transfers.js";
 import { MUSE_ASSET_VERSION, museStopBoundarySchema, museDetectorCleanupAttestationSchema, createGrokInvitationSchema, configureGrokRoutineSchema, verifyGrokRoutineSchema, recoverGrokRoutineSchema, pairGrokBindingSchema, stopGrokWorkSchema, retryGrokDeliverySchema, updateFastResponseSchema } from "@paperclipai/shared";
 import { slackTestMessageSchema, slackTestMessageResultSchema, slackManagerAuthorizationSchema, slackSetupOptionsSchema, slackManagedProvisionSchema, slackManagedResultSchema, slackRegistrationSchema, slackSetupActionSchema, slackInstallAuthorizationSchema, slackRegistrationStateSchema, slackAppConfigurationSchema, slackAvatarStateSchema, slackAccountStateSchema } from "@paperclipai/shared";
 import { forkReadApiPaths } from "./fork-read-api.js";
@@ -13173,7 +13172,6 @@ for (const [method, path, body] of experimentalApiPaths) {
   });
 }
 
-registerCredentialTransferPaths(registry, responses);
 
 // ─── Spec builder ─────────────────────────────────────────────────────────────
 
