@@ -56,7 +56,8 @@ export type SecretSensitiveRouteFamily =
   | "voice_sessions"
   | "mcp_oauth"
   | "api_mcp"
-  | "chat_endpoint_setup";
+  | "chat_endpoint_setup"
+  | "credential_transfer";
 
 const SECRET_SENSITIVE_HTTP_PATHS: ReadonlyArray<readonly [SecretSensitiveRouteFamily, RegExp]> = [
   ["voice_sessions", /^\/api\/companies\/[^/]+\/voice-sessions(?:\/|$)/],
@@ -90,6 +91,13 @@ export function isPrivateMuseHttpRequest(url:string|undefined):boolean {
     try {const decoded=decodeURIComponent(pathname);if(decoded===pathname)break;pathname=decoded;} catch {break;}
   }
   return false;
+}
+
+/** Transfer input and gateway headers have no diagnostic value. */
+export function isCredentialTransferHttpRequest(url: string | undefined): boolean {
+  return Boolean(url && /^\/api\/companies\/[^/]+\/credential-transfers(?:\/|$)/i.test(
+    normalizePath(url).replace(/^https?:\/\/[^/]*/i, ""),
+  ));
 }
 
 /** Provider payloads are private even when a method/signature is rejected. */
@@ -161,6 +169,8 @@ export function secretSensitiveRouteFamily(
   // Custom OTLP header values are arbitrary credentials, including on rejected
   // methods or malformed subpaths. Named-field redaction cannot identify them.
   if (isPrivateAgentObservabilityHttpRequest(url)) return "agent_observability";
+  // Transfer payloads carry credentials, including on rejected methods and malformed subpaths.
+  if (isCredentialTransferHttpRequest(url)) return "credential_transfer";
   // Avatar uploads and dedicated Dot MCP calls may contain private image bytes.
   if (url && /^\/mcp\/runner(?:\/|$)/i.test(normalizePath(url).replace(/^https?:\/\/[^/]*/i, ""))) return "mcp_runner";
   if (url && /^\/api\/companies\/[^/]+\/agents\/[^/]+\/avatar(?:\/|$)/i.test(normalizePath(url).replace(/^https?:\/\/[^/]*/i, ""))) return "agent_avatar";

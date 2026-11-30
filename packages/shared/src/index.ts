@@ -14,3 +14,4 @@ export * from "./exports/part-6.js";
 export * from "./exports/part-7.js";
 
 export { reviewBridgeTargetSchema } from "./validators/issue-unblock.js";
+export * from "./validators/credential-transfers.js";
