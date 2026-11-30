@@ -196,6 +196,9 @@ function issueUpdateWithReceipt(issue: ReturnType<typeof makeIssue>, patch: Reco
     workspaceSelectionActor: _workspaceSelectionActor,
     blockedByIssueIds: _blockedByIssueIds,
     blockedWaitCommentBody: _blockedWaitCommentBody,
+    // The service treats the company as a row filter, never as a written
+    // field, so it must not appear in the change receipt.
+    companyGuard: _companyGuard,
     ...issuePatch
   } = patch;
   const updated = {

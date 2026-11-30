@@ -30,8 +30,10 @@ describe("bounded credential transfer", () => {
     },
   );
 
-  it.each([
-    ["incomplete inventory", (f: ReturnType<typeof transferFixture>) => { f.inventory.complete = false; }],
+  const invalidMutations: ReadonlyArray<
+    readonly [string, (f: ReturnType<typeof transferFixture>) => void]
+  > = [
+    ["incomplete inventory", f => { f.inventory.complete = false; }],
     ["bucket owner", f => { f.inventory.bucketOwned = false; }],
     ["jurisdiction", f => { f.inventory.jurisdiction = "eu"; }],
     ["shared identity", f => { f.inventory.identityExclusive = false; }],
@@ -44,7 +46,8 @@ describe("bounded credential transfer", () => {
     ["operation kind", f => { f.operation.operation = "r2_permission_window"; }],
     ["expiry", f => { f.operation.credentialExpiresAt = "2027-10-18T12:00:00.000Z"; }],
     ["window", f => { f.operation.grantDeadline = "2026-10-18T13:00:01.000Z"; }],
-  ] as const)("rejects invalid %s before activation", async (_name, mutate) => {
+  ];
+  it.each(invalidMutations)("rejects invalid %s before activation", async (_name, mutate) => {
     const f = transferFixture();
     // Separate request bindings from the approved document.
     f.operation.source = structuredClone(f.request.source);

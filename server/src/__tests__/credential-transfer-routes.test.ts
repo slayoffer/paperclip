@@ -38,7 +38,7 @@ async function setup(mode: "enabled" | "disabled" = "enabled") {
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   servers.push(server);
   const path = `/api/companies/${f.actor.companyId}/credential-transfers`;
-  const send = (body: unknown = f.request) => request(server).post(path).set("x-paperclip-tool-gateway-token", CANARIES[0]!).send(body);
+  const send = (body: string | object = f.request) => request(server).post(path).set("x-paperclip-tool-gateway-token", CANARIES[0]!).send(body);
   return { f, server, path, send, audit, logs, setActor(value: typeof actor) { actor = value; } };
 }
 
