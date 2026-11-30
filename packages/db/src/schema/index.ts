@@ -282,5 +282,6 @@ export { issueThreadInteractionIdempotencyKeys } from "./issue_thread_interactio
 export { projectTaskExecutionPolicies, executionAdmissions, executionAdmissionProjectCharges } from "./execution_admissions.js";
 export { budgetEvaluationWork } from "./budget_evaluation_work.js";
 export { nativeProviderArtifacts, nativeProviderArtifactReferences } from "./native_provider_artifacts.js";
+export { credentialTransfers } from "./credential_transfers.js";
 export { interactionResolutionOutbox } from "./interaction_resolution_outbox.js";
 export { publicationAuthorityClocks, publicationBrokers, publicationRequests } from "./publication_requests.js";
