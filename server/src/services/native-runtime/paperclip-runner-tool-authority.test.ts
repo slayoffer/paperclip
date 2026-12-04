@@ -824,6 +824,19 @@ describe("PaperclipRunnerToolAuthority", () => {
         payload: { target: { type: "custom", key: "review" } },
       },
     })).rejects.toThrow(/not an issue document/);
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "null-target-revision",
+      arguments: {
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        idempotencyKey: "null-target-revision",
+        targetRevisionId: firstRevision,
+        payload: { target: { type: "issue_document", key: "plan", revisionId: null } },
+      },
+    })).rejects.toThrow(/document revision in payload\.target, not null/);
     const protoArguments = JSON.parse(
       '{"idempotencyKey":"proto-key","interactionKind":"questions","title":"Choose a color","prompt":"Choose a color","continuationPolicy":"wake_assignee","__proto__":"human_only","payload":{"version":1,"questions":[{"id":"color","prompt":"Choose a color","selectionMode":"single","options":[{"id":"amber","label":"Amber"},{"id":"cobalt","label":"Cobalt"}]}]}}',
     );

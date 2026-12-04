@@ -1962,14 +1962,10 @@ export function findOwnPrototypeKeyInRawInput(
   value: unknown,
   path: Array<string | number> = [],
 ): Array<string | number> | null {
-  if (Array.isArray(value)) {
-    for (let index = 0; index < value.length; index += 1) {
-      const found = findOwnPrototypeKeyInRawInput(value[index], [...path, index]);
-      if (found) return found;
-    }
-    return null;
-  }
-  if (value === null || typeof value !== "object") return null;
+  // Array items are the caller's own content and stay lenient, the same as the
+  // strict schemas: a key inside `tasks`, `questions`, `items` or `options` is not
+  // an audience request, so the scan does not descend into an array.
+  if (Array.isArray(value) || value === null || typeof value !== "object") return null;
   if (Object.hasOwn(value, "__proto__")) return [...path, "__proto__"];
   for (const key of Object.keys(value)) {
     const found = findOwnPrototypeKeyInRawInput(

@@ -49,6 +49,8 @@ describe("issue thread interaction schemas", () => {
     // cannot report it; the raw-input guard is the boundary that does (SYNA-5429).
     expect(createIssueThreadInteractionSchema.safeParse(raw).success).toBe(true);
     expect(() => assertNoPrototypeKeyInRawInput(raw)).toThrow(/__proto__/);
+    // Array items are caller content; the scan stops there, like the strict schemas.
+    expect(findOwnPrototypeKeyInRawInput(JSON.parse('{"options":[{"__proto__":"draft"}]}'))).toBeNull();
   });
 
   it("projects the canonical title and submit label into the compatibility payload", () => {

@@ -16742,7 +16742,7 @@ export function issueRoutes(
       if (
         req.actor.type === "agent" &&
         req.body.sourceRunId != null &&
-        req.body.sourceRunId !== agentSourceRunId
+        req.body.sourceRunId.toLowerCase() !== (agentSourceRunId ?? "").toLowerCase()
       ) {
         throw badRequest(
           "sourceRunId must match the authenticated run; a request cannot create a card for another run.",

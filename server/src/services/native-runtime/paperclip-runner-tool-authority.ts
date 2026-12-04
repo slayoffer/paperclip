@@ -2288,6 +2288,15 @@ export class PaperclipRunnerToolAuthority {
         }
         if (
           targetRevisionId !== null
+          && "revisionId" in suppliedTarget
+          && suppliedTarget.revisionId === null
+        ) {
+          throw badRequest(
+            'request_human_input takes the document revision in payload.target, not null, when targetRevisionId is set.',
+          );
+        }
+        if (
+          targetRevisionId !== null
           && suppliedTargetRevisionId !== null
           && suppliedTargetRevisionId !== targetRevisionId
         ) {
