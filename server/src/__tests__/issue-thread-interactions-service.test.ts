@@ -464,6 +464,24 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     expect(created.effectiveResolverPolicy).toBe("human_only");
   });
 
+  it("refuses a resolver policy field nested inside payload", async () => {
+    const fixture = await seedConfirmationIssue("Policy nested");
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    await expect(interactionsSvc.create(scope, {
+      kind: "request_confirmation",
+      payload: {
+        version: 1,
+        prompt: "Apply this plan?",
+        requestedResolverPolicy: "human_only",
+      },
+    } as never, { userId: "local-board" })).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringContaining("payload.requestedResolverPolicy"),
+    });
+    expect(await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, fixture.issueId))).toHaveLength(0);
+  });
+
   it("refuses contradictory resolver policy spellings on create", async () => {
     const fixture = await seedConfirmationIssue("Policy conflict");
     const scope = { id: fixture.issueId, companyId: fixture.companyId };

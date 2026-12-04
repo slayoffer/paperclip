@@ -1973,7 +1973,9 @@ function withinEditBudget(left: string, right: string, budget: number): boolean 
 }
 
 function isResolverPolicyShapedKey(key: string): boolean {
-  const normalized = key.toLowerCase();
+  // Underscores, dashes and case are dropped first, so `requested_resovler_policy`
+  // (separators plus a transposition) stays within the budget instead of paying for both.
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
   if (normalized.includes("resolver")) return true;
   return RESOLVER_POLICY_INPUT_FIELD_KEYS.some((name) =>
     withinEditBudget(normalized, name, RESOLVER_POLICY_FIELD_MAX_EDITS),
@@ -1988,12 +1990,20 @@ function isResolverPolicyShapedKey(key: string): boolean {
  * used to produce an `anyone` card with no trace of the request. Callers refuse a
  * returned key and name it. Read-only policy fields such as
  * `effectiveResolverPolicy` are not create inputs, so they are refused too.
+ * The check covers the top level and the nested `payload` object: a policy field
+ * placed inside `payload` is unknown there and would be stripped the same way.
  */
 export function findUnknownResolverPolicyField(input: unknown): string | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   for (const key of Object.keys(input)) {
     if (RESOLVER_POLICY_INPUT_FIELDS.has(key)) continue;
     if (isResolverPolicyShapedKey(key)) return key;
+  }
+  const payload = (input as { payload?: unknown }).payload;
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+    for (const key of Object.keys(payload)) {
+      if (isResolverPolicyShapedKey(key)) return `payload.${key}`;
+    }
   }
   return null;
 }

@@ -123,6 +123,14 @@ describe("issue thread interaction schemas", () => {
       .toBe("effectiveResolverPolicy");
     expect(findUnknownResolverPolicyField({ requestedResovlerPolicy: "human_only" }))
       .toBe("requestedResovlerPolicy");
+    expect(findUnknownResolverPolicyField({ requested_resovler_policy: "human_only" }))
+      .toBe("requested_resovler_policy");
+    expect(findUnknownResolverPolicyField({ payload: { requestedResolverPolicy: "human_only" } }))
+      .toBe("payload.requestedResolverPolicy");
+    expect(findUnknownResolverPolicyField({ payload: { prompt: "Continue?", version: 1 } }))
+      .toBeNull();
+    expect(findUnknownResolverPolicyField({ requestedResolverPolicy: "human_only", payload: { requested_resolver_policy: "anyone" } }))
+      .toBe("payload.requested_resolver_policy");
     expect(findUnknownResolverPolicyField({ ResolvedPolicy: "human_only" }))
       .toBe("ResolvedPolicy");
     expect(findUnknownResolverPolicyField({ title: "no policy here" })).toBeNull();

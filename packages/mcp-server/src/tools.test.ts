@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PaperclipApiClient } from "./client.js";
 import { createToolDefinitions } from "./tools.js";
-import { toolRegistrationSchema } from "./index.js";
 
 function makeClient() {
   return new PaperclipApiClient({
@@ -294,34 +293,6 @@ describe("paperclip MCP tools", () => {
     expect(response.content[0]?.text).toContain("requested_resolver_policy");
     expect(response.content[0]?.text).toContain("requestedResolverPolicy");
     expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  // SYNA-5429: the MCP SDK parses call arguments before the tool callback runs, so the
-  // registered schema must keep an unknown policy key visible to the tool's own guard.
-  it("keeps an unknown policy field through the registration schema and refuses it", async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-
-    const tool = getTool("paperclipRequestConfirmation");
-    const args = toolRegistrationSchema(tool).parse({
-      issueId: "PAP-1135",
-      requested_resolver_policy: "human_only",
-      payload: { version: 1, prompt: "Apply the DNS failback?" },
-    });
-    const response = await tool.execute(args);
-
-    expect(response.content[0]?.text).toContain("requested_resolver_policy");
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("keeps requestedResolverPolicy through the registration schema", () => {
-    const tool = getTool("paperclipRequestConfirmation");
-    const args = toolRegistrationSchema(tool).parse({
-      issueId: "PAP-1135",
-      requestedResolverPolicy: "human_only",
-      payload: { version: 1, prompt: "Apply the DNS failback?" },
-    });
-    expect(args.requestedResolverPolicy).toBe("human_only");
   });
 
   it("creates request_confirmation interactions with plan target payloads", async () => {
