@@ -490,6 +490,73 @@ describe("PaperclipRunnerToolAuthority", () => {
     },
   );
 
+  // SYNA-5429: request_human_input builds its create input from named fields, so a
+  // resolver policy would vanish there and the card would inherit `anyone`.
+  it.each([
+    ["at the top level", { requestedResolverPolicy: "human_only" }, "PRL"],
+    ["inside payload", { payload: { version: 1, requestedResolverPolicy: "human_only" } }, "PRP"],
+  ])("refuses a resolver policy field %s instead of dropping it", async (label, extra, prefix) => {
+    const binding = {
+      companyId: randomUUID(),
+      agentId: randomUUID(),
+      issueId: randomUUID(),
+      runId: randomUUID(),
+    };
+    await db.insert(companies).values({
+      id: binding.companyId,
+      name: "Policy refusal",
+      issuePrefix: prefix,
+    });
+    await db.insert(agents).values({
+      id: binding.agentId,
+      companyId: binding.companyId,
+      name: "Policy agent",
+      adapterType: "paperclip_runner",
+      status: "active",
+    });
+    await db.insert(issues).values({
+      id: binding.issueId,
+      companyId: binding.companyId,
+      title: "Policy on reviewed task",
+      status: "in_review",
+      workMode: "standard",
+      reviewPolicy: "human_only",
+      assigneeAgentId: binding.agentId,
+    });
+    await db.insert(heartbeatRuns).values({
+      id: binding.runId,
+      companyId: binding.companyId,
+      agentId: binding.agentId,
+      status: "running",
+      runtimeMode: "native",
+      nativeIssueId: binding.issueId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      contextSnapshot: { issueId: binding.issueId },
+    });
+    await db
+      .update(issues)
+      .set({ executionRunId: binding.runId })
+      .where(eq(issues.id, binding.issueId));
+    const authority = new PaperclipRunnerToolAuthority(db, binding);
+
+    const callId = `policy-refusal-${label.replace(/\W+/g, "-")}`;
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId,
+      arguments: {
+        idempotencyKey: callId,
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "wake_assignee",
+        ...extra,
+      },
+    })).rejects.toThrow(/resolver policy field/);
+    expect(await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, binding.issueId))).toHaveLength(0);
+  });
+
   it.each(["choice", "text", "mixed"] as const)("executes the advertised %s question once on the bound reviewed task", async (answerMode) => {
     const binding = {
       companyId: randomUUID(),

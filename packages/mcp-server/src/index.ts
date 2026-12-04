@@ -7,18 +7,17 @@ import { createToolDefinitions } from "./tools.js";
 
 /**
  * The MCP SDK parses call arguments against this schema before the tool callback
- * runs. Loose objects keep unknown keys visible to the tool's own guard, which
- * refuses a misspelled resolver policy field by name instead of letting the SDK
- * strip it (SYNA-5429); the nested `payload` is loosened for the same reason.
- * The tool then parses its own strict schema as before.
+ * runs. For interaction creation, loose objects keep unknown keys visible to the
+ * tool's own guard, which refuses a misspelled resolver policy field by name
+ * instead of letting the SDK strip it (SYNA-5429); the nested `payload` is
+ * loosened for the same reason. Every other tool registers its strict schema, as
+ * before. The tool then parses its own strict schema either way.
  */
-export function toolRegistrationSchema(tool: { schema: z.ZodObject }) {
-  const shape: Record<string, z.ZodTypeAny> = { ...tool.schema.shape };
-  const payload = shape.payload;
-  if (payload instanceof z.ZodObject) {
-    shape.payload = payload.catchall(z.unknown());
-  }
-  return z.object(shape).loose();
+export function toolRegistrationSchema(tool: { schema: z.ZodObject; createsInteraction?: boolean }) {
+  if (!tool.createsInteraction) return tool.schema;
+  // `payload` passes through as-is: every object inside it, at any depth, keeps
+  // its keys for the tool's guard. The tool's own strict parse then validates it.
+  return z.object({ ...tool.schema.shape, payload: z.unknown().optional() }).loose();
 }
 
 export function createPaperclipMcpServer(config: PaperclipMcpConfig = readConfigFromEnv()) {

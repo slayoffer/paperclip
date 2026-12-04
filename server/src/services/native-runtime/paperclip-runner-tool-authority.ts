@@ -9,7 +9,7 @@ import { isConversation } from "../agent-conversations.js";
 import { setIssueTitle } from "../issue-title.js";
 import { externalObjectService } from "../external-objects.js";
 import { instanceSettingsService } from "../instance-settings.js";
-import { setIssueTitleSchema } from "@paperclipai/shared";
+import { findAnyResolverPolicyField, setIssueTitleSchema } from "@paperclipai/shared";
 import { authorizeInstructionCommit } from "../agent-instruction-authorization.js";
 import { executeAgentInstructionTool } from "./agent-instruction-tools.js";
 import { createReadStream } from "node:fs";
@@ -2201,6 +2201,16 @@ export class PaperclipRunnerToolAuthority {
   }
 
   async #requestHumanInput(input: Record<string, unknown>, identityContextId: string | null): Promise<unknown> {
+    // SYNA-5429: this operation builds its create input from named fields, so a
+    // resolver policy would be dropped here and the card would inherit `anyone`.
+    // The runner protocol has no such field: refuse it instead of losing it.
+    const unknownPolicyField = findAnyResolverPolicyField(input);
+    if (unknownPolicyField) {
+      throw badRequest(
+        `request_human_input does not accept resolver policy field "${unknownPolicyField}". ` +
+        "To choose the audience, POST the interaction to /api/issues/{issueId}/interactions with requestedResolverPolicy.",
+      );
+    }
     const interactionKind = requiredString(input.interactionKind);
     const interactionKinds = {
       confirmation: "request_confirmation",

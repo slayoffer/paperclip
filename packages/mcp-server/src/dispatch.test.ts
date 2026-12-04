@@ -71,6 +71,7 @@ describe("paperclip MCP dispatch", () => {
     ["top-level snake_case", { requested_resolver_policy: "human_only" }],
     ["top-level transposition", { requestedResovlerPolicy: "human_only" }],
     ["snake_case transposition", { requested_resovler_policy: "human_only" }],
+    ["double transposition", { requestedResovlerPolciy: "human_only" }],
   ])("refuses a %s policy field and sends nothing", async (_label, extra) => {
     const fetchMock = stubFetch();
     const { client, close } = await openClient();
@@ -116,5 +117,53 @@ describe("paperclip MCP dispatch", () => {
     expect(result.isError).toBe(true);
     expect(JSON.stringify(result.content)).toContain("payload.requestedResolverPolicy");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a policy field below payload.target and sends nothing", async () => {
+    const fetchMock = stubFetch();
+    const { client, close } = await openClient();
+    let result;
+    try {
+      result = await client.callTool({
+        name: "paperclipRequestConfirmation",
+        arguments: {
+          issueId: "PAP-1135",
+          payload: {
+            version: 1,
+            prompt: "Apply the DNS failback?",
+            target: {
+              type: "issue_document",
+              issueId: "11111111-1111-4111-8111-111111111111",
+              key: "plan",
+              revisionId: "22222222-2222-4222-8222-222222222222",
+              requestedResolverPolicy: "human_only",
+            },
+          },
+        },
+      });
+    } finally {
+      await close();
+    }
+
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain("payload.target.requestedResolverPolicy");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("still accepts an unknown key on a tool that does not create interactions", async () => {
+    const fetchMock = stubFetch();
+    const { client, close } = await openClient();
+    let result;
+    try {
+      result = await client.callTool({
+        name: "paperclipGetIssue",
+        arguments: { issueId: "PAP-1135", resolverVersion: 2 },
+      });
+    } finally {
+      await close();
+    }
+
+    expect(result.isError).toBeFalsy();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

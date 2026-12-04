@@ -295,6 +295,21 @@ describe("paperclip MCP tools", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("leaves unrelated tools alone when they carry an unknown key", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      mockJsonResponse({ id: "PAP-1135", title: "Task" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await getTool("paperclipGetIssue").execute({
+      issueId: "PAP-1135",
+      resolverVersion: 2,
+    } as never);
+
+    expect(response.content[0]?.text).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("creates request_confirmation interactions with plan target payloads", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       mockJsonResponse({ id: "interaction-1", kind: "request_confirmation" }),

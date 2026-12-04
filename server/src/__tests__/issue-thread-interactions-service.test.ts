@@ -482,6 +482,23 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       .where(eq(issueThreadInteractions.issueId, fixture.issueId))).toHaveLength(0);
   });
 
+  it.each([
+    ["a doubly transposed field name", { requestedResovlerPolciy: "human_only" }],
+    ["a policy field below payload.target", { payload: { version: 1, prompt: "Apply this plan?", target: { requestedResolverPolicy: "human_only" } } }],
+  ])("refuses %s on create", async (_label, override) => {
+    const fixture = await seedConfirmationIssue("Policy deep");
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    await expect(interactionsSvc.create(scope, {
+      kind: "request_confirmation",
+      ...override,
+    } as never, { userId: "local-board" })).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringContaining("resolver policy field"),
+    });
+    expect(await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, fixture.issueId))).toHaveLength(0);
+  });
+
   it("refuses contradictory resolver policy spellings on create", async () => {
     const fixture = await seedConfirmationIssue("Policy conflict");
     const scope = { id: fixture.issueId, companyId: fixture.companyId };

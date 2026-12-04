@@ -27,28 +27,38 @@ export interface ToolDefinition {
   name: string;
   description: string;
   schema: z.ZodObject;
+  /** Create a resolver-audience interaction: guard policy keys and keep them visible. */
+  createsInteraction?: boolean;
   execute: (input: Record<string, unknown>) => Promise<{
     content: Array<{ type: "text"; text: string }>;
   }>;
 }
+
+type MakeToolOptions = { createsInteraction?: boolean };
 
 function makeTool<TSchema extends z.ZodRawShape>(
   name: string,
   description: string,
   schema: z.ZodObject<TSchema>,
   execute: (input: z.infer<typeof schema>) => Promise<unknown>,
+  options: MakeToolOptions = {},
 ): ToolDefinition {
   return {
     name,
     description,
     schema,
+    ...(options.createsInteraction ? { createsInteraction: true } : {}),
     execute: async (input) => {
       try {
         // SYNA-5429: schema.parse strips unknown keys, so a misspelled resolver
         // policy field would vanish here and the API would inherit `anyone`.
-        const unknownPolicyField = findUnknownResolverPolicyField(input);
-        if (unknownPolicyField) {
-          throw new Error(unknownResolverPolicyFieldMessage(unknownPolicyField));
+        // Only interaction creation takes a resolver audience; on other tools
+        // such a name is ordinary noise that this tool never takes on itself.
+        if (options.createsInteraction) {
+          const unknownPolicyField = findUnknownResolverPolicyField(input);
+          if (unknownPolicyField) {
+            throw new Error(unknownResolverPolicyFieldMessage(unknownPolicyField));
+          }
         }
         const parsed = schema.parse(input);
         return formatTextResponse(await execute(parsed));
@@ -585,6 +595,7 @@ export function createToolDefinitions(client: PaperclipApiClient): ToolDefinitio
             ...body,
           },
         }),
+      { createsInteraction: true },
     ),
     makeTool(
       "paperclipAskUserQuestions",
@@ -597,6 +608,7 @@ export function createToolDefinitions(client: PaperclipApiClient): ToolDefinitio
             ...body,
           },
         }),
+      { createsInteraction: true },
     ),
     makeTool(
       "paperclipRequestConfirmation",
@@ -609,6 +621,7 @@ export function createToolDefinitions(client: PaperclipApiClient): ToolDefinitio
             ...body,
           },
         }),
+      { createsInteraction: true },
     ),
     makeTool(
       "paperclipRequestCheckboxConfirmation",
@@ -621,6 +634,7 @@ export function createToolDefinitions(client: PaperclipApiClient): ToolDefinitio
             ...body,
           },
         }),
+      { createsInteraction: true },
     ),
     makeTool(
       "paperclipUpsertIssueDocument",

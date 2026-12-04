@@ -1945,10 +1945,13 @@ const RESOLVER_POLICY_INPUT_FIELDS = new Set([
   "resolverPolicy",
   "requestedResolverPolicy",
 ]);
-// Compared against a lowercased key with a small edit budget, so `requestedResovlerPolicy`
-// (a transposition) is refused like `requested_resolver_policy`.
+// Compared against a lowercased key with a proportional edit budget, so
+// `requestedResovlerPolciy` (two transpositions) is refused like `requested_resolver_policy`.
 const RESOLVER_POLICY_INPUT_FIELD_KEYS = ["resolverpolicy", "requestedresolverpolicy"];
-const RESOLVER_POLICY_FIELD_MAX_EDITS = 3;
+const RESOLVER_POLICY_FIELD_MIN_EDITS = 3;
+// How deep the scan walks into nested objects: `payload.target.requestedResolverPolicy`
+// is three levels below the input, and nothing documents a deeper legal place for one.
+const RESOLVER_POLICY_FIELD_MAX_DEPTH = 6;
 
 function withinEditBudget(left: string, right: string, budget: number): boolean {
   if (Math.abs(left.length - right.length) > budget) return false;
@@ -1972,38 +1975,77 @@ function withinEditBudget(left: string, right: string, budget: number): boolean 
   return previous[right.length] <= budget;
 }
 
+function resolverPolicyFieldEditBudget(name: string): number {
+  // One edit per three characters: a longer name earns room for more typos, a
+  // short one does not, so an unrelated field such as `resolverVersion` stays clear.
+  return Math.max(RESOLVER_POLICY_FIELD_MIN_EDITS, Math.ceil(name.length / 3));
+}
+
 function isResolverPolicyShapedKey(key: string): boolean {
   // Underscores, dashes and case are dropped first, so `requested_resovler_policy`
   // (separators plus a transposition) stays within the budget instead of paying for both.
   const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
   if (normalized.includes("resolver")) return true;
   return RESOLVER_POLICY_INPUT_FIELD_KEYS.some((name) =>
-    withinEditBudget(normalized, name, RESOLVER_POLICY_FIELD_MAX_EDITS),
+    withinEditBudget(normalized, name, resolverPolicyFieldEditBudget(name)),
   );
 }
 
 /**
- * Returns the first resolver-policy-shaped key that no create input accepts, or null.
+ * Returns the path of the first resolver-policy-shaped key that no create input
+ * accepts, or null.
  *
  * SYNA-5429: a create call that names a resolver audience must never be silently
  * ignored. Zod strips unknown keys, so `requested_resolver_policy: "human_only"`
  * used to produce an `anyone` card with no trace of the request. Callers refuse a
- * returned key and name it. Read-only policy fields such as
+ * returned path and name it. Read-only policy fields such as
  * `effectiveResolverPolicy` are not create inputs, so they are refused too.
- * The check covers the top level and the nested `payload` object: a policy field
- * placed inside `payload` is unknown there and would be stripped the same way.
+ * Only `resolverPolicy` and `requestedResolverPolicy` at the top level are create
+ * inputs; the same name anywhere else, at any depth, is unknown and refused with
+ * its path, because a caller that wrote it there meant it to take effect.
  */
 export function findUnknownResolverPolicyField(input: unknown): string | null {
-  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
-  for (const key of Object.keys(input)) {
-    if (RESOLVER_POLICY_INPUT_FIELDS.has(key)) continue;
-    if (isResolverPolicyShapedKey(key)) return key;
-  }
-  const payload = (input as { payload?: unknown }).payload;
-  if (payload && typeof payload === "object" && !Array.isArray(payload)) {
-    for (const key of Object.keys(payload)) {
-      if (isResolverPolicyShapedKey(key)) return `payload.${key}`;
+  return findResolverPolicyFieldAt(input, "", 0, new Set<object>());
+}
+
+/**
+ * Like {@link findUnknownResolverPolicyField}, but even the two create names are
+ * unknown. Use it where the caller accepts no resolver policy at all and would
+ * otherwise drop the field: the runner's `request_human_input` builds its create
+ * input from named fields and has no policy field in its contract (SYNA-5429).
+ */
+export function findAnyResolverPolicyField(input: unknown): string | null {
+  // Depth starts at 1, so the top-level acceptance in the walker never applies.
+  return findResolverPolicyFieldAt(input, "", 1, new Set<object>());
+}
+
+function findResolverPolicyFieldAt(
+  value: unknown,
+  path: string,
+  depth: number,
+  seen: Set<object>,
+): string | null {
+  if (!value || typeof value !== "object" || depth > RESOLVER_POLICY_FIELD_MAX_DEPTH) return null;
+  if (seen.has(value)) return null;
+  seen.add(value);
+  const entries: Array<[string | number, unknown]> = Array.isArray(value)
+    ? Array.from(value.entries())
+    : Object.entries(value);
+  for (const [key, child] of entries) {
+    const childPath = typeof key === "number"
+      ? `${path}[${key}]`
+      : path
+        ? `${path}.${key}`
+        : key;
+    if (typeof key !== "string") {
+      // Array item: no key of its own, but its contents are still scanned.
+    } else if (depth === 0 && RESOLVER_POLICY_INPUT_FIELDS.has(key)) {
+      // The two accepted top-level names.
+    } else if (isResolverPolicyShapedKey(key)) {
+      return childPath;
     }
+    const nested = findResolverPolicyFieldAt(child, childPath, depth + 1, seen);
+    if (nested) return nested;
   }
   return null;
 }
