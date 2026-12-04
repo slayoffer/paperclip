@@ -9,7 +9,7 @@ import { isConversation } from "../agent-conversations.js";
 import { setIssueTitle } from "../issue-title.js";
 import { externalObjectService } from "../external-objects.js";
 import { instanceSettingsService } from "../instance-settings.js";
-import { setIssueTitleSchema } from "@paperclipai/shared";
+import { findOwnPrototypeKeyInRawInput, setIssueTitleSchema } from "@paperclipai/shared";
 import { authorizeInstructionCommit } from "../agent-instruction-authorization.js";
 import { executeAgentInstructionTool } from "./agent-instruction-tools.js";
 import { createReadStream } from "node:fs";
@@ -2225,6 +2225,13 @@ export class PaperclipRunnerToolAuthority {
     // other key would be dropped here and the card would inherit `anyone`. It takes
     // only the fields its contract declares; refuse every other key by name.
     // Undeclared keys inside `payload` reach the strict create payload and are refused there.
+    // Zod drops an own `__proto__` key by its pollution guard, so scan the raw input.
+    const prototypeKey = findOwnPrototypeKeyInRawInput(input);
+    if (prototypeKey) {
+      throw badRequest(
+        `request_human_input does not accept the key "__proto__" at ${prototypeKey.join(".")}.`,
+      );
+    }
     const undeclaredFields = Object.keys(input).filter((key) => !REQUEST_HUMAN_INPUT_FIELDS.has(key));
     if (undeclaredFields.length > 0) {
       throw badRequest(
@@ -2311,7 +2318,10 @@ export class PaperclipRunnerToolAuthority {
             `It takes the top-level "prompt"${kind === "ask_user_questions" ? ", the question set" : ""}.`,
           );
         }
-        if ("prompt" in suppliedPayload && suppliedPayload.prompt !== prompt) {
+        if (
+          "prompt" in suppliedPayload
+          && (typeof suppliedPayload.prompt !== "string" || suppliedPayload.prompt.trim() !== prompt)
+        ) {
           throw badRequest(
             'request_human_input received two different prompts: the top-level "prompt" and "payload.prompt". ' +
             'Send the card prompt once, at the top level.',

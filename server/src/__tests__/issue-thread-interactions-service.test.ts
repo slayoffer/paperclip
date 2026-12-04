@@ -447,6 +447,20 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       .where(eq(issueThreadInteractions.issueId, fixture.issueId))).toHaveLength(0);
   });
 
+  // Zod drops an own `__proto__` key by its pollution guard, so the schema alone
+  // cannot report it; the service refuses it from the raw input (SYNA-5429).
+  it("refuses an own __proto__ key on create", async () => {
+    const fixture = await seedConfirmationIssue("Policy proto");
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    const raw = JSON.parse(
+      '{"kind":"request_confirmation","payload":{"version":1,"prompt":"Apply this plan?"},"__proto__":{"requestedResolverPolicy":"human_only"}}',
+    );
+    await expect(interactionsSvc.create(scope, raw, { userId: "local-board" }))
+      .rejects.toThrow(/__proto__/);
+    expect(await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, fixture.issueId))).toHaveLength(0);
+  });
+
   it("accepts equivalent canonical and legacy resolver policy spellings", async () => {
     const fixture = await seedConfirmationIssue("Policy alias pair");
     const scope = { id: fixture.issueId, companyId: fixture.companyId };

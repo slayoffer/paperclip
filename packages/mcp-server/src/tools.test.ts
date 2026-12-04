@@ -281,6 +281,29 @@ describe("paperclip MCP tools", () => {
     });
   });
 
+  // SYNA-5429: making the tool schemas strict must not refuse a field the create
+  // contract declares, such as an addressee.
+  it("forwards an addressee on a confirmation", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      mockJsonResponse({ id: "interaction-1", kind: "request_confirmation" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const tool = getTool("paperclipRequestConfirmation");
+    await tool.execute({
+      issueId: "PAP-1135",
+      addresseeAgentId: "22222222-2222-4222-8222-222222222222",
+      addresseeUserId: "user-7",
+      payload: { version: 1, prompt: "Apply the DNS failback?" },
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      addresseeAgentId: "22222222-2222-4222-8222-222222222222",
+      addresseeUserId: "user-7",
+    });
+  });
+
   it("refuses a misspelled resolver policy field instead of dropping it", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);

@@ -82,6 +82,7 @@ import {
   cancelIssueThreadInteractionSchema,
   connectionIntentPayloadSchema,
   connectionIntentResultSchema,
+  assertNoPrototypeKeyInRawInput,
   createIssueThreadInteractionSchema,
   legacyIssueThreadInteractionResolverPolicyAlias,
   normalizeIssueThreadInteractionResolverPolicy,
@@ -3385,6 +3386,9 @@ export function issueThreadInteractionService(
     ) => {
       // The create schema is strict (SYNA-5429): an unknown field is refused by name
       // instead of being dropped, which used to let a card default to `anyone`.
+      // Zod drops an own `__proto__` key by its pollution guard; refuse it from the
+      // raw input, which the schema never sees.
+      assertNoPrototypeKeyInRawInput(input);
       const parsed = createIssueThreadInteractionSchema.parse(input);
       const requestedPolicyInput =
         parsed.requestedResolverPolicy ?? parsed.resolverPolicy;

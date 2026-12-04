@@ -1950,6 +1950,49 @@ const createIssueThreadInteractionCommon = {
   addresseeUserId: z.string().trim().min(1).nullable().optional(),
 };
 
+/**
+ * Find the first own `__proto__` key in a raw value and return its path.
+ *
+ * `JSON.parse` creates an own data property named `__proto__`. Zod drops that key
+ * silently as a prototype-pollution guard, so no strict schema reports it and the
+ * key would vanish without trace (SYNA-5429). Scan the raw input at each boundary
+ * that receives caller JSON, before the schema parse.
+ */
+export function findOwnPrototypeKeyInRawInput(
+  value: unknown,
+  path: Array<string | number> = [],
+): Array<string | number> | null {
+  if (Array.isArray(value)) {
+    for (let index = 0; index < value.length; index += 1) {
+      const found = findOwnPrototypeKeyInRawInput(value[index], [...path, index]);
+      if (found) return found;
+    }
+    return null;
+  }
+  if (value === null || typeof value !== "object") return null;
+  if (Object.hasOwn(value, "__proto__")) return [...path, "__proto__"];
+  for (const key of Object.keys(value)) {
+    const found = findOwnPrototypeKeyInRawInput(
+      (value as Record<string, unknown>)[key],
+      [...path, key],
+    );
+    if (found) return found;
+  }
+  return null;
+}
+
+/** Throw the same unrecognized-key error a strict schema would, for `__proto__`. */
+export function assertNoPrototypeKeyInRawInput(value: unknown): void {
+  const path = findOwnPrototypeKeyInRawInput(value);
+  if (!path) return;
+  throw new z.ZodError([{
+    code: "unrecognized_keys",
+    keys: ["__proto__"],
+    path,
+    message: 'Unrecognized key: "__proto__"',
+  }]);
+}
+
 // SYNA-5429: an interaction create call carries only the fields its contract declares.
 // Before this, the parse dropped an undeclared key without trace, so a caller that asked
 // for a `human_only` audience with another spelling, a synonym or the field nested in

@@ -9,7 +9,9 @@ import {
   acceptIssueThreadInteractionSchema,
   askUserQuestionsResultSchema,
   askUserQuestionsPayloadSchema,
+  assertNoPrototypeKeyInRawInput,
   createIssueThreadInteractionSchema,
+  findOwnPrototypeKeyInRawInput,
   paperclipQuestionSetPayloadSchema,
   requestConfirmationPayloadSchema,
   requestConfirmationResultSchema,
@@ -36,6 +38,17 @@ describe("issue thread interaction schemas", () => {
       { id: "hosting", required: false, selectionMode: "multi", allowOther: true, options: [{ id: "paperclip_custom_answer" }, { id: "new" }, { id: "paperclip_custom_answer_2", freeText: true }] },
     ]);
     expect(askUserQuestionsPayloadSchema.parse(parsed.payload)).toEqual(parsed.payload);
+  });
+
+  it("finds an own __proto__ key that the schema drops", () => {
+    const raw = JSON.parse(
+      '{"kind":"request_confirmation","idempotencyKey":"proto","title":"Apply","continuationPolicy":"none","payload":{"version":1,"prompt":"Apply?"},"__proto__":{"requestedResolverPolicy":"human_only"}}',
+    );
+    expect(findOwnPrototypeKeyInRawInput(raw)).toEqual(["__proto__"]);
+    // Zod drops the key by its prototype-pollution guard, so the parse itself
+    // cannot report it; the raw-input guard is the boundary that does (SYNA-5429).
+    expect(createIssueThreadInteractionSchema.safeParse(raw).success).toBe(true);
+    expect(() => assertNoPrototypeKeyInRawInput(raw)).toThrow(/__proto__/);
   });
 
   it("projects the canonical title and submit label into the compatibility payload", () => {

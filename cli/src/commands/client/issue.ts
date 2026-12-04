@@ -8,6 +8,7 @@ import {
   createChildIssueSchema,
   createIssueLabelSchema,
   createIssueSchema,
+  assertNoPrototypeKeyInRawInput,
   createIssueThreadInteractionSchema,
   createIssueTreeHoldSchema,
   createIssueWorkProductSchema,
@@ -747,6 +748,8 @@ export function registerIssueCommands(program: Command): void {
           const body = parseJson(opts.payloadJson);
           // The create schema is strict (SYNA-5429): an unknown field is refused here
           // instead of being dropped and letting the card default to `anyone`.
+          // Zod drops an own `__proto__` key by its pollution guard; refuse it here.
+          assertNoPrototypeKeyInRawInput(body);
           const payload = createIssueThreadInteractionSchema.parse(body);
           const interaction = await ctx.api.post(apiPath`/api/issues/${issueId}/interactions`, payload);
           printOutput(interaction, { json: ctx.json });

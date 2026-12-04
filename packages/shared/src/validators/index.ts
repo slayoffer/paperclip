@@ -488,6 +488,8 @@ export {
   requestItemVerdictsResultItemSchema,
   requestItemVerdictsResultSchema,
   createIssueThreadInteractionSchema,
+  assertNoPrototypeKeyInRawInput,
+  findOwnPrototypeKeyInRawInput,
   createRequestConfirmationPayloadSchema,
   createSuggestTasksPayloadSchema,
   createRequestCheckboxConfirmationPayloadSchema,

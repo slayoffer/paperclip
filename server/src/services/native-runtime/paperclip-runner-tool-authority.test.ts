@@ -824,12 +824,36 @@ describe("PaperclipRunnerToolAuthority", () => {
         payload: { target: { type: "custom", key: "review" } },
       },
     })).rejects.toThrow(/not an issue document/);
+    const protoArguments = JSON.parse(
+      '{"idempotencyKey":"proto-key","interactionKind":"questions","title":"Choose a color","prompt":"Choose a color","continuationPolicy":"wake_assignee","__proto__":"human_only","payload":{"version":1,"questions":[{"id":"color","prompt":"Choose a color","selectionMode":"single","options":[{"id":"amber","label":"Amber"},{"id":"cobalt","label":"Cobalt"}]}]}}',
+    );
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "proto-key",
+      arguments: protoArguments,
+    })).rejects.toThrow(/__proto__/);
     expect(
       await db
         .select()
         .from(issueThreadInteractions)
         .where(eq(issueThreadInteractions.issueId, binding.issueId)),
     ).toHaveLength(0);
+    // The same prompt with edge whitespace is not a conflict: both sides trim.
+    const spaced = await authority.execute({
+      tool: "request_human_input",
+      callId: "spaced-prompt",
+      arguments: {
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        idempotencyKey: "spaced-prompt",
+        payload: { prompt: "Apply the plan? " },
+      },
+    });
+    expect(spaced).toMatchObject({
+      interaction: { kind: "request_confirmation", payload: { prompt: "Apply the plan?" } },
+    });
     const preserved = await authority.execute({
       tool: "request_human_input",
       callId: "explicit-null-label",
