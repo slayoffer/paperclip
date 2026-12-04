@@ -1941,121 +1941,6 @@ export const requestItemVerdictsResultSchema = z
     }
   });
 
-const RESOLVER_POLICY_INPUT_FIELDS = new Set([
-  "resolverPolicy",
-  "requestedResolverPolicy",
-]);
-// Compared against a lowercased key with a proportional edit budget, so
-// `requestedResovlerPolciy` (two transpositions) is refused like `requested_resolver_policy`.
-const RESOLVER_POLICY_INPUT_FIELD_KEYS = ["resolverpolicy", "requestedresolverpolicy"];
-const RESOLVER_POLICY_FIELD_MIN_EDITS = 3;
-// How deep the scan walks into nested objects: `payload.target.requestedResolverPolicy`
-// is three levels below the input, and nothing documents a deeper legal place for one.
-const RESOLVER_POLICY_FIELD_MAX_DEPTH = 6;
-
-function withinEditBudget(left: string, right: string, budget: number): boolean {
-  if (Math.abs(left.length - right.length) > budget) return false;
-  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
-  for (let row = 1; row <= left.length; row += 1) {
-    const current = [row];
-    let rowMinimum = row;
-    for (let column = 1; column <= right.length; column += 1) {
-      const cost = left[row - 1] === right[column - 1] ? 0 : 1;
-      const value = Math.min(
-        previous[column] + 1,
-        current[column - 1] + 1,
-        previous[column - 1] + cost,
-      );
-      current.push(value);
-      rowMinimum = Math.min(rowMinimum, value);
-    }
-    if (rowMinimum > budget) return false;
-    previous = current;
-  }
-  return previous[right.length] <= budget;
-}
-
-function resolverPolicyFieldEditBudget(name: string): number {
-  // One edit per three characters: a longer name earns room for more typos, a
-  // short one does not, so an unrelated field such as `resolverVersion` stays clear.
-  return Math.max(RESOLVER_POLICY_FIELD_MIN_EDITS, Math.ceil(name.length / 3));
-}
-
-function isResolverPolicyShapedKey(key: string): boolean {
-  // Underscores, dashes and case are dropped first, so `requested_resovler_policy`
-  // (separators plus a transposition) stays within the budget instead of paying for both.
-  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (normalized.includes("resolver")) return true;
-  return RESOLVER_POLICY_INPUT_FIELD_KEYS.some((name) =>
-    withinEditBudget(normalized, name, resolverPolicyFieldEditBudget(name)),
-  );
-}
-
-/**
- * Returns the path of the first resolver-policy-shaped key that no create input
- * accepts, or null.
- *
- * SYNA-5429: a create call that names a resolver audience must never be silently
- * ignored. Zod strips unknown keys, so `requested_resolver_policy: "human_only"`
- * used to produce an `anyone` card with no trace of the request. Callers refuse a
- * returned path and name it. Read-only policy fields such as
- * `effectiveResolverPolicy` are not create inputs, so they are refused too.
- * Only `resolverPolicy` and `requestedResolverPolicy` at the top level are create
- * inputs; the same name anywhere else, at any depth, is unknown and refused with
- * its path, because a caller that wrote it there meant it to take effect.
- */
-export function findUnknownResolverPolicyField(input: unknown): string | null {
-  return findResolverPolicyFieldAt(input, "", 0, new Set<object>());
-}
-
-/**
- * Like {@link findUnknownResolverPolicyField}, but even the two create names are
- * unknown. Use it where the caller accepts no resolver policy at all and would
- * otherwise drop the field: the runner's `request_human_input` builds its create
- * input from named fields and has no policy field in its contract (SYNA-5429).
- */
-export function findAnyResolverPolicyField(input: unknown): string | null {
-  // Depth starts at 1, so the top-level acceptance in the walker never applies.
-  return findResolverPolicyFieldAt(input, "", 1, new Set<object>());
-}
-
-function findResolverPolicyFieldAt(
-  value: unknown,
-  path: string,
-  depth: number,
-  seen: Set<object>,
-): string | null {
-  if (!value || typeof value !== "object" || depth > RESOLVER_POLICY_FIELD_MAX_DEPTH) return null;
-  if (seen.has(value)) return null;
-  seen.add(value);
-  const entries: Array<[string | number, unknown]> = Array.isArray(value)
-    ? Array.from(value.entries())
-    : Object.entries(value);
-  for (const [key, child] of entries) {
-    const childPath = typeof key === "number"
-      ? `${path}[${key}]`
-      : path
-        ? `${path}.${key}`
-        : key;
-    if (typeof key !== "string") {
-      // Array item: no key of its own, but its contents are still scanned.
-    } else if (depth === 0 && RESOLVER_POLICY_INPUT_FIELDS.has(key)) {
-      // The two accepted top-level names.
-    } else if (isResolverPolicyShapedKey(key)) {
-      return childPath;
-    }
-    const nested = findResolverPolicyFieldAt(child, childPath, depth + 1, seen);
-    if (nested) return nested;
-  }
-  return null;
-}
-
-/** The one refusal message for an unknown resolver policy field (SYNA-5429). */
-export function unknownResolverPolicyFieldMessage(field: string): string {
-  return `Unknown resolver policy field "${field}"; use requestedResolverPolicy (anyone, not_creator or human_only).`;
-}
-
-
 const createIssueThreadInteractionCommon = {
   resolverPolicy: issueThreadInteractionResolverPolicySchema.optional(),
   requestedResolverPolicy: issueThreadInteractionResolverPolicySchema
@@ -2064,6 +1949,40 @@ const createIssueThreadInteractionCommon = {
   addresseeAgentId: z.string().guid().nullable().optional(),
   addresseeUserId: z.string().trim().min(1).nullable().optional(),
 };
+
+// SYNA-5429: an interaction create call carries only the fields its contract declares.
+// Before this, the parse dropped an undeclared key without trace, so a caller that asked
+// for a `human_only` audience with another spelling, a synonym or the field nested in
+// `payload` got an `anyone` card and no sign of the request. Create objects are strict,
+// so every undeclared key is refused by name instead of being guessed at.
+//
+// Strictness stops where the caller's own content starts: the payload object and the
+// nested control objects (`payload.target`, `payload.toolAction`,
+// `payload.secretProposal`) are strict; array items (`tasks`, `questions`, `items`,
+// `options`) keep the lenient read item schemas, because a policy field inside one of
+// a caller's own drafts is content, not an audience request.
+export const createRequestConfirmationTargetSchema = z.discriminatedUnion("type", [
+  requestConfirmationIssueDocumentTargetSchema.strict(),
+  requestConfirmationCustomTargetSchema.strict(),
+]);
+
+export const createRequestConfirmationPayloadSchema = requestConfirmationPayloadSchema
+  .extend({
+    target: createRequestConfirmationTargetSchema.nullable().optional(),
+    toolAction: requestConfirmationToolActionPayloadSchema.strict().optional(),
+    secretProposal: requestConfirmationSecretProposalPayloadSchema.strict().optional(),
+  })
+  .strict();
+
+export const createSuggestTasksPayloadSchema = suggestTasksPayloadSchema.strict();
+
+export const createRequestCheckboxConfirmationPayloadSchema = requestCheckboxConfirmationPayloadSchema
+  .safeExtend({ target: createRequestConfirmationTargetSchema.nullable().optional() })
+  .strict();
+
+export const createRequestItemVerdictsPayloadSchema = requestItemVerdictsPayloadSchema
+  .safeExtend({ target: createRequestConfirmationTargetSchema.nullable().optional() })
+  .strict();
 
 // Validate dual representations on creation, not when reading historical rows.
 // Otherwise a partial canonical form can hide required storage questions.
@@ -2105,14 +2024,14 @@ const createLegacyAskUserQuestionsPayloadSchema = askUserQuestionsPayloadSchema.
   }
 });
 
-const createAskUserQuestionsPayloadSchema = z.union([
-  createLegacyAskUserQuestionsPayloadSchema,
+export const createAskUserQuestionsPayloadSchema = z.union([
+  createLegacyAskUserQuestionsPayloadSchema.strict(),
   z.object({
     ...askUserQuestionsPayloadFields,
     // Do not discard an explicitly supplied conflicting compatibility form.
     questions: z.never().optional(),
     questionSet: paperclipQuestionSetPayloadSchema,
-  }).transform(({ questions: _questions, ...value }): z.input<typeof createLegacyAskUserQuestionsPayloadSchema> => ({
+  }).strict().transform(({ questions: _questions, ...value }): z.input<typeof createLegacyAskUserQuestionsPayloadSchema> => ({
     ...questionSetToAskUserQuestionsPayload(value.questionSet),
     ...value,
   })).pipe(createLegacyAskUserQuestionsPayloadSchema),
@@ -2130,8 +2049,8 @@ export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
     continuationPolicy: issueThreadInteractionContinuationPolicySchema
       .optional()
       .default("wake_assignee"),
-    payload: suggestTasksPayloadSchema,
-  }),
+    payload: createSuggestTasksPayloadSchema,
+  }).strict(),
   z.object({
     ...createIssueThreadInteractionCommon,
     kind: z.literal("ask_user_questions"),
@@ -2144,7 +2063,7 @@ export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
       .optional()
       .default("wake_assignee"),
     payload: createAskUserQuestionsPayloadSchema,
-  }),
+  }).strict(),
   z.object({
     ...createIssueThreadInteractionCommon,
     kind: z.literal("request_confirmation"),
@@ -2156,8 +2075,8 @@ export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
     continuationPolicy: issueThreadInteractionContinuationPolicySchema
       .optional()
       .default("none"),
-    payload: requestConfirmationPayloadSchema,
-  }),
+    payload: createRequestConfirmationPayloadSchema,
+  }).strict(),
   z.object({
     ...createIssueThreadInteractionCommon,
     kind: z.literal("request_checkbox_confirmation"),
@@ -2169,8 +2088,8 @@ export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
     continuationPolicy: issueThreadInteractionContinuationPolicySchema
       .optional()
       .default("wake_assignee"),
-    payload: requestCheckboxConfirmationPayloadSchema,
-  }),
+    payload: createRequestCheckboxConfirmationPayloadSchema,
+  }).strict(),
   z.object({
     ...createIssueThreadInteractionCommon,
     kind: z.literal("request_item_verdicts"),
@@ -2182,8 +2101,8 @@ export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
     continuationPolicy: issueThreadInteractionContinuationPolicySchema
       .optional()
       .default("wake_assignee"),
-    payload: requestItemVerdictsPayloadSchema,
-  }),
+    payload: createRequestItemVerdictsPayloadSchema,
+  }).strict(),
 ]);
 
 export type CreateIssueThreadInteraction = z.infer<

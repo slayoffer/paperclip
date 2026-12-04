@@ -115,7 +115,8 @@ describe("paperclip MCP dispatch", () => {
     }
 
     expect(result.isError).toBe(true);
-    expect(JSON.stringify(result.content)).toContain("payload.requestedResolverPolicy");
+    expect(JSON.stringify(result.content)).toContain("requestedResolverPolicy");
+    expect(JSON.stringify(result.content)).toContain("payload");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -146,8 +147,34 @@ describe("paperclip MCP dispatch", () => {
     }
 
     expect(result.isError).toBe(true);
-    expect(JSON.stringify(result.content)).toContain("payload.target.requestedResolverPolicy");
+    expect(JSON.stringify(result.content)).toContain("requestedResolverPolicy");
+    expect(JSON.stringify(result.content)).toContain("payload.target");
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("advertises the full interaction payload contract", async () => {
+    const { client, close } = await openClient();
+    let listed;
+    try {
+      listed = await client.listTools();
+    } finally {
+      await close();
+    }
+
+    const tool = listed.tools.find((entry) => entry.name === "paperclipRequestConfirmation")!;
+    const schema = tool.inputSchema as {
+      properties?: Record<string, unknown>;
+      required?: string[];
+    };
+    const payload = schema.properties?.payload as {
+      properties?: Record<string, unknown>;
+      required?: string[];
+    };
+    expect(payload.properties).toHaveProperty("version");
+    expect(payload.properties).toHaveProperty("prompt");
+    expect(payload.required).toContain("prompt");
+    expect(schema.required).toContain("issueId");
+    expect(schema.properties).toHaveProperty("requestedResolverPolicy");
   });
 
   it("still accepts an unknown key on a tool that does not create interactions", async () => {

@@ -9,7 +9,7 @@ import { isConversation } from "../agent-conversations.js";
 import { setIssueTitle } from "../issue-title.js";
 import { externalObjectService } from "../external-objects.js";
 import { instanceSettingsService } from "../instance-settings.js";
-import { findAnyResolverPolicyField, setIssueTitleSchema } from "@paperclipai/shared";
+import { setIssueTitleSchema } from "@paperclipai/shared";
 import { authorizeInstructionCommit } from "../agent-instruction-authorization.js";
 import { executeAgentInstructionTool } from "./agent-instruction-tools.js";
 import { createReadStream } from "node:fs";
@@ -2204,10 +2204,10 @@ export class PaperclipRunnerToolAuthority {
     // SYNA-5429: this operation builds its create input from named fields, so a
     // resolver policy would be dropped here and the card would inherit `anyone`.
     // The runner protocol has no such field: refuse it instead of losing it.
-    const unknownPolicyField = findAnyResolverPolicyField(input);
-    if (unknownPolicyField) {
+    // Undeclared keys inside `payload` reach the strict create payload and are refused there.
+    if (input.resolverPolicy !== undefined || input.requestedResolverPolicy !== undefined) {
       throw badRequest(
-        `request_human_input does not accept resolver policy field "${unknownPolicyField}". ` +
+        "request_human_input does not accept a resolver policy. " +
         "To choose the audience, POST the interaction to /api/issues/{issueId}/interactions with requestedResolverPolicy.",
       );
     }
@@ -2270,7 +2270,12 @@ export class PaperclipRunnerToolAuthority {
           payload: {
             ...normalizedPayload,
             version: 1,
-            prompt,
+            // The question, task and verdict kinds declare no payload-level prompt:
+            // their text lives in `title`, the question set or the task list. The
+            // create payload is strict (SYNA-5429), so it must not be added there.
+            ...(kind === "request_confirmation" ||
+            kind === "request_checkbox_confirmation" ||
+            kind === "request_item_verdicts" ? { prompt } : {}),
             ...(kind === "request_confirmation" ? {
               detailsMarkdown: normalizedPayload.detailsMarkdown ?? "",
               acceptLabel: normalizedPayload.acceptLabel ?? "Confirm",

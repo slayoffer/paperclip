@@ -10,7 +10,6 @@ import {
   askUserQuestionsResultSchema,
   askUserQuestionsPayloadSchema,
   createIssueThreadInteractionSchema,
-  findUnknownResolverPolicyField,
   paperclipQuestionSetPayloadSchema,
   requestConfirmationPayloadSchema,
   requestConfirmationResultSchema,
@@ -112,29 +111,46 @@ describe("issue thread interaction schemas", () => {
     expect(parsed.requestedResolverPolicy).toBe("human_only");
   });
 
-  it("names a misspelled resolver policy field instead of dropping it", () => {
-    expect(findUnknownResolverPolicyField({ requestedResolverPolicy: "human_only" })).toBeNull();
-    expect(findUnknownResolverPolicyField({ resolverPolicy: "anyone" })).toBeNull();
-    expect(findUnknownResolverPolicyField({ requested_resolver_policy: "human_only" }))
-      .toBe("requested_resolver_policy");
-    expect(findUnknownResolverPolicyField({ resolverPolicies: ["human_only"] }))
-      .toBe("resolverPolicies");
-    expect(findUnknownResolverPolicyField({ effectiveResolverPolicy: "human_only" }))
-      .toBe("effectiveResolverPolicy");
-    expect(findUnknownResolverPolicyField({ requestedResovlerPolicy: "human_only" }))
-      .toBe("requestedResovlerPolicy");
-    expect(findUnknownResolverPolicyField({ requested_resovler_policy: "human_only" }))
-      .toBe("requested_resovler_policy");
-    expect(findUnknownResolverPolicyField({ payload: { requestedResolverPolicy: "human_only" } }))
-      .toBe("payload.requestedResolverPolicy");
-    expect(findUnknownResolverPolicyField({ payload: { prompt: "Continue?", version: 1 } }))
-      .toBeNull();
-    expect(findUnknownResolverPolicyField({ requestedResolverPolicy: "human_only", payload: { requested_resolver_policy: "anyone" } }))
-      .toBe("payload.requested_resolver_policy");
-    expect(findUnknownResolverPolicyField({ ResolvedPolicy: "human_only" }))
-      .toBe("ResolvedPolicy");
-    expect(findUnknownResolverPolicyField({ title: "no policy here" })).toBeNull();
-    expect(findUnknownResolverPolicyField("not-an-object")).toBeNull();
+  // SYNA-5429: an undeclared create field used to be dropped by the parse, so a caller
+  // asking for a human_only audience could get an anyone card with no sign of the request.
+  // Create now refuses every undeclared key by name, at every level it declares.
+  it.each([
+    ["top-level snake_case", { requested_resolver_policy: "human_only" }],
+    ["top-level transposition", { requestedResovlerPolicy: "human_only" }],
+    ["double transposition", { requestedResovlerPolciy: "human_only" }],
+    ["a synonym", { resolutionAudience: "human_only" }],
+    ["an unrelated unknown field", { reviewPolicy: "required" }],
+  ])("refuses %s on create", (_label, extra) => {
+    const result = createIssueThreadInteractionSchema.safeParse({
+      kind: "request_confirmation",
+      ...extra,
+      payload: { version: 1, prompt: "Proceed?" },
+    });
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result.error?.issues)).toContain(Object.keys(extra)[0]!);
+  });
+
+  it.each([
+    ["at payload level", { version: 1, prompt: "Proceed?", requestedResolverPolicy: "human_only" }],
+    ["inside payload.target", { version: 1, prompt: "Proceed?", target: { type: "custom", key: "review", requestedResolverPolicy: "human_only" } }],
+    ["inside payload.toolAction", { version: 1, prompt: "Proceed?", toolAction: { version: 1, requestedResolverPolicy: "human_only" } }],
+  ])("refuses a resolver policy field %s on create", (_label, payload) => {
+    const result = createIssueThreadInteractionSchema.safeParse({
+      kind: "request_confirmation",
+      payload,
+    });
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result.error?.issues)).toContain("requestedResolverPolicy");
+  });
+
+  it("accepts a declared payload and keeps the audience request", () => {
+    const parsed = createIssueThreadInteractionSchema.parse({
+      kind: "request_confirmation",
+      requestedResolverPolicy: "human_only",
+      payload: { version: 1, prompt: "Proceed?", detailsMarkdown: "Plan", target: { type: "custom", key: "review" } },
+    });
+    expect(parsed.requestedResolverPolicy).toBe("human_only");
+    expect(parsed.payload).toMatchObject({ prompt: "Proceed?", target: { type: "custom", key: "review" } });
   });
 
   it("parses request_confirmation payloads with default no-wake continuation", () => {

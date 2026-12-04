@@ -3,19 +3,18 @@ import {
   CONNECTION_REQUEST_TOOL_DESCRIPTION,
   CONNECTIONS_SEARCH_TOOL_DESCRIPTION,
   addIssueCommentSchema,
-  askUserQuestionsPayloadSchema,
   checkoutIssueSchema,
   connectionRequestInputSchema,
   connectionsSearchInputSchema,
   createApprovalSchema,
   createIssueInputSchema,
-  findUnknownResolverPolicyField,
-  unknownResolverPolicyFieldMessage,
+  createAskUserQuestionsPayloadSchema,
+  createRequestCheckboxConfirmationPayloadSchema,
+  createRequestConfirmationPayloadSchema,
+  createRequestItemVerdictsPayloadSchema,
+  createSuggestTasksPayloadSchema,
   issueThreadInteractionContinuationPolicySchema,
   issueThreadInteractionResolverPolicySchema,
-  requestCheckboxConfirmationPayloadSchema,
-  requestConfirmationPayloadSchema,
-  suggestTasksPayloadSchema,
   updateIssueSchema,
   upsertIssueDocumentSchema,
   linkIssueApprovalSchema,
@@ -27,39 +26,25 @@ export interface ToolDefinition {
   name: string;
   description: string;
   schema: z.ZodObject;
-  /** Create a resolver-audience interaction: guard policy keys and keep them visible. */
-  createsInteraction?: boolean;
   execute: (input: Record<string, unknown>) => Promise<{
     content: Array<{ type: "text"; text: string }>;
   }>;
 }
-
-type MakeToolOptions = { createsInteraction?: boolean };
 
 function makeTool<TSchema extends z.ZodRawShape>(
   name: string,
   description: string,
   schema: z.ZodObject<TSchema>,
   execute: (input: z.infer<typeof schema>) => Promise<unknown>,
-  options: MakeToolOptions = {},
 ): ToolDefinition {
   return {
     name,
     description,
     schema,
-    ...(options.createsInteraction ? { createsInteraction: true } : {}),
     execute: async (input) => {
       try {
-        // SYNA-5429: schema.parse strips unknown keys, so a misspelled resolver
-        // policy field would vanish here and the API would inherit `anyone`.
-        // Only interaction creation takes a resolver audience; on other tools
-        // such a name is ordinary noise that this tool never takes on itself.
-        if (options.createsInteraction) {
-          const unknownPolicyField = findUnknownResolverPolicyField(input);
-          if (unknownPolicyField) {
-            throw new Error(unknownResolverPolicyFieldMessage(unknownPolicyField));
-          }
-        }
+        // Interaction-create schemas are strict (SYNA-5429), so an undeclared
+        // resolver policy field is refused here, not dropped and defaulted.
         const parsed = schema.parse(input);
         return formatTextResponse(await execute(parsed));
       } catch (error) {
@@ -185,8 +170,8 @@ const createSuggestTasksToolSchema = z.object({
   title: z.string().trim().max(240).nullable().optional(),
   summary: z.string().trim().max(1000).nullable().optional(),
   continuationPolicy: issueThreadInteractionContinuationPolicySchema.optional().default("wake_assignee"),
-  payload: suggestTasksPayloadSchema,
-});
+  payload: createSuggestTasksPayloadSchema,
+}).strict();
 
 const createAskUserQuestionsToolSchema = z.object({
   issueId: issueIdSchema,
@@ -197,8 +182,8 @@ const createAskUserQuestionsToolSchema = z.object({
   title: z.string().trim().max(240).nullable().optional(),
   summary: z.string().trim().max(1000).nullable().optional(),
   continuationPolicy: issueThreadInteractionContinuationPolicySchema.optional().default("wake_assignee"),
-  payload: askUserQuestionsPayloadSchema,
-});
+  payload: createAskUserQuestionsPayloadSchema,
+}).strict();
 
 const createRequestConfirmationToolSchema = z.object({
   issueId: issueIdSchema,
@@ -209,8 +194,8 @@ const createRequestConfirmationToolSchema = z.object({
   title: z.string().trim().max(240).nullable().optional(),
   summary: z.string().trim().max(1000).nullable().optional(),
   continuationPolicy: issueThreadInteractionContinuationPolicySchema.optional().default("none"),
-  payload: requestConfirmationPayloadSchema,
-});
+  payload: createRequestConfirmationPayloadSchema,
+}).strict();
 
 const createRequestCheckboxConfirmationToolSchema = z.object({
   issueId: issueIdSchema,
@@ -221,8 +206,8 @@ const createRequestCheckboxConfirmationToolSchema = z.object({
   title: z.string().trim().max(240).nullable().optional(),
   summary: z.string().trim().max(1000).nullable().optional(),
   continuationPolicy: issueThreadInteractionContinuationPolicySchema.optional().default("wake_assignee"),
-  payload: requestCheckboxConfirmationPayloadSchema,
-});
+  payload: createRequestCheckboxConfirmationPayloadSchema,
+}).strict();
 
 const approvalDecisionSchema = z.object({
   approvalId: approvalIdSchema,
@@ -595,7 +580,6 @@ export function createToolDefinitions(client: PaperclipApiClient): ToolDefinitio
             ...body,
           },
         }),
-      { createsInteraction: true },
     ),
     makeTool(
       "paperclipAskUserQuestions",
@@ -608,7 +592,6 @@ export function createToolDefinitions(client: PaperclipApiClient): ToolDefinitio
             ...body,
           },
         }),
-      { createsInteraction: true },
     ),
     makeTool(
       "paperclipRequestConfirmation",
@@ -621,7 +604,6 @@ export function createToolDefinitions(client: PaperclipApiClient): ToolDefinitio
             ...body,
           },
         }),
-      { createsInteraction: true },
     ),
     makeTool(
       "paperclipRequestCheckboxConfirmation",
@@ -634,7 +616,6 @@ export function createToolDefinitions(client: PaperclipApiClient): ToolDefinitio
             ...body,
           },
         }),
-      { createsInteraction: true },
     ),
     makeTool(
       "paperclipUpsertIssueDocument",

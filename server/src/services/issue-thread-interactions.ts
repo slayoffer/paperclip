@@ -83,8 +83,6 @@ import {
   connectionIntentPayloadSchema,
   connectionIntentResultSchema,
   createIssueThreadInteractionSchema,
-  findUnknownResolverPolicyField,
-  unknownResolverPolicyFieldMessage,
   legacyIssueThreadInteractionResolverPolicyAlias,
   normalizeIssueThreadInteractionResolverPolicy,
   rejectIssueThreadInteractionSchema,
@@ -411,14 +409,6 @@ const RESOLVER_POLICY_RESTRICTION_RANK: Record<
  * SYNA-5429: refuse a resolver policy field that no create input accepts, and name it.
  * Must run on the raw input, before any schema parse strips the unknown key.
  */
-export function assertKnownResolverPolicyField(input: unknown): void {
-  const field = findUnknownResolverPolicyField(input);
-  if (!field) return;
-  throw unprocessable(unknownResolverPolicyFieldMessage(field), {
-    code: "interaction_resolver_policy_unknown_field",
-  });
-}
-
 export function resolveInteractionPolicy(args: {
   kind: IssueThreadInteractionKind;
   requested?: IssueThreadInteractionResolverPolicy;
@@ -3393,9 +3383,8 @@ export function issueThreadInteractionService(
       actor: InteractionActor,
       options: CreateInteractionOptions = {},
     ) => {
-      // SYNA-5429: the schema strips unknown keys, so a misspelled policy field would
-      // otherwise disappear before the parse and the card would inherit `anyone`.
-      assertKnownResolverPolicyField(input);
+      // The create schema is strict (SYNA-5429): an unknown field is refused by name
+      // instead of being dropped, which used to let a card default to `anyone`.
       const parsed = createIssueThreadInteractionSchema.parse(input);
       const requestedPolicyInput =
         parsed.requestedResolverPolicy ?? parsed.resolverPolicy;

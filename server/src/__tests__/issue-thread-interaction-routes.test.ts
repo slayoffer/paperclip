@@ -746,14 +746,15 @@ describe("issue thread interaction routes", () => {
     expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
   });
 
-  // SYNA-5429: the request validator strips unknown keys, so the route must name a
-  // misspelled resolver policy field before the body reaches the service and the
-  // card silently inherits the default audience.
+  // SYNA-5429: the create schema is strict, so the route refuses an undeclared field
+  // by name instead of stripping it and letting the card inherit the default audience.
   it.each([
     "requested_resolver_policy",
+    "requestedResovlerPolicy",
     "resolverPolicies",
     "effectiveResolverPolicy",
-  ])("returns 422 for a misspelled resolver policy field %s", async (field) => {
+    "resolutionAudience",
+  ])("refuses an undeclared field %s before the service runs", async (field) => {
     const app = await createApp();
     const res = await request(app)
       .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
@@ -763,9 +764,27 @@ describe("issue thread interaction routes", () => {
         payload: { version: 1, prompt: "Apply the DNS failback?" },
       });
 
-    expect(res.status).toBe(422);
-    expect(res.body.error).toContain(field);
-    expect(res.body.error).toContain("requestedResolverPolicy");
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Validation error");
+    expect(JSON.stringify(res.body.details)).toContain(field);
+    expect(mockInteractionService.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses a resolver policy field nested in the confirmation target", async () => {
+    const app = await createApp();
+    const res = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .send({
+        kind: "request_confirmation",
+        payload: {
+          version: 1,
+          prompt: "Apply the DNS failback?",
+          target: { type: "custom", key: "review", requestedResolverPolicy: "human_only" },
+        },
+      });
+
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body.details)).toContain("requestedResolverPolicy");
     expect(mockInteractionService.create).not.toHaveBeenCalled();
   });
 

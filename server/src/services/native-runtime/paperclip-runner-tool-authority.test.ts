@@ -552,7 +552,7 @@ describe("PaperclipRunnerToolAuthority", () => {
         continuationPolicy: "wake_assignee",
         ...extra,
       },
-    })).rejects.toThrow(/resolver policy field/);
+    })).rejects.toThrow(/requestedResolverPolicy|resolver policy/i);
     expect(await db.select().from(issueThreadInteractions)
       .where(eq(issueThreadInteractions.issueId, binding.issueId))).toHaveLength(0);
   });

@@ -291,7 +291,6 @@ describe("paperclip MCP tools", () => {
     } as never);
 
     expect(response.content[0]?.text).toContain("requested_resolver_policy");
-    expect(response.content[0]?.text).toContain("requestedResolverPolicy");
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

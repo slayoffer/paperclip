@@ -442,10 +442,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       kind: "request_confirmation",
       requested_resolver_policy: "human_only",
       payload: { version: 1, prompt: "Apply this plan?" },
-    } as never, { userId: "local-board" })).rejects.toMatchObject({
-      status: 422,
-      message: expect.stringContaining("requested_resolver_policy"),
-    });
+    } as never, { userId: "local-board" })).rejects.toThrow(/requested_resolver_policy/);
     expect(await db.select().from(issueThreadInteractions)
       .where(eq(issueThreadInteractions.issueId, fixture.issueId))).toHaveLength(0);
   });
@@ -474,27 +471,23 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
         prompt: "Apply this plan?",
         requestedResolverPolicy: "human_only",
       },
-    } as never, { userId: "local-board" })).rejects.toMatchObject({
-      status: 422,
-      message: expect.stringContaining("payload.requestedResolverPolicy"),
-    });
+    } as never, { userId: "local-board" })).rejects.toThrow(/requestedResolverPolicy/);
     expect(await db.select().from(issueThreadInteractions)
       .where(eq(issueThreadInteractions.issueId, fixture.issueId))).toHaveLength(0);
   });
 
   it.each([
-    ["a doubly transposed field name", { requestedResovlerPolciy: "human_only" }],
-    ["a policy field below payload.target", { payload: { version: 1, prompt: "Apply this plan?", target: { requestedResolverPolicy: "human_only" } } }],
-  ])("refuses %s on create", async (_label, override) => {
+    ["a doubly transposed field name", { requestedResovlerPolciy: "human_only" }, "requestedResovlerPolciy"],
+    ["a synonym", { resolutionAudience: "human_only" }, "resolutionAudience"],
+    ["a policy field inside payload.target", { payload: { version: 1, prompt: "Apply this plan?", target: { type: "custom", key: "review", requestedResolverPolicy: "human_only" } } }, "requestedResolverPolicy"],
+    ["an unknown payload field", { payload: { version: 1, prompt: "Apply this plan?", extras: "human_only" } }, "extras"],
+  ])("refuses %s on create", async (_label, override, expected) => {
     const fixture = await seedConfirmationIssue("Policy deep");
     const scope = { id: fixture.issueId, companyId: fixture.companyId };
     await expect(interactionsSvc.create(scope, {
       kind: "request_confirmation",
       ...override,
-    } as never, { userId: "local-board" })).rejects.toMatchObject({
-      status: 422,
-      message: expect.stringContaining("resolver policy field"),
-    });
+    } as never, { userId: "local-board" })).rejects.toThrow(new RegExp(expected));
     expect(await db.select().from(issueThreadInteractions)
       .where(eq(issueThreadInteractions.issueId, fixture.issueId))).toHaveLength(0);
   });

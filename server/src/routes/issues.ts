@@ -357,7 +357,6 @@ import {
   type IssueThreadInteractionResolverRestriction,
 } from "../services/issue-thread-interaction-resolution.js";
 import {
-  assertKnownResolverPolicyField,
   resolveSelectedSuggestedTasks,
 } from "../services/issue-thread-interactions.js";
 import {
@@ -16699,12 +16698,6 @@ export function issueRoutes(
 
   router.post(
     "/issues/:id/interactions",
-    // SYNA-5429: validate() replaces req.body with the parsed, key-stripped version,
-    // so a misspelled resolver policy field must be named before it parses.
-    (req, _res, next) => {
-      assertKnownResolverPolicyField(req.body);
-      next();
-    },
     validate(createIssueThreadInteractionSchema),
     async (req, res) => {
       const id = req.params.id as string;
