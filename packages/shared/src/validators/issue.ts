@@ -2024,13 +2024,19 @@ const createLegacyAskUserQuestionsPayloadSchema = askUserQuestionsPayloadSchema.
   }
 });
 
+export const createPaperclipQuestionSetPayloadSchema = paperclipQuestionSetPayloadSchema.strict();
+// The question set is a control object: it holds the questions the user answers, so an
+// undeclared key inside it is refused. Its question and option items stay lenient.
+const createLegacyStrictAskUserQuestionsPayloadSchema = createLegacyAskUserQuestionsPayloadSchema
+  .safeExtend({ questionSet: createPaperclipQuestionSetPayloadSchema.optional() })
+  .strict();
 export const createAskUserQuestionsPayloadSchema = z.union([
-  createLegacyAskUserQuestionsPayloadSchema.strict(),
+  createLegacyStrictAskUserQuestionsPayloadSchema,
   z.object({
     ...askUserQuestionsPayloadFields,
     // Do not discard an explicitly supplied conflicting compatibility form.
     questions: z.never().optional(),
-    questionSet: paperclipQuestionSetPayloadSchema,
+    questionSet: createPaperclipQuestionSetPayloadSchema,
   }).strict().transform(({ questions: _questions, ...value }): z.input<typeof createLegacyAskUserQuestionsPayloadSchema> => ({
     ...questionSetToAskUserQuestionsPayload(value.questionSet),
     ...value,

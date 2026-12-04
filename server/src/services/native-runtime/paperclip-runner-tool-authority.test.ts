@@ -494,6 +494,7 @@ describe("PaperclipRunnerToolAuthority", () => {
   // resolver policy would vanish there and the card would inherit `anyone`.
   it.each([
     ["at the top level", { requestedResolverPolicy: "human_only" }, "PRL"],
+    ["with a misspelling", { requested_resolver_policy: "human_only" }, "PRM"],
     ["inside payload", { payload: { version: 1, requestedResolverPolicy: "human_only" } }, "PRP"],
   ])("refuses a resolver policy field %s instead of dropping it", async (label, extra, prefix) => {
     const binding = {
@@ -552,7 +553,7 @@ describe("PaperclipRunnerToolAuthority", () => {
         continuationPolicy: "wake_assignee",
         ...extra,
       },
-    })).rejects.toThrow(/requestedResolverPolicy|resolver policy/i);
+    })).rejects.toThrow(/requestedResolverPolicy|requested_resolver_policy|resolver policy|does not accept field/i);
     expect(await db.select().from(issueThreadInteractions)
       .where(eq(issueThreadInteractions.issueId, binding.issueId))).toHaveLength(0);
   });
@@ -623,8 +624,11 @@ describe("PaperclipRunnerToolAuthority", () => {
     expect(payloadDescription).toContain("at least two meaningful options");
     expect(payloadDescription).toContain("questionSet");
     expect(payloadDescription).not.toContain("use exactly");
+    // The runner advertises an open payload, so a caller may repeat the prompt there.
+    // The questions kind declares no payload-level prompt; the runner leaves the
+    // duplicate out instead of failing the call (SYNA-5429).
     const payload = answerMode === "choice"
-      ? { version: 1, questions }
+      ? { version: 1, questions, prompt: "Choose one color" }
       : {
           version: 1,
           questionSet: {
@@ -657,7 +661,7 @@ describe("PaperclipRunnerToolAuthority", () => {
         kind: "ask_user_questions",
         status: "pending",
         continuationPolicy: "wake_assignee",
-        payload,
+        payload: answerMode === "choice" ? { version: 1, questions } : payload,
       },
     });
     await expect(

@@ -133,7 +133,7 @@ describe("issue thread interaction schemas", () => {
   it.each([
     ["at payload level", { version: 1, prompt: "Proceed?", requestedResolverPolicy: "human_only" }],
     ["inside payload.target", { version: 1, prompt: "Proceed?", target: { type: "custom", key: "review", requestedResolverPolicy: "human_only" } }],
-    ["inside payload.toolAction", { version: 1, prompt: "Proceed?", toolAction: { version: 1, requestedResolverPolicy: "human_only" } }],
+    ["inside payload.toolAction", { version: 1, prompt: "Proceed?", toolAction: { version: 1, actionRequestId: "11111111-1111-4111-8111-111111111111", invocationId: "22222222-2222-4222-8222-222222222222", toolName: "send_email", toolDisplayName: "Send email", connectionId: null, applicationId: null, appDisplayName: null, risk: "read", previewMarkdown: "Run", argumentsSummaryJson: "{}", argumentsHash: "abc", expiresAt: "2026-12-05T00:00:00.000Z", requestedResolverPolicy: "human_only" } }],
   ])("refuses a resolver policy field %s on create", (_label, payload) => {
     const result = createIssueThreadInteractionSchema.safeParse({
       kind: "request_confirmation",
@@ -141,6 +141,38 @@ describe("issue thread interaction schemas", () => {
     });
     expect(result.success).toBe(false);
     expect(JSON.stringify(result.error?.issues)).toContain("requestedResolverPolicy");
+  });
+
+  it("refuses a resolver policy field inside payload.questionSet", () => {
+    const result = createIssueThreadInteractionSchema.safeParse({
+      kind: "ask_user_questions",
+      payload: {
+        version: 1,
+        questionSet: {
+          schema: "paperclip.question_set.v1",
+          questions: [{ id: "goal", prompt: "What next?", answerMode: "text", required: true }],
+          requestedResolverPolicy: "human_only",
+        },
+      },
+    });
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result.error?.issues)).toContain("requestedResolverPolicy");
+  });
+
+  it("accepts a complete question set without a policy field", () => {
+    const result = createIssueThreadInteractionSchema.safeParse({
+      kind: "ask_user_questions",
+      requestedResolverPolicy: "human_only",
+      payload: {
+        version: 1,
+        questionSet: {
+          schema: "paperclip.question_set.v1",
+          questions: [{ id: "goal", prompt: "What next?", answerMode: "text", required: true }],
+        },
+      },
+    });
+    expect(result.success).toBe(true);
+    expect(result.data?.requestedResolverPolicy).toBe("human_only");
   });
 
   it("accepts a declared payload and keeps the audience request", () => {

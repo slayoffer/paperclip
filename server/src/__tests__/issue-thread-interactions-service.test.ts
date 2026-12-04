@@ -477,8 +477,8 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
   });
 
   it.each([
-    ["a doubly transposed field name", { requestedResovlerPolciy: "human_only" }, "requestedResovlerPolciy"],
-    ["a synonym", { resolutionAudience: "human_only" }, "resolutionAudience"],
+    ["a doubly transposed field name", { requestedResovlerPolciy: "human_only", payload: { version: 1, prompt: "Apply this plan?" } }, "requestedResovlerPolciy"],
+    ["a synonym", { resolutionAudience: "human_only", payload: { version: 1, prompt: "Apply this plan?" } }, "resolutionAudience"],
     ["a policy field inside payload.target", { payload: { version: 1, prompt: "Apply this plan?", target: { type: "custom", key: "review", requestedResolverPolicy: "human_only" } } }, "requestedResolverPolicy"],
     ["an unknown payload field", { payload: { version: 1, prompt: "Apply this plan?", extras: "human_only" } }, "extras"],
   ])("refuses %s on create", async (_label, override, expected) => {

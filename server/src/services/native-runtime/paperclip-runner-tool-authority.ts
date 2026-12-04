@@ -110,6 +110,26 @@ import {
   type NativeChatAttachmentReadScope,
 } from "./chat-attachment-read.js";
 
+// The fields the task_owner and task_runner `request_human_input` contracts declare.
+// The authority builds the create input from these names, so any other key would be
+// lost silently (SYNA-5429); every caller is refused instead.
+const REQUEST_HUMAN_INPUT_FIELDS = new Set([
+  "idempotencyKey",
+  "interactionKind",
+  "title",
+  "prompt",
+  "payload",
+  "targetRevisionId",
+  "continuationPolicy",
+]);
+// Interaction kinds whose create payload declares `prompt`. The other kinds carry
+// their text in `title`, the question set or the task list.
+const PAYLOAD_PROMPT_INTERACTION_KINDS = new Set([
+  "request_confirmation",
+  "request_checkbox_confirmation",
+  "request_item_verdicts",
+]);
+
 const EXTERNAL_WORKSPACE_OPERATIONS = new Set(["get_workspace", "list_workspaces", "select_workspace", "prepare_repository", "register_deliverable"]);
 const IMPLEMENTED_OPERATIONS = new Set([
   "submit_complaint", "submit_suggestion",
@@ -2201,14 +2221,16 @@ export class PaperclipRunnerToolAuthority {
   }
 
   async #requestHumanInput(input: Record<string, unknown>, identityContextId: string | null): Promise<unknown> {
-    // SYNA-5429: this operation builds its create input from named fields, so a
-    // resolver policy would be dropped here and the card would inherit `anyone`.
-    // The runner protocol has no such field: refuse it instead of losing it.
+    // SYNA-5429: this operation builds its create input from named fields, so any
+    // other key would be dropped here and the card would inherit `anyone`. It takes
+    // only the fields its contract declares; refuse every other key by name.
     // Undeclared keys inside `payload` reach the strict create payload and are refused there.
-    if (input.resolverPolicy !== undefined || input.requestedResolverPolicy !== undefined) {
+    const undeclaredFields = Object.keys(input).filter((key) => !REQUEST_HUMAN_INPUT_FIELDS.has(key));
+    if (undeclaredFields.length > 0) {
       throw badRequest(
-        "request_human_input does not accept a resolver policy. " +
-        "To choose the audience, POST the interaction to /api/issues/{issueId}/interactions with requestedResolverPolicy.",
+        `request_human_input does not accept field ${undeclaredFields.map((field) => `"${field}"`).join(", ")}. ` +
+        `It takes ${[...REQUEST_HUMAN_INPUT_FIELDS].join(", ")}. ` +
+        "To choose the resolver audience, POST the interaction to /api/issues/{issueId}/interactions with requestedResolverPolicy.",
       );
     }
     const interactionKind = requiredString(input.interactionKind);
@@ -2248,18 +2270,24 @@ export class PaperclipRunnerToolAuthority {
         if (targetRevisionId !== null && suppliedPayload.target === undefined && inferredPlanningTarget === null) {
           throw new Error('paperclip_runner_interaction_target_incomplete: targetRevisionId also requires payload.target = { type: "issue_document", key: "plan", revisionId: targetRevisionId }. Use the actual document key. If the source plan already authorized this scope, do not request approval again merely because the execution task has a new plan document.');
         }
+        // A payload-level `prompt` is declared only by the confirmation kinds. For the
+        // others it duplicates the top-level prompt, which still reaches the card as
+        // the summary and title source, so it is left out rather than refused.
+        const payloadWithoutUndeclaredPrompt = PAYLOAD_PROMPT_INTERACTION_KINDS.has(kind)
+          ? suppliedPayload
+          : Object.fromEntries(Object.entries(suppliedPayload).filter(([key]) => key !== "prompt"));
         const normalizedPayload = inferredPlanningTarget !== null
-          ? { ...suppliedPayload, target: inferredPlanningTarget }
+          ? { ...payloadWithoutUndeclaredPrompt, target: inferredPlanningTarget }
           : suppliedTarget.type === "issue_document"
           ? {
-              ...suppliedPayload,
+              ...payloadWithoutUndeclaredPrompt,
               target: {
                 ...suppliedTarget,
                 issueId: suppliedTarget.issueId ?? context.issue.id,
                 revisionId: suppliedTarget.revisionId ?? targetRevisionId,
               },
             }
-          : suppliedPayload;
+          : payloadWithoutUndeclaredPrompt;
         const interaction = await issueThreadInteractionService(tx).create(context.issue, {
           kind,
           idempotencyKey,
@@ -2268,14 +2296,12 @@ export class PaperclipRunnerToolAuthority {
           summary: prompt,
           continuationPolicy: requiredString(input.continuationPolicy),
           payload: {
-            ...normalizedPayload,
+            ...payloadWithoutUndeclaredPrompt,
             version: 1,
             // The question, task and verdict kinds declare no payload-level prompt:
             // their text lives in `title`, the question set or the task list. The
             // create payload is strict (SYNA-5429), so it must not be added there.
-            ...(kind === "request_confirmation" ||
-            kind === "request_checkbox_confirmation" ||
-            kind === "request_item_verdicts" ? { prompt } : {}),
+            ...(PAYLOAD_PROMPT_INTERACTION_KINDS.has(kind) ? { prompt } : {}),
             ...(kind === "request_confirmation" ? {
               detailsMarkdown: normalizedPayload.detailsMarkdown ?? "",
               acceptLabel: normalizedPayload.acceptLabel ?? "Confirm",
