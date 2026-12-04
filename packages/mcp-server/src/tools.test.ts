@@ -127,6 +127,8 @@ describe("paperclip MCP tools", () => {
       priority: "medium",
       assigneeAgentId: "22222222-2222-2222-2222-222222222222",
       requestDepth: 0,
+      visibility: "open",
+      allowDuplicate: false,
     });
   });
 
@@ -253,6 +255,83 @@ describe("paperclip MCP tools", () => {
         tasks: [{ clientKey: "task-1", title: "One" }],
       },
     });
+  });
+
+  // SYNA-5429: the MCP schema used to drop requestedResolverPolicy before the HTTP
+  // call, so a caller asking for human_only produced an anyone card.
+  it("forwards requestedResolverPolicy on request_confirmation interactions", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      mockJsonResponse({ id: "interaction-1", kind: "request_confirmation" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const tool = getTool("paperclipRequestConfirmation");
+    await tool.execute({
+      issueId: "PAP-1135",
+      requestedResolverPolicy: "human_only",
+      payload: { version: 1, prompt: "Apply the DNS failback?" },
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      kind: "request_confirmation",
+      continuationPolicy: "none",
+      requestedResolverPolicy: "human_only",
+      payload: { version: 1, prompt: "Apply the DNS failback?" },
+    });
+  });
+
+  // SYNA-5429: making the tool schemas strict must not refuse a field the create
+  // contract declares, such as an addressee.
+  it("forwards an addressee on a confirmation", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      mockJsonResponse({ id: "interaction-1", kind: "request_confirmation" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const tool = getTool("paperclipRequestConfirmation");
+    await tool.execute({
+      issueId: "PAP-1135",
+      addresseeAgentId: "22222222-2222-4222-8222-222222222222",
+      addresseeUserId: "user-7",
+      payload: { version: 1, prompt: "Apply the DNS failback?" },
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      addresseeAgentId: "22222222-2222-4222-8222-222222222222",
+      addresseeUserId: "user-7",
+    });
+  });
+
+  it("refuses a misspelled resolver policy field instead of dropping it", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const tool = getTool("paperclipRequestConfirmation");
+    const response = await tool.execute({
+      issueId: "PAP-1135",
+      requested_resolver_policy: "human_only",
+      payload: { version: 1, prompt: "Apply the DNS failback?" },
+    } as never);
+
+    expect(response.content[0]?.text).toContain("requested_resolver_policy");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("leaves unrelated tools alone when they carry an unknown key", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      mockJsonResponse({ id: "PAP-1135", title: "Task" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const response = await getTool("paperclipGetIssue").execute({
+      issueId: "PAP-1135",
+      resolverVersion: 2,
+    } as never);
+
+    expect(response.content[0]?.text).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("creates request_confirmation interactions with plan target payloads", async () => {

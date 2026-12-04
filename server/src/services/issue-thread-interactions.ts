@@ -82,6 +82,7 @@ import {
   cancelIssueThreadInteractionSchema,
   connectionIntentPayloadSchema,
   connectionIntentResultSchema,
+  assertNoPrototypeKeyInRawInput,
   createIssueThreadInteractionSchema,
   legacyIssueThreadInteractionResolverPolicyAlias,
   normalizeIssueThreadInteractionResolverPolicy,
@@ -405,6 +406,10 @@ const RESOLVER_POLICY_RESTRICTION_RANK: Record<
   human_only: 2,
 };
 
+/**
+ * SYNA-5429: refuse a resolver policy field that no create input accepts, and name it.
+ * Must run on the raw input, before any schema parse strips the unknown key.
+ */
 export function resolveInteractionPolicy(args: {
   kind: IssueThreadInteractionKind;
   requested?: IssueThreadInteractionResolverPolicy;
@@ -3379,9 +3384,31 @@ export function issueThreadInteractionService(
       actor: InteractionActor,
       options: CreateInteractionOptions = {},
     ) => {
-      const data = normalizeCreateInteractionInput(
-        createIssueThreadInteractionSchema.parse(input),
-      );
+      // The create schema is strict (SYNA-5429): an unknown field is refused by name
+      // instead of being dropped, which used to let a card default to `anyone`.
+      // Zod drops an own `__proto__` key by its pollution guard; refuse it from the
+      // raw input, which the schema never sees.
+      assertNoPrototypeKeyInRawInput(input);
+      const parsed = createIssueThreadInteractionSchema.parse(input);
+      const requestedPolicyInput =
+        parsed.requestedResolverPolicy ?? parsed.resolverPolicy;
+      if (
+        parsed.requestedResolverPolicy !== undefined &&
+        parsed.resolverPolicy !== undefined &&
+        normalizeIssueThreadInteractionResolverPolicy(parsed.resolverPolicy) !==
+          normalizeIssueThreadInteractionResolverPolicy(
+            parsed.requestedResolverPolicy,
+          )
+      ) {
+        throw unprocessable(
+          `requestedResolverPolicy "${parsed.requestedResolverPolicy}" contradicts resolverPolicy "${parsed.resolverPolicy}"; send only requestedResolverPolicy.`,
+          { code: "interaction_resolver_policy_conflict" },
+        );
+      }
+      const data = normalizeCreateInteractionInput({
+        ...parsed,
+        resolverPolicy: requestedPolicyInput,
+      });
       // Chat ownership is server-owned and immutable. Ordinary human questions
       // must not depend on a model copying an opaque user identity correctly.
       let defaultAddresseeUserId: string | null = null;

@@ -3,6 +3,38 @@ import type { AiConnectionRouterRequest, AiConnectionRouterResult } from "@paper
 import { environmentCreationCleanupErrorData } from "./environment-creation-cleanup.js";
 import { environmentSyncErrorData, withEnvironmentSyncErrorCapture } from "./environment-sync-error.js";
 import { createPluginIdleDrain } from "./idle-drain.js";
+
+/**
+ * The typed helpers below create one interaction kind. A caller that also sends a
+ * different `kind` would have it replaced silently (SYNA-5429); refuse the conflict.
+ */
+/**
+ * The typed interaction helpers forward only `authorAgentId` from options. Any other
+ * option would be dropped silently (SYNA-5429); refuse it and point at the
+ * interaction argument.
+ */
+function assertInteractionHelperOptions(options: { authorAgentId?: string } | undefined): void {
+  for (const key of Object.keys(options ?? {})) {
+    if (key !== "authorAgentId") {
+      throw new Error(
+        `The interaction helpers forward only "authorAgentId" from options; put "${key}" in the interaction argument.`,
+      );
+    }
+  }
+}
+
+function withInteractionKind<T extends object, K extends string>(
+  interaction: T,
+  kind: K,
+): Omit<T, "kind"> & { kind: K } {
+  const declared = (interaction as { kind?: unknown }).kind;
+  if (declared !== undefined && declared !== kind) {
+    throw new Error(
+      `This helper creates a "${kind}" interaction; the request declares kind "${String(declared)}". Use createInteraction for another kind.`,
+    );
+  }
+  return { ...interaction, kind };
+}
 /**
  * Worker-side RPC host — runs inside the child process spawned by the host.
  *
@@ -943,6 +975,7 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
         },
 
         async createInteraction(issueId: string, interaction, companyId: string, options?: { authorAgentId?: string }) {
+          assertInteractionHelperOptions(options);
           return callHost("issues.createInteraction", {
             issueId,
             companyId,
@@ -957,13 +990,11 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
           companyId: string,
           options?: { authorAgentId?: string },
         ): Promise<SuggestTasksInteraction> {
+          assertInteractionHelperOptions(options);
           return callHost("issues.createInteraction", {
             issueId,
             companyId,
-            interaction: {
-              ...interaction,
-              kind: "suggest_tasks",
-            },
+            interaction: withInteractionKind(interaction, "suggest_tasks"),
             authorAgentId: options?.authorAgentId,
           }) as Promise<SuggestTasksInteraction>;
         },
@@ -974,13 +1005,11 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
           companyId: string,
           options?: { authorAgentId?: string },
         ): Promise<AskUserQuestionsInteraction> {
+          assertInteractionHelperOptions(options);
           return callHost("issues.createInteraction", {
             issueId,
             companyId,
-            interaction: {
-              ...interaction,
-              kind: "ask_user_questions",
-            },
+            interaction: withInteractionKind(interaction, "ask_user_questions"),
             authorAgentId: options?.authorAgentId,
           }) as Promise<AskUserQuestionsInteraction>;
         },
@@ -991,13 +1020,11 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
           companyId: string,
           options?: { authorAgentId?: string },
         ): Promise<RequestConfirmationInteraction> {
+          assertInteractionHelperOptions(options);
           return callHost("issues.createInteraction", {
             issueId,
             companyId,
-            interaction: {
-              ...interaction,
-              kind: "request_confirmation",
-            },
+            interaction: withInteractionKind(interaction, "request_confirmation"),
             authorAgentId: options?.authorAgentId,
           }) as Promise<RequestConfirmationInteraction>;
         },
@@ -1008,13 +1035,11 @@ export function startWorkerRpcHost(options: WorkerRpcHostOptions): WorkerRpcHost
           companyId: string,
           options?: { authorAgentId?: string },
         ): Promise<RequestCheckboxConfirmationInteraction> {
+          assertInteractionHelperOptions(options);
           return callHost("issues.createInteraction", {
             issueId,
             companyId,
-            interaction: {
-              ...interaction,
-              kind: "request_checkbox_confirmation",
-            },
+            interaction: withInteractionKind(interaction, "request_checkbox_confirmation"),
             authorAgentId: options?.authorAgentId,
           }) as Promise<RequestCheckboxConfirmationInteraction>;
         },

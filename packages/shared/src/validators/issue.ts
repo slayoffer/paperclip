@@ -1943,9 +1943,85 @@ export const requestItemVerdictsResultSchema = z
 
 const createIssueThreadInteractionCommon = {
   resolverPolicy: issueThreadInteractionResolverPolicySchema.optional(),
+  requestedResolverPolicy: issueThreadInteractionResolverPolicySchema
+    .optional()
+    .describe("Canonical name for the requested resolver audience; replaces resolverPolicy."),
   addresseeAgentId: z.string().guid().nullable().optional(),
   addresseeUserId: z.string().trim().min(1).nullable().optional(),
 };
+
+/**
+ * Find the first own `__proto__` key in a raw value and return its path.
+ *
+ * `JSON.parse` creates an own data property named `__proto__`. Zod drops that key
+ * silently as a prototype-pollution guard, so no strict schema reports it and the
+ * key would vanish without trace (SYNA-5429). Scan the raw input at each boundary
+ * that receives caller JSON, before the schema parse.
+ */
+export function findOwnPrototypeKeyInRawInput(
+  value: unknown,
+  path: Array<string | number> = [],
+): Array<string | number> | null {
+  // Array items are the caller's own content and stay lenient, the same as the
+  // strict schemas: a key inside `tasks`, `questions`, `items` or `options` is not
+  // an audience request, so the scan does not descend into an array.
+  if (Array.isArray(value) || value === null || typeof value !== "object") return null;
+  if (Object.hasOwn(value, "__proto__")) return [...path, "__proto__"];
+  for (const key of Object.keys(value)) {
+    const found = findOwnPrototypeKeyInRawInput(
+      (value as Record<string, unknown>)[key],
+      [...path, key],
+    );
+    if (found) return found;
+  }
+  return null;
+}
+
+/** Throw the same unrecognized-key error a strict schema would, for `__proto__`. */
+export function assertNoPrototypeKeyInRawInput(value: unknown): void {
+  const path = findOwnPrototypeKeyInRawInput(value);
+  if (!path) return;
+  throw new z.ZodError([{
+    code: "unrecognized_keys",
+    keys: ["__proto__"],
+    path,
+    message: 'Unrecognized key: "__proto__"',
+  }]);
+}
+
+// SYNA-5429: an interaction create call carries only the fields its contract declares.
+// Before this, the parse dropped an undeclared key without trace, so a caller that asked
+// for a `human_only` audience with another spelling, a synonym or the field nested in
+// `payload` got an `anyone` card and no sign of the request. Create objects are strict,
+// so every undeclared key is refused by name instead of being guessed at.
+//
+// Strictness stops where the caller's own content starts: the payload object and the
+// nested control objects (`payload.target`, `payload.toolAction`,
+// `payload.secretProposal`) are strict; array items (`tasks`, `questions`, `items`,
+// `options`) keep the lenient read item schemas, because a policy field inside one of
+// a caller's own drafts is content, not an audience request.
+export const createRequestConfirmationTargetSchema = z.discriminatedUnion("type", [
+  requestConfirmationIssueDocumentTargetSchema.strict(),
+  requestConfirmationCustomTargetSchema.strict(),
+]);
+
+export const createRequestConfirmationPayloadSchema = requestConfirmationPayloadSchema
+  .extend({
+    target: createRequestConfirmationTargetSchema.nullable().optional(),
+    toolAction: requestConfirmationToolActionPayloadSchema.strict().optional(),
+    secretProposal: requestConfirmationSecretProposalPayloadSchema.strict().optional(),
+  })
+  .strict();
+
+export const createSuggestTasksPayloadSchema = suggestTasksPayloadSchema.strict();
+
+export const createRequestCheckboxConfirmationPayloadSchema = requestCheckboxConfirmationPayloadSchema
+  .safeExtend({ target: createRequestConfirmationTargetSchema.nullable().optional() })
+  .strict();
+
+export const createRequestItemVerdictsPayloadSchema = requestItemVerdictsPayloadSchema
+  .safeExtend({ target: createRequestConfirmationTargetSchema.nullable().optional() })
+  .strict();
 
 // Validate dual representations on creation, not when reading historical rows.
 // Otherwise a partial canonical form can hide required storage questions.
@@ -1987,18 +2063,40 @@ const createLegacyAskUserQuestionsPayloadSchema = askUserQuestionsPayloadSchema.
   }
 });
 
-const createAskUserQuestionsPayloadSchema = z.union([
-  createLegacyAskUserQuestionsPayloadSchema,
-  z.object({
+export const createPaperclipQuestionSetPayloadSchema = paperclipQuestionSetPayloadSchema.strict();
+// The question set is a control object: it holds the questions the user answers, so an
+// undeclared key inside it is refused. Its question and option items stay lenient.
+// One strict object, not a union: an MCP client reports a union failure as
+// `Invalid input at payload` and loses the field name, while a strict object names
+// the key that was not declared (SYNA-5429).
+export const createAskUserQuestionsPayloadSchema = z
+  .object({
     ...askUserQuestionsPayloadFields,
-    // Do not discard an explicitly supplied conflicting compatibility form.
-    questions: z.never().optional(),
-    questionSet: paperclipQuestionSetPayloadSchema,
-  }).transform(({ questions: _questions, ...value }): z.input<typeof createLegacyAskUserQuestionsPayloadSchema> => ({
-    ...questionSetToAskUserQuestionsPayload(value.questionSet),
-    ...value,
-  })).pipe(createLegacyAskUserQuestionsPayloadSchema),
-]);
+    questions: z.array(askUserQuestionsQuestionSchema).min(1).max(64).optional(),
+    questionSet: createPaperclipQuestionSetPayloadSchema.optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (!value.questions && !value.questionSet) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["questions"],
+        message: "Provide questions or questionSet.",
+      });
+    }
+  })
+  .transform((value): z.input<typeof createLegacyAskUserQuestionsPayloadSchema> => {
+    // The superRefine above guarantees one form exists. Derived fields come first, so
+    // an explicit legacy field wins, and the question set still projects its own
+    // title and submitLabel when the payload does not declare them.
+    const derived = value.questionSet ? questionSetToAskUserQuestionsPayload(value.questionSet) : null;
+    return {
+      ...derived,
+      ...value,
+      questions: value.questions ?? derived!.questions,
+    };
+  })
+  .pipe(createLegacyAskUserQuestionsPayloadSchema);
 
 export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
   z.object({
@@ -2012,8 +2110,8 @@ export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
     continuationPolicy: issueThreadInteractionContinuationPolicySchema
       .optional()
       .default("wake_assignee"),
-    payload: suggestTasksPayloadSchema,
-  }),
+    payload: createSuggestTasksPayloadSchema,
+  }).strict(),
   z.object({
     ...createIssueThreadInteractionCommon,
     kind: z.literal("ask_user_questions"),
@@ -2026,7 +2124,7 @@ export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
       .optional()
       .default("wake_assignee"),
     payload: createAskUserQuestionsPayloadSchema,
-  }),
+  }).strict(),
   z.object({
     ...createIssueThreadInteractionCommon,
     kind: z.literal("request_confirmation"),
@@ -2038,8 +2136,8 @@ export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
     continuationPolicy: issueThreadInteractionContinuationPolicySchema
       .optional()
       .default("none"),
-    payload: requestConfirmationPayloadSchema,
-  }),
+    payload: createRequestConfirmationPayloadSchema,
+  }).strict(),
   z.object({
     ...createIssueThreadInteractionCommon,
     kind: z.literal("request_checkbox_confirmation"),
@@ -2051,8 +2149,8 @@ export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
     continuationPolicy: issueThreadInteractionContinuationPolicySchema
       .optional()
       .default("wake_assignee"),
-    payload: requestCheckboxConfirmationPayloadSchema,
-  }),
+    payload: createRequestCheckboxConfirmationPayloadSchema,
+  }).strict(),
   z.object({
     ...createIssueThreadInteractionCommon,
     kind: z.literal("request_item_verdicts"),
@@ -2064,8 +2162,8 @@ export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
     continuationPolicy: issueThreadInteractionContinuationPolicySchema
       .optional()
       .default("wake_assignee"),
-    payload: requestItemVerdictsPayloadSchema,
-  }),
+    payload: createRequestItemVerdictsPayloadSchema,
+  }).strict(),
 ]);
 
 export type CreateIssueThreadInteraction = z.infer<

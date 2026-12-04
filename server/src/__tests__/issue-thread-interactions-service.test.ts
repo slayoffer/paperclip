@@ -416,6 +416,109 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     expect(await interactionsSvc.create(scope, { ...input, addresseeUserId }, actor)).toMatchObject({ addresseeUserId });
   });
 
+  // SYNA-5429: a card that asks for human_only must be stored as human_only, and a policy
+  // field with the wrong spelling must be refused instead of silently becoming anyone.
+  it("stores requestedResolverPolicy as the requested audience", async () => {
+    const fixture = await seedConfirmationIssue("Policy field");
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    const created = await interactionsSvc.create(scope, {
+      kind: "request_confirmation",
+      requestedResolverPolicy: "human_only",
+      payload: { version: 1, prompt: "Apply this plan?" },
+    }, { userId: "local-board" });
+
+    expect(created.requestedResolverPolicy).toBe("human_only");
+    expect(created.effectiveResolverPolicy).toBe("human_only");
+    expect(created.resolverPolicyProvenance).toBe("explicit");
+    const [row] = await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.id, created.id));
+    expect(row?.requestedResolverPolicy).toBe("human_only");
+  });
+
+  it("refuses an unknown resolver policy field on create", async () => {
+    const fixture = await seedConfirmationIssue("Policy typo");
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    await expect(interactionsSvc.create(scope, {
+      kind: "request_confirmation",
+      requested_resolver_policy: "human_only",
+      payload: { version: 1, prompt: "Apply this plan?" },
+    } as never, { userId: "local-board" })).rejects.toThrow(/requested_resolver_policy/);
+    expect(await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, fixture.issueId))).toHaveLength(0);
+  });
+
+  // Zod drops an own `__proto__` key by its pollution guard, so the schema alone
+  // cannot report it; the service refuses it from the raw input (SYNA-5429).
+  it("refuses an own __proto__ key on create", async () => {
+    const fixture = await seedConfirmationIssue("Policy proto");
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    const raw = JSON.parse(
+      '{"kind":"request_confirmation","payload":{"version":1,"prompt":"Apply this plan?"},"__proto__":{"requestedResolverPolicy":"human_only"}}',
+    );
+    await expect(interactionsSvc.create(scope, raw, { userId: "local-board" }))
+      .rejects.toThrow(/__proto__/);
+    expect(await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, fixture.issueId))).toHaveLength(0);
+  });
+
+  it("accepts equivalent canonical and legacy resolver policy spellings", async () => {
+    const fixture = await seedConfirmationIssue("Policy alias pair");
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    const created = await interactionsSvc.create(scope, {
+      kind: "request_confirmation",
+      resolverPolicy: "board_only",
+      requestedResolverPolicy: "human_only",
+      payload: { version: 1, prompt: "Apply this plan?" },
+    }, { userId: "local-board" });
+
+    expect(created.requestedResolverPolicy).toBe("human_only");
+    expect(created.effectiveResolverPolicy).toBe("human_only");
+  });
+
+  it("refuses a resolver policy field nested inside payload", async () => {
+    const fixture = await seedConfirmationIssue("Policy nested");
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    await expect(interactionsSvc.create(scope, {
+      kind: "request_confirmation",
+      payload: {
+        version: 1,
+        prompt: "Apply this plan?",
+        requestedResolverPolicy: "human_only",
+      },
+    } as never, { userId: "local-board" })).rejects.toThrow(/requestedResolverPolicy/);
+    expect(await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, fixture.issueId))).toHaveLength(0);
+  });
+
+  it.each([
+    ["a doubly transposed field name", { requestedResovlerPolciy: "human_only", payload: { version: 1, prompt: "Apply this plan?" } }, "requestedResovlerPolciy"],
+    ["a synonym", { resolutionAudience: "human_only", payload: { version: 1, prompt: "Apply this plan?" } }, "resolutionAudience"],
+    ["a policy field inside payload.target", { payload: { version: 1, prompt: "Apply this plan?", target: { type: "custom", key: "review", requestedResolverPolicy: "human_only" } } }, "requestedResolverPolicy"],
+    ["an unknown payload field", { payload: { version: 1, prompt: "Apply this plan?", extras: "human_only" } }, "extras"],
+  ])("refuses %s on create", async (_label, override, expected) => {
+    const fixture = await seedConfirmationIssue("Policy deep");
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    await expect(interactionsSvc.create(scope, {
+      kind: "request_confirmation",
+      ...override,
+    } as never, { userId: "local-board" })).rejects.toThrow(new RegExp(expected));
+    expect(await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, fixture.issueId))).toHaveLength(0);
+  });
+
+  it("refuses contradictory resolver policy spellings on create", async () => {
+    const fixture = await seedConfirmationIssue("Policy conflict");
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    await expect(interactionsSvc.create(scope, {
+      kind: "request_confirmation",
+      resolverPolicy: "anyone",
+      requestedResolverPolicy: "human_only",
+      payload: { version: 1, prompt: "Apply this plan?" },
+    }, { userId: "local-board" })).rejects.toMatchObject({ status: 422 });
+    expect(await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, fixture.issueId))).toHaveLength(0);
+  });
+
   it("keeps ordinary task addressing optional and enforces valid explicit recipients", async () => {
     const fixture = await seedSourceQuestionFixture({});
     const scope = { id: fixture.issueId, companyId: fixture.companyId };

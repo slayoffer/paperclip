@@ -161,6 +161,32 @@ describe("issue subresource commands", () => {
     ]);
   });
 
+  // SYNA-5429: the create schema strips unknown keys, so the CLI must name a misspelled
+  // resolver policy field instead of posting a card that silently defaults to anyone.
+  it("refuses a misspelled resolver policy field on interaction:create", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const errors: string[] = [];
+    vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      errors.push(args.map(String).join(" "));
+    });
+    vi.spyOn(process, "exit").mockImplementation(((code?: string | number | null) => {
+      throw new Error(`exit:${code ?? 0}`);
+    }) as typeof process.exit);
+
+    await expect(run([
+      "issue", "interaction:create", ISSUE_ID,
+      "--payload-json", JSON.stringify({
+        kind: "request_confirmation",
+        requested_resolver_policy: "human_only",
+        payload: { version: 1, prompt: "Continue?" },
+      }),
+    ])).rejects.toThrow("exit:1");
+
+    expect(errors.join(" ")).toContain("requested_resolver_policy");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("wraps interactions, tree holds, labels, feedback votes, and attachments", async () => {
     const tmp = await mkdtemp(join(tmpdir(), "paperclip-cli-test-"));
     const filePath = join(tmp, "attachment.txt");

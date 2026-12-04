@@ -9,7 +9,9 @@ import {
   acceptIssueThreadInteractionSchema,
   askUserQuestionsResultSchema,
   askUserQuestionsPayloadSchema,
+  assertNoPrototypeKeyInRawInput,
   createIssueThreadInteractionSchema,
+  findOwnPrototypeKeyInRawInput,
   paperclipQuestionSetPayloadSchema,
   requestConfirmationPayloadSchema,
   requestConfirmationResultSchema,
@@ -36,6 +38,40 @@ describe("issue thread interaction schemas", () => {
       { id: "hosting", required: false, selectionMode: "multi", allowOther: true, options: [{ id: "paperclip_custom_answer" }, { id: "new" }, { id: "paperclip_custom_answer_2", freeText: true }] },
     ]);
     expect(askUserQuestionsPayloadSchema.parse(parsed.payload)).toEqual(parsed.payload);
+  });
+
+  it("finds an own __proto__ key that the schema drops", () => {
+    const raw = JSON.parse(
+      '{"kind":"request_confirmation","idempotencyKey":"proto","title":"Apply","continuationPolicy":"none","payload":{"version":1,"prompt":"Apply?"},"__proto__":{"requestedResolverPolicy":"human_only"}}',
+    );
+    expect(findOwnPrototypeKeyInRawInput(raw)).toEqual(["__proto__"]);
+    // Zod drops the key by its prototype-pollution guard, so the parse itself
+    // cannot report it; the raw-input guard is the boundary that does (SYNA-5429).
+    expect(createIssueThreadInteractionSchema.safeParse(raw).success).toBe(true);
+    expect(() => assertNoPrototypeKeyInRawInput(raw)).toThrow(/__proto__/);
+    // Array items are caller content; the scan stops there, like the strict schemas.
+    expect(findOwnPrototypeKeyInRawInput(JSON.parse('{"options":[{"__proto__":"draft"}]}'))).toBeNull();
+  });
+
+  it("projects the canonical title and submit label into the compatibility payload", () => {
+    const questionSet = {
+      schema: "paperclip.question_set.v1",
+      title: "Release checks",
+      submitLabel: "Send review",
+      questions: [{ id: "scope", prompt: "Review scope?", required: true, answerMode: "text" }],
+    };
+    const parsed = createIssueThreadInteractionSchema.parse({
+      kind: "ask_user_questions",
+      payload: { version: 1, questionSet },
+    });
+    if (parsed.kind !== "ask_user_questions") throw new Error("expected questions");
+    expect(parsed.payload).toMatchObject({ title: "Release checks", submitLabel: "Send review" });
+    const legacy = createIssueThreadInteractionSchema.parse({
+      kind: "ask_user_questions",
+      payload: { version: 1, title: "Legacy heading", questionSet },
+    });
+    if (legacy.kind !== "ask_user_questions") throw new Error("expected questions");
+    expect(legacy.payload.title).toBe("Legacy heading");
   });
 
   it("rejects canonical-only forms with invalid modes or missing questions", () => {
@@ -99,6 +135,91 @@ describe("issue thread interaction schemas", () => {
       expect(parsed.resolverPolicy).toBe(resolverPolicy);
     },
   );
+
+  // SYNA-5429: the canonical name is requestedResolverPolicy; the deprecated resolverPolicy
+  // stays accepted for compatibility. A silent fallback to the default audience is the defect.
+  it("keeps requestedResolverPolicy as the authoritative policy field", () => {
+    const parsed = createIssueThreadInteractionSchema.parse({
+      kind: "request_confirmation",
+      requestedResolverPolicy: "human_only",
+      payload: { version: 1, prompt: "Proceed?" },
+    });
+    expect(parsed.requestedResolverPolicy).toBe("human_only");
+  });
+
+  // SYNA-5429: an undeclared create field used to be dropped by the parse, so a caller
+  // asking for a human_only audience could get an anyone card with no sign of the request.
+  // Create now refuses every undeclared key by name, at every level it declares.
+  it.each([
+    ["top-level snake_case", { requested_resolver_policy: "human_only" }],
+    ["top-level transposition", { requestedResovlerPolicy: "human_only" }],
+    ["double transposition", { requestedResovlerPolciy: "human_only" }],
+    ["a synonym", { resolutionAudience: "human_only" }],
+    ["an unrelated unknown field", { reviewPolicy: "required" }],
+  ])("refuses %s on create", (_label, extra) => {
+    const result = createIssueThreadInteractionSchema.safeParse({
+      kind: "request_confirmation",
+      ...extra,
+      payload: { version: 1, prompt: "Proceed?" },
+    });
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result.error?.issues)).toContain(Object.keys(extra)[0]!);
+  });
+
+  it.each([
+    ["at payload level", { version: 1, prompt: "Proceed?", requestedResolverPolicy: "human_only" }],
+    ["inside payload.target", { version: 1, prompt: "Proceed?", target: { type: "custom", key: "review", requestedResolverPolicy: "human_only" } }],
+    ["inside payload.toolAction", { version: 1, prompt: "Proceed?", toolAction: { version: 1, actionRequestId: "11111111-1111-4111-8111-111111111111", invocationId: "22222222-2222-4222-8222-222222222222", toolName: "send_email", toolDisplayName: "Send email", connectionId: null, applicationId: null, appDisplayName: null, risk: "read", previewMarkdown: "Run", argumentsSummaryJson: "{}", argumentsHash: "abc", expiresAt: "2026-12-05T00:00:00.000Z", requestedResolverPolicy: "human_only" } }],
+  ])("refuses a resolver policy field %s on create", (_label, payload) => {
+    const result = createIssueThreadInteractionSchema.safeParse({
+      kind: "request_confirmation",
+      payload,
+    });
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result.error?.issues)).toContain("requestedResolverPolicy");
+  });
+
+  it("refuses a resolver policy field inside payload.questionSet", () => {
+    const result = createIssueThreadInteractionSchema.safeParse({
+      kind: "ask_user_questions",
+      payload: {
+        version: 1,
+        questionSet: {
+          schema: "paperclip.question_set.v1",
+          questions: [{ id: "goal", prompt: "What next?", answerMode: "text", required: true }],
+          requestedResolverPolicy: "human_only",
+        },
+      },
+    });
+    expect(result.success).toBe(false);
+    expect(JSON.stringify(result.error?.issues)).toContain("requestedResolverPolicy");
+  });
+
+  it("accepts a complete question set without a policy field", () => {
+    const result = createIssueThreadInteractionSchema.safeParse({
+      kind: "ask_user_questions",
+      requestedResolverPolicy: "human_only",
+      payload: {
+        version: 1,
+        questionSet: {
+          schema: "paperclip.question_set.v1",
+          questions: [{ id: "goal", prompt: "What next?", answerMode: "text", required: true }],
+        },
+      },
+    });
+    expect(result.success).toBe(true);
+    expect(result.data?.requestedResolverPolicy).toBe("human_only");
+  });
+
+  it("accepts a declared payload and keeps the audience request", () => {
+    const parsed = createIssueThreadInteractionSchema.parse({
+      kind: "request_confirmation",
+      requestedResolverPolicy: "human_only",
+      payload: { version: 1, prompt: "Proceed?", detailsMarkdown: "Plan", target: { type: "custom", key: "review" } },
+    });
+    expect(parsed.requestedResolverPolicy).toBe("human_only");
+    expect(parsed.payload).toMatchObject({ prompt: "Proceed?", target: { type: "custom", key: "review" } });
+  });
 
   it("parses request_confirmation payloads with default no-wake continuation", () => {
     const parsed = createIssueThreadInteractionSchema.parse({

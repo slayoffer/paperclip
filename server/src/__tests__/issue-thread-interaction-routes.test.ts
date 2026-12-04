@@ -746,6 +746,77 @@ describe("issue thread interaction routes", () => {
     expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
   });
 
+  // SYNA-5429: the create schema is strict, so the route refuses an undeclared field
+  // by name instead of stripping it and letting the card inherit the default audience.
+  it.each([
+    "requested_resolver_policy",
+    "requestedResovlerPolicy",
+    "resolverPolicies",
+    "effectiveResolverPolicy",
+    "resolutionAudience",
+  ])("refuses an undeclared field %s before the service runs", async (field) => {
+    const app = await createApp();
+    const res = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .send({
+        kind: "request_confirmation",
+        [field]: "human_only",
+        payload: { version: 1, prompt: "Apply the DNS failback?" },
+      });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe("Validation error");
+    expect(JSON.stringify(res.body.details)).toContain(field);
+    expect(mockInteractionService.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses a resolver policy field nested in the confirmation target", async () => {
+    const app = await createApp();
+    const res = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .send({
+        kind: "request_confirmation",
+        payload: {
+          version: 1,
+          prompt: "Apply the DNS failback?",
+          target: { type: "custom", key: "review", requestedResolverPolicy: "human_only" },
+        },
+      });
+
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body.details)).toContain("requestedResolverPolicy");
+    expect(mockInteractionService.create).not.toHaveBeenCalled();
+  });
+
+  // Zod drops an own `__proto__` key by its pollution guard; the route refuses it
+  // from the raw body before the parsed body replaces it (SYNA-5429).
+  it("refuses an own __proto__ key before the service runs", async () => {
+    const app = await createApp();
+    const res = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .set("Content-Type", "application/json")
+      .send('{"kind":"request_confirmation","payload":{"version":1,"prompt":"Apply the DNS failback?"},"__proto__":{"requestedResolverPolicy":"human_only"}}');
+
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body.details)).toContain("__proto__");
+    expect(mockInteractionService.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses a sourceRunId that names another run", async () => {
+    const app = await createApp({ type: "agent", agentId: CREATED_AGENT_ID, companyId: "company-1", runId: RUN_1 });
+    const res = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .send({
+        kind: "request_confirmation",
+        sourceRunId: RUN_2,
+        payload: { version: 1, prompt: "Apply the DNS failback?" },
+      });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("sourceRunId");
+    expect(mockInteractionService.create).not.toHaveBeenCalled();
+  });
+
   it("returns 400 for agent-addressed tool-action confirmations", async () => {
     const app = await createApp();
     const res = await request(app)
