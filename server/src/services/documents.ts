@@ -505,6 +505,21 @@ export function documentService(db: Db) {
             }
             throw conflict("Document key already exists on this issue", { key });
           }
+          // A lost compare-and-swap race on the update path (SYNA-5577): another writer committed the
+          // revision number this transaction read as free, and the unique index rejected it. That is the
+          // same fact as a base that was stale on read, so answer it the same way — 409 with the revision
+          // the loser now sees — instead of leaking the constraint as an internal error. The transaction
+          // is aborted, so the re-read runs on the pool; if that read fails too, the 409 still stands.
+          if (input.baseRevisionId && isUniqueViolation(error, "document_revisions_document_revision_uq")) {
+            const currentRevisionId = await db
+              .select({ latestRevisionId: documents.latestRevisionId })
+              .from(issueDocuments)
+              .innerJoin(documents, eq(issueDocuments.documentId, documents.id))
+              .where(and(eq(issueDocuments.issueId, input.issueId), eq(issueDocuments.key, key)))
+              .then((rows) => rows[0]?.latestRevisionId ?? null)
+              .catch(() => null);
+            throw conflict("Document was updated by someone else", { currentRevisionId });
+          }
           throw error;
         }
       }

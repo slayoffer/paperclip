@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   companies,
@@ -145,6 +146,68 @@ describeEmbeddedPostgres("documentService system issue documents", () => {
     expect(await svc.getIssueDocumentByKey(issueId, "plan")).toMatchObject({
       body: saved.document.body,
       latestRevisionId: saved.document.latestRevisionId,
+    });
+  });
+
+  // A lost compare-and-swap race (SYNA-5577). Two writers read the same head and both insert the next
+  // revision number; the unique index rejects the loser, and before the fix that constraint leaked as an
+  // HTTP 500 while a stale base on read answered 409. The race is made deterministic here: a second
+  // transaction holds the next revision uncommitted, so the service's read still sees the old head, its
+  // insert waits on the index, and the holder's commit fails it with 23505.
+  it("answers a lost concurrent write with 409 and the current revision, not a database error", async () => {
+    const { issueId } = await createIssueWithDocuments();
+    const current = (await svc.getIssueDocumentByKey(issueId, "plan"))!;
+    const [row] = await db
+      .select({ id: documents.id, companyId: issueDocuments.companyId })
+      .from(documents)
+      .innerJoin(issueDocuments, eq(issueDocuments.documentId, documents.id))
+      .where(eq(issueDocuments.issueId, issueId));
+    expect(row).toBeDefined();
+
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let holding!: () => void;
+    const holdingInserted = new Promise<void>((resolve) => { holding = resolve; });
+    const holder = db.transaction(async (tx) => {
+      const [revision] = await tx
+        .insert(documentRevisions)
+        .values({
+          companyId: row.companyId,
+          documentId: row.id,
+          revisionNumber: current.latestRevisionNumber + 1,
+          title: current.title,
+          format: current.format,
+          body: "# Winner",
+          createdByUserId: "board-user",
+        })
+        .returning();
+      // The winner of a real race moves the document's head in the same transaction, so there is a
+      // revision for the loser's re-read to name.
+      await tx
+        .update(documents)
+        .set({ latestRevisionId: revision.id, latestRevisionNumber: revision.revisionNumber })
+        .where(eq(documents.id, row.id));
+      holding();
+      await gate;
+      return revision;
+    });
+    await holdingInserted;
+
+    const pending = svc.upsertIssueDocument({
+      issueId,
+      key: "plan",
+      title: current.title,
+      format: current.format,
+      body: "# Loser",
+      baseRevisionId: current.latestRevisionId,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    release();
+    const winner = await holder;
+    await expect(pending).rejects.toMatchObject({
+      status: 409,
+      message: "Document was updated by someone else",
+      details: { currentRevisionId: winner.id },
     });
   });
 
