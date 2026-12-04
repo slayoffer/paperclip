@@ -152,6 +152,36 @@ describe("paperclip MCP dispatch", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("names an undeclared key inside payload.questionSet", async () => {
+    const fetchMock = stubFetch();
+    const { client, close } = await openClient();
+    let result;
+    try {
+      result = await client.callTool({
+        name: "paperclipAskUserQuestions",
+        arguments: {
+          issueId: "PAP-1135",
+          payload: {
+            version: 1,
+            questionSet: {
+              schema: "paperclip.question_set.v1",
+              questions: [
+                { id: "goal", prompt: "What next?", answerMode: "text", required: true },
+              ],
+              requestedResolverPolicy: "human_only",
+            },
+          },
+        },
+      });
+    } finally {
+      await close();
+    }
+
+    expect(result.isError).toBe(true);
+    expect(JSON.stringify(result.content)).toContain("requestedResolverPolicy");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("advertises the full interaction payload contract", async () => {
     const { client, close } = await openClient();
     let listed;

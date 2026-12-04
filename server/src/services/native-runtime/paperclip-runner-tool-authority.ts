@@ -2256,6 +2256,26 @@ export class PaperclipRunnerToolAuthority {
         const suppliedPayload = record(input.payload);
         const targetRevisionId = nullableProviderId(input.targetRevisionId);
         const suppliedTarget = record(suppliedPayload.target);
+        const suppliedTargetIsNull = suppliedPayload.target === null;
+        const suppliedTargetRevisionId = typeof suppliedTarget.revisionId === "string"
+          ? suppliedTarget.revisionId
+          : null;
+        if (targetRevisionId !== null && suppliedTargetIsNull) {
+          throw badRequest(
+            'request_human_input takes a payload.target object, not null, when targetRevisionId is set. ' +
+            'Send payload.target = { type: "issue_document", key: "plan", revisionId } or omit both.',
+          );
+        }
+        if (
+          targetRevisionId !== null
+          && suppliedTargetRevisionId !== null
+          && suppliedTargetRevisionId !== targetRevisionId
+        ) {
+          throw badRequest(
+            `request_human_input received two different revisions: targetRevisionId ${targetRevisionId} ` +
+            `and payload.target.revisionId ${suppliedTargetRevisionId}. Send one revision.`,
+          );
+        }
         const inferredPlanningTarget = targetRevisionId !== null
           && suppliedPayload.target === undefined
           && kind === "request_confirmation"
@@ -2278,6 +2298,12 @@ export class PaperclipRunnerToolAuthority {
             `It takes the top-level "prompt"${kind === "ask_user_questions" ? ", the question set" : ""}.`,
           );
         }
+        if ("prompt" in suppliedPayload && suppliedPayload.prompt !== prompt) {
+          throw badRequest(
+            'request_human_input received two different prompts: the top-level "prompt" and "payload.prompt". ' +
+            'Send the card prompt once, at the top level.',
+          );
+        }
         if ("version" in suppliedPayload && suppliedPayload.version !== 1) {
           throw badRequest(
             `request_human_input takes payload.version 1, not ${JSON.stringify(suppliedPayload.version)}.`,
@@ -2295,6 +2321,10 @@ export class PaperclipRunnerToolAuthority {
               },
             }
           : suppliedPayload;
+        // Defaults fill only an absent key: an explicit value, including null,
+        // reaches the strict create payload unchanged (SYNA-5429).
+        const withDefault = (key: string, fallback: unknown) =>
+          key in normalizedPayload ? {} : { [key]: fallback };
         const interaction = await issueThreadInteractionService(tx).create(context.issue, {
           kind,
           idempotencyKey,
@@ -2310,11 +2340,11 @@ export class PaperclipRunnerToolAuthority {
             // create payload is strict (SYNA-5429), so it must not be added there.
             ...(PAYLOAD_PROMPT_INTERACTION_KINDS.has(kind) ? { prompt } : {}),
             ...(kind === "request_confirmation" ? {
-              detailsMarkdown: normalizedPayload.detailsMarkdown ?? "",
-              acceptLabel: normalizedPayload.acceptLabel ?? "Confirm",
-              rejectLabel: normalizedPayload.rejectLabel ?? "Request changes",
-              rejectRequiresReason: normalizedPayload.rejectRequiresReason ?? false,
-              supersedeOnUserComment: normalizedPayload.supersedeOnUserComment ?? false,
+              ...withDefault("detailsMarkdown", ""),
+              ...withDefault("acceptLabel", "Confirm"),
+              ...withDefault("rejectLabel", "Request changes"),
+              ...withDefault("rejectRequiresReason", false),
+              ...withDefault("supersedeOnUserComment", false),
             } : {}),
           },
         } as never, { agentId: this.binding.agentId, userId: null, identityContextId });

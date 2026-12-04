@@ -2027,21 +2027,31 @@ const createLegacyAskUserQuestionsPayloadSchema = askUserQuestionsPayloadSchema.
 export const createPaperclipQuestionSetPayloadSchema = paperclipQuestionSetPayloadSchema.strict();
 // The question set is a control object: it holds the questions the user answers, so an
 // undeclared key inside it is refused. Its question and option items stay lenient.
-const createLegacyStrictAskUserQuestionsPayloadSchema = createLegacyAskUserQuestionsPayloadSchema
-  .safeExtend({ questionSet: createPaperclipQuestionSetPayloadSchema.optional() })
-  .strict();
-export const createAskUserQuestionsPayloadSchema = z.union([
-  createLegacyStrictAskUserQuestionsPayloadSchema,
-  z.object({
+// One strict object, not a union: an MCP client reports a union failure as
+// `Invalid input at payload` and loses the field name, while a strict object names
+// the key that was not declared (SYNA-5429).
+export const createAskUserQuestionsPayloadSchema = z
+  .object({
     ...askUserQuestionsPayloadFields,
-    // Do not discard an explicitly supplied conflicting compatibility form.
-    questions: z.never().optional(),
-    questionSet: createPaperclipQuestionSetPayloadSchema,
-  }).strict().transform(({ questions: _questions, ...value }): z.input<typeof createLegacyAskUserQuestionsPayloadSchema> => ({
-    ...questionSetToAskUserQuestionsPayload(value.questionSet),
-    ...value,
-  })).pipe(createLegacyAskUserQuestionsPayloadSchema),
-]);
+    questions: z.array(askUserQuestionsQuestionSchema).min(1).max(64).optional(),
+    questionSet: createPaperclipQuestionSetPayloadSchema.optional(),
+  })
+  .strict()
+  .superRefine((value, ctx) => {
+    if (!value.questions && !value.questionSet) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["questions"],
+        message: "Provide questions or questionSet.",
+      });
+    }
+  })
+  .transform((value): z.input<typeof createLegacyAskUserQuestionsPayloadSchema> => {
+    // The superRefine above guarantees one form exists.
+    const derived = value.questionSet ? questionSetToAskUserQuestionsPayload(value.questionSet) : null;
+    return { ...value, questions: value.questions ?? derived!.questions };
+  })
+  .pipe(createLegacyAskUserQuestionsPayloadSchema);
 
 export const createIssueThreadInteractionSchema = z.discriminatedUnion("kind", [
   z.object({

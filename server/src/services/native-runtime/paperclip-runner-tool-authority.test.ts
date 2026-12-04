@@ -771,6 +771,62 @@ describe("PaperclipRunnerToolAuthority", () => {
         payload: { version: 2, questions },
       },
     })).rejects.toThrow(/payload\.version/);
+    const firstRevision = "11111111-1111-4111-8111-111111111111";
+    const secondRevision = "22222222-2222-4222-8222-222222222222";
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "conflicting-revisions",
+      arguments: {
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        idempotencyKey: "conflicting-revisions",
+        targetRevisionId: firstRevision,
+        payload: { target: { type: "issue_document", key: "plan", revisionId: secondRevision } },
+      },
+    })).rejects.toThrow(/two different revisions/);
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "null-target-with-revision",
+      arguments: {
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        idempotencyKey: "null-target-with-revision",
+        targetRevisionId: firstRevision,
+        payload: { target: null },
+      },
+    })).rejects.toThrow(/payload\.target object, not null/);
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "conflicting-prompts",
+      arguments: {
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        idempotencyKey: "conflicting-prompts",
+        payload: { prompt: "Apply a different plan?" },
+      },
+    })).rejects.toThrow(/two different prompts/);
+    const preserved = await authority.execute({
+      tool: "request_human_input",
+      callId: "explicit-null-label",
+      arguments: {
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        idempotencyKey: "explicit-null-label",
+        payload: { acceptLabel: null },
+      },
+    });
+    expect(preserved).toMatchObject({
+      interaction: { kind: "request_confirmation", payload: { acceptLabel: null } },
+    });
+    await db.delete(issueThreadInteractions).where(eq(issueThreadInteractions.issueId, binding.issueId));
     expect(
       await db
         .select()
