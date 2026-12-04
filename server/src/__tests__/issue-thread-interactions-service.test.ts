@@ -450,6 +450,20 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       .where(eq(issueThreadInteractions.issueId, fixture.issueId))).toHaveLength(0);
   });
 
+  it("accepts equivalent canonical and legacy resolver policy spellings", async () => {
+    const fixture = await seedConfirmationIssue("Policy alias pair");
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    const created = await interactionsSvc.create(scope, {
+      kind: "request_confirmation",
+      resolverPolicy: "board_only",
+      requestedResolverPolicy: "human_only",
+      payload: { version: 1, prompt: "Apply this plan?" },
+    }, { userId: "local-board" });
+
+    expect(created.requestedResolverPolicy).toBe("human_only");
+    expect(created.effectiveResolverPolicy).toBe("human_only");
+  });
+
   it("refuses contradictory resolver policy spellings on create", async () => {
     const fixture = await seedConfirmationIssue("Policy conflict");
     const scope = { id: fixture.issueId, companyId: fixture.companyId };

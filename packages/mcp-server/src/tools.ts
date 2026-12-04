@@ -10,6 +10,7 @@ import {
   createApprovalSchema,
   createIssueInputSchema,
   findUnknownResolverPolicyField,
+  unknownResolverPolicyFieldMessage,
   issueThreadInteractionContinuationPolicySchema,
   issueThreadInteractionResolverPolicySchema,
   requestCheckboxConfirmationPayloadSchema,
@@ -47,9 +48,7 @@ function makeTool<TSchema extends z.ZodRawShape>(
         // policy field would vanish here and the API would inherit `anyone`.
         const unknownPolicyField = findUnknownResolverPolicyField(input);
         if (unknownPolicyField) {
-          throw new Error(
-            `Unknown resolver policy field "${unknownPolicyField}"; use requestedResolverPolicy (anyone, not_creator or human_only).`,
-          );
+          throw new Error(unknownResolverPolicyFieldMessage(unknownPolicyField));
         }
         const parsed = schema.parse(input);
         return formatTextResponse(await execute(parsed));

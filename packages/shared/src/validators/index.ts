@@ -489,6 +489,7 @@ export {
   requestItemVerdictsResultSchema,
   createIssueThreadInteractionSchema,
   findUnknownResolverPolicyField,
+  unknownResolverPolicyFieldMessage,
   acceptIssueThreadInteractionSchema,
   resolveConfirmationFromCommentSchema,
   type ResolveConfirmationFromComment,

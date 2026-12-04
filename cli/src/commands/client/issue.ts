@@ -10,6 +10,8 @@ import {
   createIssueSchema,
   createIssueThreadInteractionSchema,
   createIssueTreeHoldSchema,
+  findUnknownResolverPolicyField,
+  unknownResolverPolicyFieldMessage,
   createIssueWorkProductSchema,
   type FeedbackTrace,
   type HeartbeatRun,
@@ -744,7 +746,12 @@ export function registerIssueCommands(program: Command): void {
       .action(async (issueId: string, opts: JsonPayloadOptions) => {
         try {
           const ctx = resolveCommandContext(opts);
-          const payload = createIssueThreadInteractionSchema.parse(parseJson(opts.payloadJson));
+          const body = parseJson(opts.payloadJson);
+          // SYNA-5429: the schema strips unknown keys, so refuse a misspelled
+          // resolver policy field before it can silently default to anyone.
+          const unknownPolicyField = findUnknownResolverPolicyField(body);
+          if (unknownPolicyField) throw new Error(unknownResolverPolicyFieldMessage(unknownPolicyField));
+          const payload = createIssueThreadInteractionSchema.parse(body);
           const interaction = await ctx.api.post(apiPath`/api/issues/${issueId}/interactions`, payload);
           printOutput(interaction, { json: ctx.json });
         } catch (err) {

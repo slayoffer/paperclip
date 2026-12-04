@@ -84,6 +84,7 @@ import {
   connectionIntentResultSchema,
   createIssueThreadInteractionSchema,
   findUnknownResolverPolicyField,
+  unknownResolverPolicyFieldMessage,
   legacyIssueThreadInteractionResolverPolicyAlias,
   normalizeIssueThreadInteractionResolverPolicy,
   rejectIssueThreadInteractionSchema,
@@ -413,10 +414,9 @@ const RESOLVER_POLICY_RESTRICTION_RANK: Record<
 export function assertKnownResolverPolicyField(input: unknown): void {
   const field = findUnknownResolverPolicyField(input);
   if (!field) return;
-  throw unprocessable(
-    `Unknown resolver policy field "${field}"; use requestedResolverPolicy (anyone, not_creator or human_only).`,
-    { code: "interaction_resolver_policy_unknown_field" },
-  );
+  throw unprocessable(unknownResolverPolicyFieldMessage(field), {
+    code: "interaction_resolver_policy_unknown_field",
+  });
 }
 
 export function resolveInteractionPolicy(args: {
@@ -3402,7 +3402,10 @@ export function issueThreadInteractionService(
       if (
         parsed.requestedResolverPolicy !== undefined &&
         parsed.resolverPolicy !== undefined &&
-        parsed.resolverPolicy !== parsed.requestedResolverPolicy
+        normalizeIssueThreadInteractionResolverPolicy(parsed.resolverPolicy) !==
+          normalizeIssueThreadInteractionResolverPolicy(
+            parsed.requestedResolverPolicy,
+          )
       ) {
         throw unprocessable(
           `requestedResolverPolicy "${parsed.requestedResolverPolicy}" contradicts resolverPolicy "${parsed.resolverPolicy}"; send only requestedResolverPolicy.`,

@@ -121,6 +121,10 @@ describe("issue thread interaction schemas", () => {
       .toBe("resolverPolicies");
     expect(findUnknownResolverPolicyField({ effectiveResolverPolicy: "human_only" }))
       .toBe("effectiveResolverPolicy");
+    expect(findUnknownResolverPolicyField({ requestedResovlerPolicy: "human_only" }))
+      .toBe("requestedResovlerPolicy");
+    expect(findUnknownResolverPolicyField({ ResolvedPolicy: "human_only" }))
+      .toBe("ResolvedPolicy");
     expect(findUnknownResolverPolicyField({ title: "no policy here" })).toBeNull();
     expect(findUnknownResolverPolicyField("not-an-object")).toBeNull();
   });

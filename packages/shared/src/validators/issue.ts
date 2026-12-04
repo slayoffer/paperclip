@@ -1945,6 +1945,40 @@ const RESOLVER_POLICY_INPUT_FIELDS = new Set([
   "resolverPolicy",
   "requestedResolverPolicy",
 ]);
+// Compared against a lowercased key with a small edit budget, so `requestedResovlerPolicy`
+// (a transposition) is refused like `requested_resolver_policy`.
+const RESOLVER_POLICY_INPUT_FIELD_KEYS = ["resolverpolicy", "requestedresolverpolicy"];
+const RESOLVER_POLICY_FIELD_MAX_EDITS = 3;
+
+function withinEditBudget(left: string, right: string, budget: number): boolean {
+  if (Math.abs(left.length - right.length) > budget) return false;
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let row = 1; row <= left.length; row += 1) {
+    const current = [row];
+    let rowMinimum = row;
+    for (let column = 1; column <= right.length; column += 1) {
+      const cost = left[row - 1] === right[column - 1] ? 0 : 1;
+      const value = Math.min(
+        previous[column] + 1,
+        current[column - 1] + 1,
+        previous[column - 1] + cost,
+      );
+      current.push(value);
+      rowMinimum = Math.min(rowMinimum, value);
+    }
+    if (rowMinimum > budget) return false;
+    previous = current;
+  }
+  return previous[right.length] <= budget;
+}
+
+function isResolverPolicyShapedKey(key: string): boolean {
+  const normalized = key.toLowerCase();
+  if (normalized.includes("resolver")) return true;
+  return RESOLVER_POLICY_INPUT_FIELD_KEYS.some((name) =>
+    withinEditBudget(normalized, name, RESOLVER_POLICY_FIELD_MAX_EDITS),
+  );
+}
 
 /**
  * Returns the first resolver-policy-shaped key that no create input accepts, or null.
@@ -1959,10 +1993,16 @@ export function findUnknownResolverPolicyField(input: unknown): string | null {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   for (const key of Object.keys(input)) {
     if (RESOLVER_POLICY_INPUT_FIELDS.has(key)) continue;
-    if (key.toLowerCase().includes("resolver")) return key;
+    if (isResolverPolicyShapedKey(key)) return key;
   }
   return null;
 }
+
+/** The one refusal message for an unknown resolver policy field (SYNA-5429). */
+export function unknownResolverPolicyFieldMessage(field: string): string {
+  return `Unknown resolver policy field "${field}"; use requestedResolverPolicy (anyone, not_creator or human_only).`;
+}
+
 
 const createIssueThreadInteractionCommon = {
   resolverPolicy: issueThreadInteractionResolverPolicySchema.optional(),
