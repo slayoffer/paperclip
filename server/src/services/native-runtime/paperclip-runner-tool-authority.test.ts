@@ -624,11 +624,10 @@ describe("PaperclipRunnerToolAuthority", () => {
     expect(payloadDescription).toContain("at least two meaningful options");
     expect(payloadDescription).toContain("questionSet");
     expect(payloadDescription).not.toContain("use exactly");
-    // The runner advertises an open payload, so a caller may repeat the prompt there.
-    // The questions kind declares no payload-level prompt; the runner leaves the
-    // duplicate out instead of failing the call (SYNA-5429).
+    // The questions kind declares no payload-level prompt; the runner refuses a
+    // duplicate by name instead of removing it (SYNA-5429).
     const payload = answerMode === "choice"
-      ? { version: 1, questions, prompt: "Choose one color" }
+      ? { version: 1, questions }
       : {
           version: 1,
           questionSet: {
@@ -693,6 +692,200 @@ describe("PaperclipRunnerToolAuthority", () => {
         (entry) => entry.action === "issue.thread_interaction_created",
       ),
     ).toHaveLength(1);
+  });
+
+  it("refuses a duplicate payload prompt and a foreign payload version", async () => {
+    const binding = {
+      companyId: randomUUID(),
+      agentId: randomUUID(),
+      issueId: randomUUID(),
+      runId: randomUUID(),
+    };
+    await db.insert(companies).values({
+      id: binding.companyId,
+      name: "Undeclared payload",
+      issuePrefix: "RQX",
+    });
+    await db.insert(agents).values({
+      id: binding.agentId,
+      companyId: binding.companyId,
+      name: "Undeclared payload agent",
+      adapterType: "paperclip_runner",
+      status: "active",
+    });
+    await db.insert(issues).values({
+      id: binding.issueId,
+      companyId: binding.companyId,
+      title: "Undeclared payload on reviewed task",
+      status: "in_review",
+      workMode: "standard",
+      assigneeAgentId: binding.agentId,
+    });
+    await db.insert(heartbeatRuns).values({
+      id: binding.runId,
+      companyId: binding.companyId,
+      agentId: binding.agentId,
+      status: "running",
+      runtimeMode: "native",
+      nativeIssueId: binding.issueId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      contextSnapshot: { issueId: binding.issueId },
+    });
+    await db
+      .update(issues)
+      .set({ executionRunId: binding.runId })
+      .where(eq(issues.id, binding.issueId));
+    const authority = new PaperclipRunnerToolAuthority(db, binding);
+    const questions = [{
+      id: "color",
+      prompt: "Choose one color",
+      selectionMode: "single",
+      required: true,
+      options: [
+        { id: "amber", label: "Amber" },
+        { id: "cobalt", label: "Cobalt" },
+      ],
+    }];
+    const baseArguments = {
+      interactionKind: "questions",
+      title: "Choose one color",
+      prompt: "Choose one color",
+      continuationPolicy: "wake_assignee",
+    };
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "duplicate-payload-prompt",
+      arguments: {
+        ...baseArguments,
+        idempotencyKey: "duplicate-payload-prompt",
+        payload: { version: 1, questions, prompt: "Choose one color" },
+      },
+    })).rejects.toThrow(/payload\.prompt/);
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "foreign-payload-version",
+      arguments: {
+        ...baseArguments,
+        idempotencyKey: "foreign-payload-version",
+        payload: { version: 2, questions },
+      },
+    })).rejects.toThrow(/payload\.version/);
+    expect(
+      await db
+        .select()
+        .from(issueThreadInteractions)
+        .where(eq(issueThreadInteractions.issueId, binding.issueId)),
+    ).toHaveLength(0);
+  });
+
+  it("binds a planning confirmation to the requested plan revision", async () => {
+    const binding = {
+      companyId: randomUUID(),
+      agentId: randomUUID(),
+      issueId: randomUUID(),
+      runId: randomUUID(),
+    };
+    await db.insert(companies).values({
+      id: binding.companyId,
+      name: "Planning target",
+      issuePrefix: "RQP",
+    });
+    await db.insert(agents).values({
+      id: binding.agentId,
+      companyId: binding.companyId,
+      name: "Planning target agent",
+      adapterType: "paperclip_runner",
+      status: "active",
+    });
+    await db.insert(issues).values({
+      id: binding.issueId,
+      companyId: binding.companyId,
+      title: "Plan on the bound task",
+      status: "in_progress",
+      workMode: "planning",
+      assigneeAgentId: binding.agentId,
+    });
+    await db.insert(heartbeatRuns).values({
+      id: binding.runId,
+      companyId: binding.companyId,
+      agentId: binding.agentId,
+      status: "running",
+      runtimeMode: "native",
+      nativeIssueId: binding.issueId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      contextSnapshot: { issueId: binding.issueId },
+    });
+    await db
+      .update(issues)
+      .set({ executionRunId: binding.runId })
+      .where(eq(issues.id, binding.issueId));
+    const service = documentService(db);
+    await service.upsertIssueDocument({
+      issueId: binding.issueId,
+      key: "plan",
+      format: "markdown",
+      body: "# Planning target",
+      baseRevisionId: null,
+      createdByAgentId: binding.agentId,
+      createdByRunId: binding.runId,
+    });
+    const plan = await service.getIssueDocumentByKey(binding.issueId, "plan");
+    expect(plan).not.toBeNull();
+    const authority = new PaperclipRunnerToolAuthority(db, binding);
+    const inferred = await authority.execute({
+      tool: "request_human_input",
+      callId: "planning-inferred-target",
+      arguments: {
+        idempotencyKey: "planning-inferred-target",
+        interactionKind: "confirmation",
+        title: "Approve the plan",
+        prompt: "Approve this plan revision?",
+        payload: {},
+        targetRevisionId: plan!.latestRevisionId,
+        continuationPolicy: "wake_assignee_on_accept",
+      },
+    });
+    expect(inferred).toMatchObject({
+      interaction: {
+        kind: "request_confirmation",
+        payload: {
+          target: {
+            type: "issue_document",
+            issueId: binding.issueId,
+            key: "plan",
+            revisionId: plan!.latestRevisionId,
+          },
+        },
+      },
+    });
+    const merged = await authority.execute({
+      tool: "request_human_input",
+      callId: "planning-merged-target",
+      arguments: {
+        idempotencyKey: "planning-merged-target",
+        interactionKind: "confirmation",
+        title: "Approve the plan",
+        prompt: "Approve this plan revision?",
+        payload: { target: { type: "issue_document", key: "plan" } },
+        targetRevisionId: plan!.latestRevisionId,
+        continuationPolicy: "wake_assignee_on_accept",
+      },
+    });
+    expect(merged).toMatchObject({
+      interaction: {
+        kind: "request_confirmation",
+        payload: {
+          target: {
+            type: "issue_document",
+            issueId: binding.issueId,
+            key: "plan",
+            revisionId: plan!.latestRevisionId,
+          },
+        },
+      },
+    });
   });
 
   it("does not project a foreign-company task through approval context", async () => {

@@ -2270,24 +2270,31 @@ export class PaperclipRunnerToolAuthority {
         if (targetRevisionId !== null && suppliedPayload.target === undefined && inferredPlanningTarget === null) {
           throw new Error('paperclip_runner_interaction_target_incomplete: targetRevisionId also requires payload.target = { type: "issue_document", key: "plan", revisionId: targetRevisionId }. Use the actual document key. If the source plan already authorized this scope, do not request approval again merely because the execution task has a new plan document.');
         }
-        // A payload-level `prompt` is declared only by the confirmation kinds. For the
-        // others it duplicates the top-level prompt, which still reaches the card as
-        // the summary and title source, so it is left out rather than refused.
-        const payloadWithoutUndeclaredPrompt = PAYLOAD_PROMPT_INTERACTION_KINDS.has(kind)
-          ? suppliedPayload
-          : Object.fromEntries(Object.entries(suppliedPayload).filter(([key]) => key !== "prompt"));
+        // A payload-level `prompt` is declared only by the confirmation kinds; a
+        // duplicate for another kind is refused by name, never removed (SYNA-5429).
+        if (!PAYLOAD_PROMPT_INTERACTION_KINDS.has(kind) && "prompt" in suppliedPayload) {
+          throw badRequest(
+            `request_human_input does not accept "payload.prompt" for interactionKind "${interactionKind}". ` +
+            `It takes the top-level "prompt"${kind === "ask_user_questions" ? ", the question set" : ""}.`,
+          );
+        }
+        if ("version" in suppliedPayload && suppliedPayload.version !== 1) {
+          throw badRequest(
+            `request_human_input takes payload.version 1, not ${JSON.stringify(suppliedPayload.version)}.`,
+          );
+        }
         const normalizedPayload = inferredPlanningTarget !== null
-          ? { ...payloadWithoutUndeclaredPrompt, target: inferredPlanningTarget }
+          ? { ...suppliedPayload, target: inferredPlanningTarget }
           : suppliedTarget.type === "issue_document"
           ? {
-              ...payloadWithoutUndeclaredPrompt,
+              ...suppliedPayload,
               target: {
                 ...suppliedTarget,
                 issueId: suppliedTarget.issueId ?? context.issue.id,
                 revisionId: suppliedTarget.revisionId ?? targetRevisionId,
               },
             }
-          : payloadWithoutUndeclaredPrompt;
+          : suppliedPayload;
         const interaction = await issueThreadInteractionService(tx).create(context.issue, {
           kind,
           idempotencyKey,
@@ -2296,7 +2303,7 @@ export class PaperclipRunnerToolAuthority {
           summary: prompt,
           continuationPolicy: requiredString(input.continuationPolicy),
           payload: {
-            ...payloadWithoutUndeclaredPrompt,
+            ...normalizedPayload,
             version: 1,
             // The question, task and verdict kinds declare no payload-level prompt:
             // their text lives in `title`, the question set or the task list. The
