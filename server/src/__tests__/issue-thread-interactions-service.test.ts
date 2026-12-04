@@ -416,6 +416,53 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     expect(await interactionsSvc.create(scope, { ...input, addresseeUserId }, actor)).toMatchObject({ addresseeUserId });
   });
 
+  // SYNA-5429: a card that asks for human_only must be stored as human_only, and a policy
+  // field with the wrong spelling must be refused instead of silently becoming anyone.
+  it("stores requestedResolverPolicy as the requested audience", async () => {
+    const fixture = await seedConfirmationIssue("Policy field");
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    const created = await interactionsSvc.create(scope, {
+      kind: "request_confirmation",
+      requestedResolverPolicy: "human_only",
+      payload: { version: 1, prompt: "Apply this plan?" },
+    }, { userId: "local-board" });
+
+    expect(created.requestedResolverPolicy).toBe("human_only");
+    expect(created.effectiveResolverPolicy).toBe("human_only");
+    expect(created.resolverPolicyProvenance).toBe("explicit");
+    const [row] = await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.id, created.id));
+    expect(row?.requestedResolverPolicy).toBe("human_only");
+  });
+
+  it("refuses an unknown resolver policy field on create", async () => {
+    const fixture = await seedConfirmationIssue("Policy typo");
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    await expect(interactionsSvc.create(scope, {
+      kind: "request_confirmation",
+      requested_resolver_policy: "human_only",
+      payload: { version: 1, prompt: "Apply this plan?" },
+    } as never, { userId: "local-board" })).rejects.toMatchObject({
+      status: 422,
+      message: expect.stringContaining("requested_resolver_policy"),
+    });
+    expect(await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, fixture.issueId))).toHaveLength(0);
+  });
+
+  it("refuses contradictory resolver policy spellings on create", async () => {
+    const fixture = await seedConfirmationIssue("Policy conflict");
+    const scope = { id: fixture.issueId, companyId: fixture.companyId };
+    await expect(interactionsSvc.create(scope, {
+      kind: "request_confirmation",
+      resolverPolicy: "anyone",
+      requestedResolverPolicy: "human_only",
+      payload: { version: 1, prompt: "Apply this plan?" },
+    }, { userId: "local-board" })).rejects.toMatchObject({ status: 422 });
+    expect(await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, fixture.issueId))).toHaveLength(0);
+  });
+
   it("keeps ordinary task addressing optional and enforces valid explicit recipients", async () => {
     const fixture = await seedSourceQuestionFixture({});
     const scope = { id: fixture.issueId, companyId: fixture.companyId };

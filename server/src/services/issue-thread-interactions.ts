@@ -83,6 +83,7 @@ import {
   connectionIntentPayloadSchema,
   connectionIntentResultSchema,
   createIssueThreadInteractionSchema,
+  findUnknownResolverPolicyField,
   legacyIssueThreadInteractionResolverPolicyAlias,
   normalizeIssueThreadInteractionResolverPolicy,
   rejectIssueThreadInteractionSchema,
@@ -404,6 +405,19 @@ const RESOLVER_POLICY_RESTRICTION_RANK: Record<
   not_creator: 1,
   human_only: 2,
 };
+
+/**
+ * SYNA-5429: refuse a resolver policy field that no create input accepts, and name it.
+ * Must run on the raw input, before any schema parse strips the unknown key.
+ */
+export function assertKnownResolverPolicyField(input: unknown): void {
+  const field = findUnknownResolverPolicyField(input);
+  if (!field) return;
+  throw unprocessable(
+    `Unknown resolver policy field "${field}"; use requestedResolverPolicy (anyone, not_creator or human_only).`,
+    { code: "interaction_resolver_policy_unknown_field" },
+  );
+}
 
 export function resolveInteractionPolicy(args: {
   kind: IssueThreadInteractionKind;
@@ -3379,9 +3393,26 @@ export function issueThreadInteractionService(
       actor: InteractionActor,
       options: CreateInteractionOptions = {},
     ) => {
-      const data = normalizeCreateInteractionInput(
-        createIssueThreadInteractionSchema.parse(input),
-      );
+      // SYNA-5429: the schema strips unknown keys, so a misspelled policy field would
+      // otherwise disappear before the parse and the card would inherit `anyone`.
+      assertKnownResolverPolicyField(input);
+      const parsed = createIssueThreadInteractionSchema.parse(input);
+      const requestedPolicyInput =
+        parsed.requestedResolverPolicy ?? parsed.resolverPolicy;
+      if (
+        parsed.requestedResolverPolicy !== undefined &&
+        parsed.resolverPolicy !== undefined &&
+        parsed.resolverPolicy !== parsed.requestedResolverPolicy
+      ) {
+        throw unprocessable(
+          `requestedResolverPolicy "${parsed.requestedResolverPolicy}" contradicts resolverPolicy "${parsed.resolverPolicy}"; send only requestedResolverPolicy.`,
+          { code: "interaction_resolver_policy_conflict" },
+        );
+      }
+      const data = normalizeCreateInteractionInput({
+        ...parsed,
+        resolverPolicy: requestedPolicyInput,
+      });
       // Chat ownership is server-owned and immutable. Ordinary human questions
       // must not depend on a model copying an opaque user identity correctly.
       let defaultAddresseeUserId: string | null = null;

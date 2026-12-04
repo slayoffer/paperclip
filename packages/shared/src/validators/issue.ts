@@ -1941,8 +1941,34 @@ export const requestItemVerdictsResultSchema = z
     }
   });
 
+const RESOLVER_POLICY_INPUT_FIELDS = new Set([
+  "resolverPolicy",
+  "requestedResolverPolicy",
+]);
+
+/**
+ * Returns the first resolver-policy-shaped key that no create input accepts, or null.
+ *
+ * SYNA-5429: a create call that names a resolver audience must never be silently
+ * ignored. Zod strips unknown keys, so `requested_resolver_policy: "human_only"`
+ * used to produce an `anyone` card with no trace of the request. Callers refuse a
+ * returned key and name it. Read-only policy fields such as
+ * `effectiveResolverPolicy` are not create inputs, so they are refused too.
+ */
+export function findUnknownResolverPolicyField(input: unknown): string | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  for (const key of Object.keys(input)) {
+    if (RESOLVER_POLICY_INPUT_FIELDS.has(key)) continue;
+    if (key.toLowerCase().includes("resolver")) return key;
+  }
+  return null;
+}
+
 const createIssueThreadInteractionCommon = {
   resolverPolicy: issueThreadInteractionResolverPolicySchema.optional(),
+  requestedResolverPolicy: issueThreadInteractionResolverPolicySchema
+    .optional()
+    .describe("Canonical name for the requested resolver audience; replaces resolverPolicy."),
   addresseeAgentId: z.string().guid().nullable().optional(),
   addresseeUserId: z.string().trim().min(1).nullable().optional(),
 };

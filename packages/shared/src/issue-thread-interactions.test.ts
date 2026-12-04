@@ -10,6 +10,7 @@ import {
   askUserQuestionsResultSchema,
   askUserQuestionsPayloadSchema,
   createIssueThreadInteractionSchema,
+  findUnknownResolverPolicyField,
   paperclipQuestionSetPayloadSchema,
   requestConfirmationPayloadSchema,
   requestConfirmationResultSchema,
@@ -99,6 +100,30 @@ describe("issue thread interaction schemas", () => {
       expect(parsed.resolverPolicy).toBe(resolverPolicy);
     },
   );
+
+  // SYNA-5429: the canonical name is requestedResolverPolicy; the deprecated resolverPolicy
+  // stays accepted for compatibility. A silent fallback to the default audience is the defect.
+  it("keeps requestedResolverPolicy as the authoritative policy field", () => {
+    const parsed = createIssueThreadInteractionSchema.parse({
+      kind: "request_confirmation",
+      requestedResolverPolicy: "human_only",
+      payload: { version: 1, prompt: "Proceed?" },
+    });
+    expect(parsed.requestedResolverPolicy).toBe("human_only");
+  });
+
+  it("names a misspelled resolver policy field instead of dropping it", () => {
+    expect(findUnknownResolverPolicyField({ requestedResolverPolicy: "human_only" })).toBeNull();
+    expect(findUnknownResolverPolicyField({ resolverPolicy: "anyone" })).toBeNull();
+    expect(findUnknownResolverPolicyField({ requested_resolver_policy: "human_only" }))
+      .toBe("requested_resolver_policy");
+    expect(findUnknownResolverPolicyField({ resolverPolicies: ["human_only"] }))
+      .toBe("resolverPolicies");
+    expect(findUnknownResolverPolicyField({ effectiveResolverPolicy: "human_only" }))
+      .toBe("effectiveResolverPolicy");
+    expect(findUnknownResolverPolicyField({ title: "no policy here" })).toBeNull();
+    expect(findUnknownResolverPolicyField("not-an-object")).toBeNull();
+  });
 
   it("parses request_confirmation payloads with default no-wake continuation", () => {
     const parsed = createIssueThreadInteractionSchema.parse({

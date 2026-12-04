@@ -9,7 +9,9 @@ import {
   connectionsSearchInputSchema,
   createApprovalSchema,
   createIssueInputSchema,
+  findUnknownResolverPolicyField,
   issueThreadInteractionContinuationPolicySchema,
+  issueThreadInteractionResolverPolicySchema,
   requestCheckboxConfirmationPayloadSchema,
   requestConfirmationPayloadSchema,
   suggestTasksPayloadSchema,
@@ -41,6 +43,14 @@ function makeTool<TSchema extends z.ZodRawShape>(
     schema,
     execute: async (input) => {
       try {
+        // SYNA-5429: schema.parse strips unknown keys, so a misspelled resolver
+        // policy field would vanish here and the API would inherit `anyone`.
+        const unknownPolicyField = findUnknownResolverPolicyField(input);
+        if (unknownPolicyField) {
+          throw new Error(
+            `Unknown resolver policy field "${unknownPolicyField}"; use requestedResolverPolicy (anyone, not_creator or human_only).`,
+          );
+        }
         const parsed = schema.parse(input);
         return formatTextResponse(await execute(parsed));
       } catch (error) {
@@ -146,8 +156,20 @@ const addCommentToolSchema = z.object({
   issueId: issueIdSchema,
 }).merge(addIssueCommentSchema);
 
+// SYNA-5429: without these fields the MCP schema dropped the caller's audience request
+// before the HTTP call, so a human_only card came out open to every agent.
+const interactionResolverPolicyToolFields = {
+  requestedResolverPolicy: issueThreadInteractionResolverPolicySchema
+    .optional()
+    .describe("Requested resolver audience: anyone, not_creator or human_only."),
+  resolverPolicy: issueThreadInteractionResolverPolicySchema
+    .optional()
+    .describe("Deprecated alias; send requestedResolverPolicy instead."),
+};
+
 const createSuggestTasksToolSchema = z.object({
   issueId: issueIdSchema,
+  ...interactionResolverPolicyToolFields,
   idempotencyKey: z.string().trim().max(255).nullable().optional(),
   sourceCommentId: z.string().guid().nullable().optional(),
   sourceRunId: z.string().guid().nullable().optional(),
@@ -159,6 +181,7 @@ const createSuggestTasksToolSchema = z.object({
 
 const createAskUserQuestionsToolSchema = z.object({
   issueId: issueIdSchema,
+  ...interactionResolverPolicyToolFields,
   idempotencyKey: z.string().trim().max(255).nullable().optional(),
   sourceCommentId: z.string().guid().nullable().optional(),
   sourceRunId: z.string().guid().nullable().optional(),
@@ -170,6 +193,7 @@ const createAskUserQuestionsToolSchema = z.object({
 
 const createRequestConfirmationToolSchema = z.object({
   issueId: issueIdSchema,
+  ...interactionResolverPolicyToolFields,
   idempotencyKey: z.string().trim().max(255).nullable().optional(),
   sourceCommentId: z.string().guid().nullable().optional(),
   sourceRunId: z.string().guid().nullable().optional(),
@@ -181,6 +205,7 @@ const createRequestConfirmationToolSchema = z.object({
 
 const createRequestCheckboxConfirmationToolSchema = z.object({
   issueId: issueIdSchema,
+  ...interactionResolverPolicyToolFields,
   idempotencyKey: z.string().trim().max(255).nullable().optional(),
   sourceCommentId: z.string().guid().nullable().optional(),
   sourceRunId: z.string().guid().nullable().optional(),

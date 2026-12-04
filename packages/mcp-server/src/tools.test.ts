@@ -255,6 +255,46 @@ describe("paperclip MCP tools", () => {
     });
   });
 
+  // SYNA-5429: the MCP schema used to drop requestedResolverPolicy before the HTTP
+  // call, so a caller asking for human_only produced an anyone card.
+  it("forwards requestedResolverPolicy on request_confirmation interactions", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      mockJsonResponse({ id: "interaction-1", kind: "request_confirmation" }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const tool = getTool("paperclipRequestConfirmation");
+    await tool.execute({
+      issueId: "PAP-1135",
+      requestedResolverPolicy: "human_only",
+      payload: { version: 1, prompt: "Apply the DNS failback?" },
+    });
+
+    const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      kind: "request_confirmation",
+      continuationPolicy: "none",
+      requestedResolverPolicy: "human_only",
+      payload: { version: 1, prompt: "Apply the DNS failback?" },
+    });
+  });
+
+  it("refuses a misspelled resolver policy field instead of dropping it", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+
+    const tool = getTool("paperclipRequestConfirmation");
+    const response = await tool.execute({
+      issueId: "PAP-1135",
+      requested_resolver_policy: "human_only",
+      payload: { version: 1, prompt: "Apply the DNS failback?" },
+    } as never);
+
+    expect(response.content[0]?.text).toContain("requested_resolver_policy");
+    expect(response.content[0]?.text).toContain("requestedResolverPolicy");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("creates request_confirmation interactions with plan target payloads", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       mockJsonResponse({ id: "interaction-1", kind: "request_confirmation" }),

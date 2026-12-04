@@ -746,6 +746,29 @@ describe("issue thread interaction routes", () => {
     expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
   });
 
+  // SYNA-5429: the request validator strips unknown keys, so the route must name a
+  // misspelled resolver policy field before the body reaches the service and the
+  // card silently inherits the default audience.
+  it.each([
+    "requested_resolver_policy",
+    "resolverPolicies",
+    "effectiveResolverPolicy",
+  ])("returns 422 for a misspelled resolver policy field %s", async (field) => {
+    const app = await createApp();
+    const res = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .send({
+        kind: "request_confirmation",
+        [field]: "human_only",
+        payload: { version: 1, prompt: "Apply the DNS failback?" },
+      });
+
+    expect(res.status).toBe(422);
+    expect(res.body.error).toContain(field);
+    expect(res.body.error).toContain("requestedResolverPolicy");
+    expect(mockInteractionService.create).not.toHaveBeenCalled();
+  });
+
   it("returns 400 for agent-addressed tool-action confirmations", async () => {
     const app = await createApp();
     const res = await request(app)
