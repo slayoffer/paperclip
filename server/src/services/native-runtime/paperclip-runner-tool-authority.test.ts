@@ -811,6 +811,25 @@ describe("PaperclipRunnerToolAuthority", () => {
         payload: { prompt: "Apply a different plan?" },
       },
     })).rejects.toThrow(/two different prompts/);
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "custom-target-with-revision",
+      arguments: {
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        idempotencyKey: "custom-target-with-revision",
+        targetRevisionId: firstRevision,
+        payload: { target: { type: "custom", key: "review" } },
+      },
+    })).rejects.toThrow(/not an issue document/);
+    expect(
+      await db
+        .select()
+        .from(issueThreadInteractions)
+        .where(eq(issueThreadInteractions.issueId, binding.issueId)),
+    ).toHaveLength(0);
     const preserved = await authority.execute({
       tool: "request_human_input",
       callId: "explicit-null-label",
@@ -826,13 +845,6 @@ describe("PaperclipRunnerToolAuthority", () => {
     expect(preserved).toMatchObject({
       interaction: { kind: "request_confirmation", payload: { acceptLabel: null } },
     });
-    await db.delete(issueThreadInteractions).where(eq(issueThreadInteractions.issueId, binding.issueId));
-    expect(
-      await db
-        .select()
-        .from(issueThreadInteractions)
-        .where(eq(issueThreadInteractions.issueId, binding.issueId)),
-    ).toHaveLength(0);
   });
 
   it("binds a planning confirmation to the requested plan revision", async () => {

@@ -38,6 +38,27 @@ describe("issue thread interaction schemas", () => {
     expect(askUserQuestionsPayloadSchema.parse(parsed.payload)).toEqual(parsed.payload);
   });
 
+  it("projects the canonical title and submit label into the compatibility payload", () => {
+    const questionSet = {
+      schema: "paperclip.question_set.v1",
+      title: "Release checks",
+      submitLabel: "Send review",
+      questions: [{ id: "scope", prompt: "Review scope?", required: true, answerMode: "text" }],
+    };
+    const parsed = createIssueThreadInteractionSchema.parse({
+      kind: "ask_user_questions",
+      payload: { version: 1, questionSet },
+    });
+    if (parsed.kind !== "ask_user_questions") throw new Error("expected questions");
+    expect(parsed.payload).toMatchObject({ title: "Release checks", submitLabel: "Send review" });
+    const legacy = createIssueThreadInteractionSchema.parse({
+      kind: "ask_user_questions",
+      payload: { version: 1, title: "Legacy heading", questionSet },
+    });
+    if (legacy.kind !== "ask_user_questions") throw new Error("expected questions");
+    expect(legacy.payload.title).toBe("Legacy heading");
+  });
+
   it("rejects canonical-only forms with invalid modes or missing questions", () => {
     for (const questionSet of [
       { schema: "paperclip.question_set.v1", questions: [] },

@@ -2047,9 +2047,15 @@ export const createAskUserQuestionsPayloadSchema = z
     }
   })
   .transform((value): z.input<typeof createLegacyAskUserQuestionsPayloadSchema> => {
-    // The superRefine above guarantees one form exists.
+    // The superRefine above guarantees one form exists. Derived fields come first, so
+    // an explicit legacy field wins, and the question set still projects its own
+    // title and submitLabel when the payload does not declare them.
     const derived = value.questionSet ? questionSetToAskUserQuestionsPayload(value.questionSet) : null;
-    return { ...value, questions: value.questions ?? derived!.questions };
+    return {
+      ...derived,
+      ...value,
+      questions: value.questions ?? derived!.questions,
+    };
   })
   .pipe(createLegacyAskUserQuestionsPayloadSchema);
 

@@ -2266,6 +2266,19 @@ export class PaperclipRunnerToolAuthority {
             'Send payload.target = { type: "issue_document", key: "plan", revisionId } or omit both.',
           );
         }
+        // A document revision binds only an issue-document target: the service checks
+        // that target against the current revision. A custom target would drop the
+        // requested revision silently (SYNA-5429).
+        if (
+          targetRevisionId !== null
+          && suppliedTarget.type !== undefined
+          && suppliedTarget.type !== "issue_document"
+        ) {
+          throw badRequest(
+            'request_human_input cannot bind targetRevisionId to a target that is not an issue document. ' +
+            'For a custom target, omit targetRevisionId.',
+          );
+        }
         if (
           targetRevisionId !== null
           && suppliedTargetRevisionId !== null
