@@ -143,3 +143,182 @@ describe("unsafe inherited workspace fallback", () => {
     expect(strategy.existingBranch).toBe("parent");
   });
 });
+
+// A workspace created on the old instance root is a linked worktree whose owner
+// repository is no longer a managed source. Reuse must allocate a fresh workspace
+// only when the original repository is INDEPENDENTLY VERIFIED (designer verdict,
+// 2026-12-05): the worktree's recorded owner origin, the workspace repo URL and a
+// project workspace row must all name the same repository.
+const migrationRepoUrl = "https://example.test/org/synthiq-bot.git";
+
+async function migrationFixture(ownerOrigin: string | null) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-migration-fallback-"));
+  roots.push(root);
+  await git(root, "init", "-b", "base");
+  await git(root, "config", "user.name", "Fixture");
+  await git(root, "config", "user.email", "fixture@example.test");
+  await fs.writeFile(path.join(root, "tracked.txt"), "original\n");
+  await git(root, "add", "tracked.txt");
+  await git(root, "commit", "-m", "Initial fixture");
+  if (ownerOrigin) await git(root, "remote", "add", "origin", ownerOrigin);
+  const worktree = path.join(root, "migrated");
+  await git(root, "worktree", "add", "-b", "migrated", worktree);
+  const projectId = randomUUID();
+  const workspace = { id: randomUUID(), sourceIssueId, mode: "isolated_workspace", strategyType: "git_worktree",
+    cwd: worktree, providerRef: worktree, projectId, projectWorkspaceId: null,
+    repoUrl: migrationRepoUrl, baseRef: "base", branchName: "migrated" };
+  const dbRows = (rows: Array<{ repoUrl: string | null; cwd?: string | null }>) => ({
+    select: () => ({ from: () => ({ where: async () => rows }) }),
+  });
+  return { root, worktree, workspace, dbRows };
+}
+
+describe("verified migration fallback for a foreign-root worktree", () => {
+  it("isolates a verified pre-move workspace instead of failing the run", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const fallback = await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows([{ repoUrl: migrationRepoUrl }]) as never,
+      companyId, issueId, workspace: f.workspace });
+    expect(fallback).toMatchObject({ reason: "persisted_workspace_source_foreign_root",
+      repository: migrationRepoUrl, executionWorkspaceId: f.workspace.id });
+    expect(fallback?.warning).toContain(f.workspace.id);
+    // The source worktree is untouched by the decision.
+    expect(await git(f.worktree, "rev-parse", "HEAD")).toBe(await git(f.root, "rev-parse", "base"));
+  });
+
+  it("keeps the strict failure when the owner origin does not prove the repository", async () => {
+    const f = await migrationFixture("https://example.test/org/other.git");
+    expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows([{ repoUrl: migrationRepoUrl }]) as never,
+      companyId, issueId, workspace: f.workspace })).toBeNull();
+  });
+
+  it("keeps the strict failure when the project does not declare the repository", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows([]) as never,
+      companyId, issueId, workspace: f.workspace })).toBeNull();
+    expect(await resolveUnsafeWorkspaceReuseFallback({ companyId, issueId, workspace: f.workspace })).toBeNull();
+  });
+});
+
+// P1: the verified repository must be the project's only repository. With a
+// second repository configured, the fresh workspace could be provisioned from
+// it and the issue rebound to a repository the fallback never verified.
+describe("verified migration fallback refuses an ambiguous project repository", () => {
+  it("keeps the strict failure when the project declares a second repository", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const rows = [{ repoUrl: migrationRepoUrl }, { repoUrl: "https://example.test/org/other.git" }];
+    expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
+      companyId, issueId, workspace: f.workspace })).toBeNull();
+  });
+
+  // P1 round 3: a URL-less local checkout carries its identity only by path.
+  it("refuses a URL-less local checkout of another repository", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const other = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-other-checkout-"));
+    roots.push(other);
+    await git(other, "init", "-b", "base");
+    await git(other, "remote", "add", "origin", "https://example.test/org/other.git");
+    const rows = [{ repoUrl: migrationRepoUrl }, { repoUrl: null, cwd: other }];
+    expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
+      companyId, issueId, workspace: f.workspace })).toBeNull();
+  });
+
+  it("preserves reuse when a URL-less row registers the owner path", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const rows = [{ repoUrl: migrationRepoUrl }, { repoUrl: null, cwd: f.root }];
+    expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
+      companyId, issueId, workspace: f.workspace })).toBeNull();
+  });
+
+  it("refuses a URL row whose local checkout has another origin", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const other = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-other-checkout-"));
+    roots.push(other);
+    await git(other, "init", "-b", "base");
+    await git(other, "remote", "add", "origin", "https://example.test/org/other.git");
+    const rows = [{ repoUrl: migrationRepoUrl, cwd: other }];
+    expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
+      companyId, issueId, workspace: f.workspace })).toBeNull();
+  });
+
+  it("refuses a URL row whose local checkout has no readable origin", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const noOrigin = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-no-origin-"));
+    roots.push(noOrigin);
+    await git(noOrigin, "init", "-b", "base");
+    const rows = [{ repoUrl: migrationRepoUrl, cwd: noOrigin }];
+    expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
+      companyId, issueId, workspace: f.workspace })).toBeNull();
+  });
+
+  // The old P1 (comment 4809668311): a project that registers its local source
+  // outside the instance root is still managed — preserve reuse, never migrate.
+  it("preserves reuse when a URL row registers the owner path", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const rows = [{ repoUrl: migrationRepoUrl, cwd: f.root }];
+    expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
+      companyId, issueId, workspace: f.workspace })).toBeNull();
+  });
+});
+
+// P2 round 3: the admin dir's `commondir` must name the owner whose origin is
+// read, and an unreadable proof path must never pass as a foreign root.
+describe("verified migration fallback proves the worktree registration", () => {
+  it("refuses a pointer whose admin dir belongs to another repository", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const other = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-other-owner-"));
+    roots.push(other);
+    await git(other, "init", "-b", "base");
+    const admin = path.join(f.root, ".git", "worktrees", "migrated");
+    await fs.writeFile(path.join(admin, "commondir"), `${path.join(other, ".git")}\n`);
+    // The corrupted pointer breaks Git status too, so the strict path isolates
+    // for the unknown-cleanliness reason — never as a verified migration.
+    const fallback = await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows([{ repoUrl: migrationRepoUrl }]) as never,
+      companyId, issueId, workspace: f.workspace });
+    expect(fallback?.reason).toBe("cross_issue_workspace_not_clean");
+  });
+
+  it("refuses a stale registration whose admin dir has no HEAD", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    await fs.rm(path.join(f.root, ".git", "worktrees", "migrated", "HEAD"));
+    const fallback = await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows([{ repoUrl: migrationRepoUrl }]) as never,
+      companyId, issueId, workspace: f.workspace });
+    expect(fallback?.reason).toBe("cross_issue_workspace_not_clean");
+  });
+
+  it("refuses an unreadable URL-less source instead of treating it as missing", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const blocked = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-blocked-"));
+    roots.push(blocked);
+    const unreadable = path.join(blocked, "checkout");
+    await fs.mkdir(unreadable);
+    await fs.chmod(blocked, 0o000);
+    try {
+      // Permission denied is not absence: the migration proof must refuse.
+      const rows = [{ repoUrl: migrationRepoUrl }, { repoUrl: null, cwd: unreadable }];
+      expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
+        companyId, issueId, workspace: f.workspace })).toBeNull();
+    } finally {
+      await fs.chmod(blocked, 0o755);
+    }
+  });
+
+  it("refuses the proof when the instance root cannot be read", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const blocked = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-blocked-home-"));
+    roots.push(blocked);
+    const savedHome = process.env.PAPERCLIP_HOME;
+    await fs.chmod(blocked, 0o000);
+    process.env.PAPERCLIP_HOME = path.join(blocked, "home");
+    try {
+      // An unreadable instance root cannot prove containment: refusing keeps the
+      // strict path, while a raw-path fallback would misclassify the owner as
+      // foreign and isolate a workspace that may still be managed.
+      expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows([{ repoUrl: migrationRepoUrl }]) as never,
+        companyId, issueId, workspace: f.workspace })).toBeNull();
+    } finally {
+      if (savedHome === undefined) delete process.env.PAPERCLIP_HOME;
+      else process.env.PAPERCLIP_HOME = savedHome;
+      await fs.chmod(blocked, 0o755);
+    }
+  });
+});
