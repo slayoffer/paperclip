@@ -6,7 +6,7 @@ import { inspectImage, plan, pushImage, receipt } from "../synthiq-image.mjs";
 
 const revision = "58280d4c573d01a9a4b5d4adfe7a1db389f3ad6f";
 const version = "2026.1012.0-synthiq.19";
-const image = `registry.synthiq.ru/paperclip:${version}`;
+const image = `registry-write.synthiq.ru/paperclip:${version}`;
 const labels = {
   "org.opencontainers.image.source": "https://github.com/slayoffer/paperclip",
   "org.opencontainers.image.revision": revision,
@@ -20,7 +20,7 @@ const env = { REF_NAME: "synthiq/2026.1012.0", RUN_NUMBER: "20", GITHUB_SHA: "b"
 
 test("normal builds use the run number and current revision", () => {
   assert.deepEqual(plan(env), {
-    version: "2026.1012.0-synthiq.20", image: "registry.synthiq.ru/paperclip:2026.1012.0-synthiq.20",
+    version: "2026.1012.0-synthiq.20", image: "registry-write.synthiq.ru/paperclip:2026.1012.0-synthiq.20",
     revision: env.GITHUB_SHA, image_id: "",
   });
 });

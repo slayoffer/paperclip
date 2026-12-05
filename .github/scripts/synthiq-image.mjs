@@ -3,7 +3,13 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const registry = "https://registry.synthiq.ru";
+// Writes go through the writer host (SYNA-5295 migration, same as every other
+// Synthiq image writer); reads stay anonymous on the read host. Both hostnames
+// front the same registry and the same repository name, so a push to
+// registry-write is pulled as registry.synthiq.ru/paperclip:<tag>.
+const registryRead = "https://registry.synthiq.ru";
+const registryWrite = "registry-write.synthiq.ru";
+const writeImage = (version) => `${registryWrite}/paperclip:${version}`;
 const source = "https://github.com/slayoffer/paperclip";
 const digestPattern = /^sha256:[0-9a-f]{64}$/;
 const revisionPattern = /^[0-9a-f]{40}$/;
@@ -23,7 +29,7 @@ export function plan(env) {
   }
   return validate({
     version,
-    image: `registry.synthiq.ru/paperclip:${version}`,
+    image: writeImage(version),
     revision: env.EXISTING_REVISION || env.GITHUB_SHA,
     image_id: env.EXISTING_ID || "",
   });
@@ -31,7 +37,7 @@ export function plan(env) {
 
 export function validate(spec, requireId = false) {
   if (!/^\d+\.\d+\.\d+-synthiq\.\d+$/.test(spec.version)) throw new Error("Invalid image version.");
-  if (spec.image !== `registry.synthiq.ru/paperclip:${spec.version}`) throw new Error("Invalid image destination.");
+  if (spec.image !== writeImage(spec.version)) throw new Error("Invalid image destination.");
   if (!revisionPattern.test(spec.revision)) throw new Error("Invalid source revision.");
   if ((requireId || spec.image_id) && !digestPattern.test(spec.image_id)) throw new Error("Invalid image identity.");
   return spec;
@@ -72,7 +78,7 @@ export function pushImage(spec, { inspect = inspectImage, run = spawnSync } = {}
 export async function receipt(spec, fetcher = fetch) {
   validate(spec, true);
   async function get(path, accept) {
-    const response = await fetcher(`${registry}/v2/paperclip/${path}`, {
+    const response = await fetcher(`${registryRead}/v2/paperclip/${path}`, {
       headers: { Accept: accept }, redirect: "error", signal: AbortSignal.timeout(30_000),
     });
     if (!response.ok) throw new Error(`Registry read failed (${response.status}).`);

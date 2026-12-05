@@ -1,6 +1,6 @@
 # Synthiq thin-fork image build (fork-only; never proposed upstream).
 # A push to a synthiq/<upstream-version> branch builds the upstream Dockerfile's production target on the
-# operator's self-hosted runner and pushes registry.synthiq.ru/paperclip:<upstream-version>-synthiq.<run>.
+# operator's self-hosted runner and pushes registry-write.synthiq.ru/paperclip:<upstream-version>-synthiq.<run> (reads stay on registry.synthiq.ru).
 # Push and manual triggers only: this fork is public, so no pull_request trigger may reach the self-hosted runner.
 name: synthiq-image
 on:
@@ -128,7 +128,7 @@ jobs:
           fi
           export DOCKER_CONFIG="$tmp"
           trap 'rm -rf "$tmp"' EXIT
-          printf '%s' "$REGISTRY_PASSWORD" | docker login registry.synthiq.ru -u "$REGISTRY_USER" --password-stdin
+          printf '%s' "$REGISTRY_PASSWORD" | docker login registry-write.synthiq.ru -u "$REGISTRY_USER" --password-stdin
           node .github/scripts/synthiq-image.mjs push
       - name: Verify publication
         run: node .github/scripts/synthiq-image.mjs receipt
