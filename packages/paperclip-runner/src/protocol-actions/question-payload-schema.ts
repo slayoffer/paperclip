@@ -56,6 +56,7 @@ export const questionPayloadSchema = {
               properties: {
                 id: { type: "string", minLength: 1, maxLength: 160 },
                 label: { type: "string", minLength: 1, maxLength: 1000 },
+                description: { type: ["string", "null"], maxLength: 4000 },
                 freeText: { type: "boolean" },
               },
               additionalProperties: true,
