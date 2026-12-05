@@ -90,7 +90,7 @@ export const requestHumanInputAction = {
         "type": "object",
         "properties": {
           "idempotencyKey": {
-            ...trimmedString(240, false, 1),
+            ...trimmedString(255, false, 1),
             "description": "Caller-stable retry key."
           },
           "interactionKind": {
@@ -103,11 +103,11 @@ export const requestHumanInputAction = {
             ]
           },
           "title": {
-            ...trimmedString(300, false, 1),
+            ...trimmedString(240, false, 1),
             "description": "Interaction card title."
           },
           "prompt": {
-            ...trimmedString(10000, false, 1),
+            ...trimmedString(1000, false, 1),
             "description": "Question or decision prompt."
           },
           "payload": questionPayloadSchema,
@@ -223,8 +223,8 @@ export const requestHumanInputAction = {
               "item_verdicts"
             ]
           },
-          "title": trimmedString(300, false, 1),
-          "prompt": trimmedString(10000, false, 1),
+          "title": { "type": "string", "pattern": "\\S" },
+          "prompt": { "type": "string", "pattern": "\\S" },
           "payload": questionPayloadSchema,
           "targetRevisionId": {
             "oneOf": [
