@@ -191,6 +191,39 @@ describe("core Paperclip protocol action contracts", () => {
         prompt: "p".repeat(4001),
         options: [{ id: "all", label: "All changes" }],
       }) })).toBe(false);
+      // Top-level fields the parser trims: padded but valid, refused by the old cap.
+      const topBase = { ...input, payload: { version: 1, questionSet } };
+      const hasKey = "idempotencyKey" in topBase;
+      expect(ajv.validate(schema, {
+        ...topBase,
+        title: ` ${"T".repeat(300)} `,
+        prompt: ` ${"Q".repeat(10000)} `,
+        ...(hasKey ? { idempotencyKey: ` ${"k".repeat(240)} ` } : {}),
+      }), JSON.stringify(ajv.errors)).toBe(true);
+      expect(ajv.validate(schema, { ...topBase, title: "T".repeat(301) })).toBe(false);
+      if (hasKey) {
+        expect(ajv.validate(schema, { ...topBase, idempotencyKey: " ".repeat(240) })).toBe(false);
+      }
+      // Each legacy field keeps its own cap after trimming.
+      expect(ajv.validate(schema, { ...input, payload: legacyPayload({
+        ...legacy,
+        id: ` ${"i".repeat(160)} `,
+        helpText: ` ${"h".repeat(4000)} `,
+        options: [{ id: "all", label: "All changes" }],
+      }) }), JSON.stringify(ajv.errors)).toBe(true);
+      expect(ajv.validate(schema, { ...input, payload: legacyPayload({
+        ...legacy,
+        id: "i".repeat(161),
+        options: [{ id: "all", label: "All changes" }],
+      }) })).toBe(false);
+      expect(ajv.validate(schema, { ...input, payload: legacyPayload({
+        ...legacy,
+        options: [{ id: "all", label: "l".repeat(1001) }],
+      }) })).toBe(false);
+      expect(ajv.validate(schema, { ...input, payload: legacyPayload({
+        ...legacy,
+        options: [{ id: "all", label: "All changes", description: "d".repeat(4001) }],
+      }) })).toBe(false);
     }
   });
 

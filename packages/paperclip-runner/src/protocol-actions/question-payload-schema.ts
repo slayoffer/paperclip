@@ -26,14 +26,17 @@ const canonicalQuestionSchema = {
 
 // The shared parser trims a string before it checks its length, so the advertised
 // schema must measure the trimmed value too: a padded value that is valid after
-// trimming must not be refused here (SYNA-5699). JSON Schema cannot trim, so the
-// pattern counts the characters that survive trimming.
+// trimming must not be refused here. JSON Schema cannot trim, so the pattern counts
+// the characters that survive trimming. Padding is bounded at 256 spaces a side:
+// unbounded `\s*` lets a large whitespace run backtrack quadratically, and 256 is
+// far beyond real formatting.
+const TRIM_PADDING_MAX = 256;
 const trimmedPattern = (min: number, max: number): string =>
   min >= 1
-    ? `^\\s*\\S(?:[\\s\\S]{0,${max - 2}}\\S)?\\s*$`
-    : `^\\s*(?:\\S(?:[\\s\\S]{0,${max - 2}}\\S)?)?\\s*$`;
+    ? `^\\s{0,${TRIM_PADDING_MAX}}\\S(?:[\\s\\S]{0,${max - 2}}\\S)?\\s{0,${TRIM_PADDING_MAX}}$`
+    : `^\\s{0,${TRIM_PADDING_MAX}}(?:\\S(?:[\\s\\S]{0,${max - 2}}\\S)?)?\\s{0,${TRIM_PADDING_MAX}}$`;
 
-const trimmedString = (max: number, nullable = false, min = 0) => ({
+export const trimmedString = (max: number, nullable = false, min = 0) => ({
   type: nullable ? ["string", "null"] : "string",
   pattern: trimmedPattern(min, max),
 });

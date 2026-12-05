@@ -1,4 +1,4 @@
-import { questionPayloadSchema, questionsPayloadRequirement } from "./question-payload-schema.js";
+import { questionPayloadSchema, questionsPayloadRequirement, trimmedString } from "./question-payload-schema.js";
 
 /** Canonical definition and documentation for `request_human_input`. */
 export const requestHumanInputAction = {
@@ -90,10 +90,8 @@ export const requestHumanInputAction = {
         "type": "object",
         "properties": {
           "idempotencyKey": {
-            "type": "string",
-            "description": "Caller-stable retry key.",
-            "minLength": 1,
-            "maxLength": 240
+            ...trimmedString(240, false, 1),
+            "description": "Caller-stable retry key."
           },
           "interactionKind": {
             "enum": [
@@ -105,16 +103,12 @@ export const requestHumanInputAction = {
             ]
           },
           "title": {
-            "type": "string",
-            "description": "Interaction card title.",
-            "minLength": 1,
-            "maxLength": 300
+            ...trimmedString(300, false, 1),
+            "description": "Interaction card title."
           },
           "prompt": {
-            "type": "string",
-            "description": "Question or decision prompt.",
-            "minLength": 1,
-            "maxLength": 10000
+            ...trimmedString(10000, false, 1),
+            "description": "Question or decision prompt."
           },
           "payload": questionPayloadSchema,
           "targetRevisionId": {
@@ -229,14 +223,8 @@ export const requestHumanInputAction = {
               "item_verdicts"
             ]
           },
-          "title": {
-            "type": "string",
-            "minLength": 1
-          },
-          "prompt": {
-            "type": "string",
-            "minLength": 1
-          },
+          "title": trimmedString(300, false, 1),
+          "prompt": trimmedString(10000, false, 1),
           "payload": questionPayloadSchema,
           "targetRevisionId": {
             "oneOf": [
