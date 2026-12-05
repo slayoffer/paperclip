@@ -87,6 +87,12 @@ describe("issue thread interaction schemas", () => {
     });
     expect(parse({}).success).toBe(true);
     expect(parse({ title: "Other heading", submitLabel: "Send review" }).success).toBe(true);
+    // The compatibility label is capped at 120 chars; a longer canonical label
+    // must not read as a conflict.
+    expect(createIssueThreadInteractionSchema.safeParse({
+      kind: "ask_user_questions",
+      payload: { version: 1, questionSet: { ...questionSet, submitLabel: "A".repeat(125) } },
+    }).success).toBe(true);
     const labelConflict = parse({ submitLabel: "Reject" });
     expect(labelConflict.success).toBe(false);
     expect(JSON.stringify(labelConflict.error?.issues)).toContain("questionSet.submitLabel");

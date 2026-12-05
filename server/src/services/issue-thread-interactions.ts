@@ -1849,7 +1849,11 @@ async function assertRequestConfirmationTargetIsCurrent(
     target: args.target,
     lockForUpdate: args.lockForUpdate,
   });
-  if (!snapshot || snapshot.latestRevisionId !== args.target.revisionId) {
+  // UUIDs are case-insensitive, and a bridge may send either spelling.
+  if (
+    !snapshot ||
+    snapshot.latestRevisionId.toLowerCase() !== args.target.revisionId.toLowerCase()
+  ) {
     throw unprocessable(
       "request_confirmation target must reference the current issue document revision",
     );

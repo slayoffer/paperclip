@@ -2042,7 +2042,8 @@ const createLegacyAskUserQuestionsPayloadSchema = askUserQuestionsPayloadSchema.
   if (
     value.questionSet.submitLabel !== undefined &&
     value.submitLabel != null &&
-    value.questionSet.submitLabel.trim() !== value.submitLabel.trim()
+    // The compatibility label is capped at 120 chars, so compare like for like.
+    value.questionSet.submitLabel.slice(0, 120).trim() !== value.submitLabel.trim()
   ) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
