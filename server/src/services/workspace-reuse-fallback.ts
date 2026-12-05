@@ -22,6 +22,19 @@ type ReuseWorkspace = {
 };
 
 const execGit = promisify(execFile);
+// Same sentinel as the workspace provisioner: a row with this cwd is URL-only.
+const REPO_ONLY_CWD_SENTINEL = "/__paperclip_repo_only__";
+
+// A proof step may fail closed, never guess. A proof needs a canonical path; a
+// missing path and an unreadable one (permission denied on an alias, a loop) are
+// reported apart, because only absence may fall back to a raw comparison.
+async function canonicalProof(value: string): Promise<{ canonical: string | null; missing: boolean }> {
+  try {
+    return { canonical: await fs.realpath(value), missing: false };
+  } catch (error) {
+    return { canonical: null, missing: (error as NodeJS.ErrnoException).code === "ENOENT" };
+  }
+}
 
 // Read the stored identity, never `remote get-url`, which expands transport-only
 // insteadOf settings. An ambiguous origin proves nothing.
@@ -60,44 +73,79 @@ async function resolveVerifiedMigrationFallback(input: {
     .catch(() => null);
   if (!recordedGitDir) return null;
   const absoluteGitDir = path.resolve(input.cwd, recordedGitDir);
+  // Resolve every path before comparing: a symlink alias must not pass a string
+  // check, and an unreadable path must not read as "outside the managed root".
+  const gitDirProof = await canonicalProof(absoluteGitDir);
+  const worktreeProof = await canonicalProof(input.cwd);
+  if (!gitDirProof.canonical || !worktreeProof.canonical) return null;
+  const canonicalGitDir = gitDirProof.canonical;
+  const canonicalWorktree = worktreeProof.canonical;
   // A pointer alone proves nothing: the admin dir must be this worktree's own
   // entry and must carry the backlink to the worktree we are about to reuse.
-  const worktreesDir = path.dirname(absoluteGitDir);
+  const worktreesDir = path.dirname(canonicalGitDir);
   if (path.basename(worktreesDir) !== "worktrees" || path.basename(path.dirname(worktreesDir)) !== ".git") return null;
-  const canonicalGitDir = await fs.realpath(absoluteGitDir).catch(() => null);
-  const canonicalWorktree = await fs.realpath(input.cwd).catch(() => null);
-  if (!canonicalGitDir || !canonicalWorktree) return null;
+  const ownerGitDir = path.dirname(worktreesDir);
+  // The registration must belong to the owner repository whose origin we read:
+  // the admin dir's `commondir` has to name that owner's Git directory. A stale
+  // or foreign pointer cannot pass, even when its backlink points back here.
+  const commondir = await fs.readFile(path.join(canonicalGitDir, "commondir"), "utf8")
+    .then((text) => text.trim()).catch(() => null);
+  if (!commondir) return null;
+  const commonProof = await canonicalProof(path.resolve(canonicalGitDir, commondir));
+  const ownerGitProof = await canonicalProof(ownerGitDir);
+  if (!commonProof.canonical || !ownerGitProof.canonical || commonProof.canonical !== ownerGitProof.canonical) return null;
   const backlink = await fs.readFile(path.join(canonicalGitDir, "gitdir"), "utf8")
     .then((text) => text.trim())
     .catch(() => null);
   if (!backlink) return null;
-  const canonicalBacklink = await fs.realpath(path.resolve(canonicalGitDir, backlink)).catch(() => null);
-  const expectedBacklink = await fs.realpath(path.join(canonicalWorktree, ".git")).catch(() => null);
-  if (!canonicalBacklink || !expectedBacklink || canonicalBacklink !== expectedBacklink) return null;
-  const ownerGitDir = path.dirname(worktreesDir);
-  // A missing instance root cannot contain the owner; fall back to the plain
-  // resolved path instead of refusing the migration case outright.
-  const canonicalize = (value: string) => fs.realpath(value).catch(() => path.resolve(value));
-  const ownerRoot = await canonicalize(path.dirname(ownerGitDir));
-  const instanceRoot = await canonicalize(resolvePaperclipInstanceRoot());
+  const backlinkProof = await canonicalProof(path.resolve(canonicalGitDir, backlink));
+  const expectedBacklink = await canonicalProof(path.join(canonicalWorktree, ".git"));
+  if (!backlinkProof.canonical || !expectedBacklink.canonical
+    || backlinkProof.canonical !== expectedBacklink.canonical) return null;
+  const ownerRootProof = await canonicalProof(path.dirname(ownerGitProof.canonical));
+  if (!ownerRootProof.canonical) return null;
+  const ownerRoot = ownerRootProof.canonical;
   // Only a root outside the instance root can be a migration case; a workspace
   // already under the managed root must keep its normal reuse path, or every
   // wake would allocate a fresh workspace again. Compare canonical paths and a
   // segment boundary, never raw strings: a symlink alias must not sneak inside.
+  // A missing instance root contains nothing, so the raw comparison is sound; an
+  // unreadable one proves nothing, so the fallback is refused.
+  const instanceRootProof = await canonicalProof(resolvePaperclipInstanceRoot());
+  const instanceRoot = instanceRootProof.canonical
+    ?? (instanceRootProof.missing ? path.resolve(resolvePaperclipInstanceRoot()) : null);
+  if (!instanceRoot) return null;
   const relativeOwner = path.relative(instanceRoot, ownerRoot);
   if (relativeOwner === "" || (!relativeOwner.startsWith(`..${path.sep}`) && relativeOwner !== ".."
     && !path.isAbsolute(relativeOwner))) return null;
   const origin = await readGitOrigin(ownerRoot);
   if (!origin || origin !== repository) return null;
   const rows = await input.db
-    .select({ repoUrl: projectWorkspaces.repoUrl })
+    .select({ repoUrl: projectWorkspaces.repoUrl, cwd: projectWorkspaces.cwd })
     .from(projectWorkspaces)
     .where(and(eq(projectWorkspaces.companyId, input.companyId), eq(projectWorkspaces.projectId, projectId)));
-  // The verified repository must be the project's ONLY repository: with a second
-  // repository configured, the fresh workspace could be provisioned from it and
-  // the issue rebound to a repository this fallback never verified (P1).
+  // The verified repository must be a declared project source, and EVERY source
+  // must prove the same repository: the fresh workspace is provisioned from one
+  // of them and the issue is rebound, so an unverified second source (P1) or a
+  // URL-less local checkout of another repository could be bound instead.
   if (!rows.some((row) => row.repoUrl?.trim() === repository)) return null;
-  if (rows.some((row) => row.repoUrl != null && row.repoUrl.trim() !== "" && row.repoUrl.trim() !== repository)) return null;
+  for (const row of rows) {
+    const rowUrl = row.repoUrl?.trim() ?? "";
+    const rowCwd = row.cwd?.trim() ?? "";
+    if (rowUrl) {
+      if (rowUrl !== repository) return null;
+      // A local checkout beside the URL must not contradict it.
+      if (!rowCwd || rowCwd === REPO_ONLY_CWD_SENTINEL) continue;
+      const rowOrigin = await readGitOrigin(rowCwd);
+      if (rowOrigin && rowOrigin !== repository) return null;
+      continue;
+    }
+    // A local checkout without a URL carries its identity only by path: it is
+    // allowed only when it IS the verified owner root.
+    const rowCwdProof = rowCwd && rowCwd !== REPO_ONLY_CWD_SENTINEL
+      ? await canonicalProof(rowCwd) : { canonical: null, missing: true };
+    if (!rowCwdProof.canonical || rowCwdProof.canonical !== ownerRoot) return null;
+  }
   return {
     reason: "persisted_workspace_source_foreign_root",
     executionWorkspaceId: input.workspace.id,

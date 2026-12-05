@@ -167,7 +167,7 @@ async function migrationFixture(ownerOrigin: string | null) {
   const workspace = { id: randomUUID(), sourceIssueId, mode: "isolated_workspace", strategyType: "git_worktree",
     cwd: worktree, providerRef: worktree, projectId, projectWorkspaceId: null,
     repoUrl: migrationRepoUrl, baseRef: "base", branchName: "migrated" };
-  const dbRows = (rows: Array<{ repoUrl: string }>) => ({
+  const dbRows = (rows: Array<{ repoUrl: string | null; cwd?: string | null }>) => ({
     select: () => ({ from: () => ({ where: async () => rows }) }),
   });
   return { root, worktree, workspace, dbRows };
@@ -208,5 +208,91 @@ describe("verified migration fallback refuses an ambiguous project repository", 
     const rows = [{ repoUrl: migrationRepoUrl }, { repoUrl: "https://example.test/org/other.git" }];
     expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
       companyId, issueId, workspace: f.workspace })).toBeNull();
+  });
+
+  // P1 round 3: a URL-less local checkout carries its identity only by path.
+  it("refuses a URL-less local checkout of another repository", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const other = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-other-checkout-"));
+    roots.push(other);
+    await git(other, "init", "-b", "base");
+    await git(other, "remote", "add", "origin", "https://example.test/org/other.git");
+    const rows = [{ repoUrl: migrationRepoUrl }, { repoUrl: null, cwd: other }];
+    expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
+      companyId, issueId, workspace: f.workspace })).toBeNull();
+  });
+
+  it("accepts a URL-less local checkout only when it is the verified owner path", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const rows = [{ repoUrl: migrationRepoUrl }, { repoUrl: null, cwd: f.root }];
+    expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
+      companyId, issueId, workspace: f.workspace }))
+      .toMatchObject({ reason: "persisted_workspace_source_foreign_root" });
+  });
+
+  it("refuses a URL row whose local checkout has another origin", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const other = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-other-checkout-"));
+    roots.push(other);
+    await git(other, "init", "-b", "base");
+    await git(other, "remote", "add", "origin", "https://example.test/org/other.git");
+    const rows = [{ repoUrl: migrationRepoUrl, cwd: other }];
+    expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
+      companyId, issueId, workspace: f.workspace })).toBeNull();
+  });
+});
+
+// P2 round 3: the admin dir's `commondir` must name the owner whose origin is
+// read, and an unreadable proof path must never pass as a foreign root.
+describe("verified migration fallback proves the worktree registration", () => {
+  it("refuses a pointer whose admin dir belongs to another repository", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const other = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-other-owner-"));
+    roots.push(other);
+    await git(other, "init", "-b", "base");
+    const admin = path.join(f.root, ".git", "worktrees", "migrated");
+    await fs.writeFile(path.join(admin, "commondir"), `${path.join(other, ".git")}\n`);
+    // The corrupted pointer breaks Git status too, so the strict path isolates
+    // for the unknown-cleanliness reason — never as a verified migration.
+    const fallback = await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows([{ repoUrl: migrationRepoUrl }]) as never,
+      companyId, issueId, workspace: f.workspace });
+    expect(fallback?.reason).toBe("cross_issue_workspace_not_clean");
+  });
+
+  it("refuses an unreadable URL-less source instead of treating it as missing", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const blocked = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-blocked-"));
+    roots.push(blocked);
+    const unreadable = path.join(blocked, "checkout");
+    await fs.mkdir(unreadable);
+    await fs.chmod(blocked, 0o000);
+    try {
+      // Permission denied is not absence: the migration proof must refuse.
+      const rows = [{ repoUrl: migrationRepoUrl }, { repoUrl: null, cwd: unreadable }];
+      expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
+        companyId, issueId, workspace: f.workspace })).toBeNull();
+    } finally {
+      await fs.chmod(blocked, 0o755);
+    }
+  });
+
+  it("refuses the proof when the instance root cannot be read", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const blocked = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-blocked-home-"));
+    roots.push(blocked);
+    const savedHome = process.env.PAPERCLIP_HOME;
+    await fs.chmod(blocked, 0o000);
+    process.env.PAPERCLIP_HOME = path.join(blocked, "home");
+    try {
+      // An unreadable instance root cannot prove containment: refusing keeps the
+      // strict path, while a raw-path fallback would misclassify the owner as
+      // foreign and isolate a workspace that may still be managed.
+      expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows([{ repoUrl: migrationRepoUrl }]) as never,
+        companyId, issueId, workspace: f.workspace })).toBeNull();
+    } finally {
+      if (savedHome === undefined) delete process.env.PAPERCLIP_HOME;
+      else process.env.PAPERCLIP_HOME = savedHome;
+      await fs.chmod(blocked, 0o755);
+    }
   });
 });
