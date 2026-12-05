@@ -2,13 +2,25 @@ import { questionSetSchema } from "../protocol/generated/schema-bundle.js";
 
 // Inline the protocol's local references so each provider tool schema is
 // self-contained, without a second definition of the canonical question form.
+// The question and option items are the caller's own content: the shared create
+// parser keeps them lenient (SYNA-5681), so the advertised item schema must not
+// add `additionalProperties: false` here.
+const lenientItem = <T extends { additionalProperties?: unknown }>(item: T) => ({
+  ...item,
+  additionalProperties: true,
+});
+
 const canonicalQuestionSchema = {
   ...questionSetSchema.$defs.question,
+  additionalProperties: true,
   properties: {
     ...questionSetSchema.$defs.question.properties,
-    options: { ...questionSetSchema.$defs.question.properties.options, items: questionSetSchema.$defs.option },
-    customAnswer: questionSetSchema.$defs.customAnswer,
-    textValidation: questionSetSchema.$defs.textValidation,
+    options: {
+      ...questionSetSchema.$defs.question.properties.options,
+      items: lenientItem(questionSetSchema.$defs.option),
+    },
+    customAnswer: lenientItem(questionSetSchema.$defs.customAnswer),
+    textValidation: lenientItem(questionSetSchema.$defs.textValidation),
   },
 } as const;
 
