@@ -223,8 +223,8 @@ export const requestHumanInputAction = {
               "item_verdicts"
             ]
           },
-          "title": { "type": "string", "pattern": "\\S" },
-          "prompt": { "type": "string", "pattern": "\\S" },
+          "title": { "type": "string", "minLength": 1, "pattern": "\\S" },
+          "prompt": { "type": "string", "minLength": 1, "pattern": "\\S" },
           "payload": questionPayloadSchema,
           "targetRevisionId": {
             "oneOf": [

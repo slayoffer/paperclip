@@ -212,6 +212,9 @@ describe("core Paperclip protocol action contracts", () => {
         // The scenario runtime only needs a nonblank title; the old schema had no cap.
         expect(ajv.validate(schema, { ...topBase, title: "T".repeat(301) })).toBe(true);
         expect(ajv.validate(schema, { ...topBase, title: "   " })).toBe(false);
+        // The scenario validator reads minLength, so an empty value must fail too.
+        expect(ajv.validate(schema, { ...topBase, title: "" })).toBe(false);
+        expect(ajv.validate(schema, { ...topBase, prompt: "" })).toBe(false);
       }
       // Each legacy field keeps its own cap after trimming.
       expect(ajv.validate(schema, { ...input, payload: legacyPayload({
