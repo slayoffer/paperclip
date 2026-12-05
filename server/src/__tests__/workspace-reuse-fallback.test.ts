@@ -222,12 +222,11 @@ describe("verified migration fallback refuses an ambiguous project repository", 
       companyId, issueId, workspace: f.workspace })).toBeNull();
   });
 
-  it("accepts a URL-less local checkout only when it is the verified owner path", async () => {
+  it("preserves reuse when a URL-less row registers the owner path", async () => {
     const f = await migrationFixture(migrationRepoUrl);
     const rows = [{ repoUrl: migrationRepoUrl }, { repoUrl: null, cwd: f.root }];
     expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
-      companyId, issueId, workspace: f.workspace }))
-      .toMatchObject({ reason: "persisted_workspace_source_foreign_root" });
+      companyId, issueId, workspace: f.workspace })).toBeNull();
   });
 
   it("refuses a URL row whose local checkout has another origin", async () => {
@@ -251,12 +250,13 @@ describe("verified migration fallback refuses an ambiguous project repository", 
       companyId, issueId, workspace: f.workspace })).toBeNull();
   });
 
-  it("accepts a URL row whose local checkout proves the verified origin", async () => {
+  // The old P1 (comment 4809668311): a project that registers its local source
+  // outside the instance root is still managed — preserve reuse, never migrate.
+  it("preserves reuse when a URL row registers the owner path", async () => {
     const f = await migrationFixture(migrationRepoUrl);
     const rows = [{ repoUrl: migrationRepoUrl, cwd: f.root }];
     expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
-      companyId, issueId, workspace: f.workspace }))
-      .toMatchObject({ reason: "persisted_workspace_source_foreign_root" });
+      companyId, issueId, workspace: f.workspace })).toBeNull();
   });
 });
 

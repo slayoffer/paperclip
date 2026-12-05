@@ -133,24 +133,32 @@ async function resolveVerifiedMigrationFallback(input: {
   // of them and the issue is rebound, so an unverified second source (P1) or a
   // URL-less local checkout of another repository could be bound instead.
   if (!rows.some((row) => row.repoUrl?.trim() === repository)) return null;
+  // A project row that configures this exact owner path means the source is
+  // STILL REGISTERED: the persisted-source check would accept it, so its valid
+  // worktree must keep its reuse and accumulated work. A foreign path alone is
+  // not proof that the source is no longer managed.
+  let registeredOwner = false;
   for (const row of rows) {
     const rowUrl = row.repoUrl?.trim() ?? "";
     const rowCwd = row.cwd?.trim() ?? "";
+    const rowCwdProof = rowCwd && rowCwd !== REPO_ONLY_CWD_SENTINEL
+      ? await canonicalProof(rowCwd) : null;
     if (rowUrl) {
       if (rowUrl !== repository) return null;
       // A local checkout beside the URL must prove the same repository: an
       // unreadable or ambiguous origin is not "no contradiction", it is no proof.
-      if (!rowCwd || rowCwd === REPO_ONLY_CWD_SENTINEL) continue;
+      if (!rowCwdProof) continue;
       const rowOrigin = await readGitOrigin(rowCwd);
       if (!rowOrigin || rowOrigin !== repository) return null;
+      if (rowCwdProof.canonical === ownerRoot) registeredOwner = true;
       continue;
     }
-    // A local checkout without a URL carries its identity only by path: it is
-    // allowed only when it IS the verified owner root.
-    const rowCwdProof = rowCwd && rowCwd !== REPO_ONLY_CWD_SENTINEL
-      ? await canonicalProof(rowCwd) : { canonical: null, missing: true };
-    if (!rowCwdProof.canonical || rowCwdProof.canonical !== ownerRoot) return null;
+    // A local checkout without a URL carries its identity only by path, and it
+    // is allowed only when it IS the verified owner path.
+    if (!rowCwdProof?.canonical || rowCwdProof.canonical !== ownerRoot) return null;
+    registeredOwner = true;
   }
+  if (registeredOwner) return null;
   return {
     reason: "persisted_workspace_source_foreign_root",
     executionWorkspaceId: input.workspace.id,
