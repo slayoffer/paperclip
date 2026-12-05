@@ -1,15 +1,48 @@
 import { readProcessStartedAt } from "./hot-restart.js";
-import { runUsedConversationAdapter } from "./conversation-continuation.js";
+import { runUsedConversationAdapter, type HeartbeatRunStopEvidence } from "./conversation-continuation.js";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
 import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
 import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
 import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
 
+/**
+ * The columns the stop proof reads. result_json and context_snapshot detoast
+ * only for cancelled runs: the CASE keeps those blobs out of the scan for every
+ * other row, in one snapshot, without a second query.
+ */
+const stopEvidenceColumns = {
+  id: heartbeatRuns.id,
+  companyId: heartbeatRuns.companyId,
+  status: heartbeatRuns.status,
+  finishedAt: heartbeatRuns.finishedAt,
+  processPid: heartbeatRuns.processPid,
+  processGroupId: heartbeatRuns.processGroupId,
+  processStartedAt: heartbeatRuns.processStartedAt,
+  startedAt: heartbeatRuns.startedAt,
+  sessionIdAfter: heartbeatRuns.sessionIdAfter,
+  runtimeMode: heartbeatRuns.runtimeMode,
+  runtimeModeResolvedAt: heartbeatRuns.runtimeModeResolvedAt,
+  executionStage: heartbeatRuns.executionStage,
+  nativeIssueId: heartbeatRuns.nativeIssueId,
+  nativeSessionId: heartbeatRuns.nativeSessionId,
+  errorCode: heartbeatRuns.errorCode,
+  controllerBootId: heartbeatRuns.controllerBootId,
+  controllerLeaseExpiresAt: heartbeatRuns.controllerLeaseExpiresAt,
+  runnerProfileJson: heartbeatRuns.runnerProfileJson,
+  resultJson: sql<HeartbeatRunStopEvidence["resultJson"]>`case when ${heartbeatRuns.status} = 'cancelled' then ${heartbeatRuns.resultJson} else null end`,
+  contextSnapshot: sql<HeartbeatRunStopEvidence["contextSnapshot"]>`case when ${heartbeatRuns.status} = 'cancelled' then ${heartbeatRuns.contextSnapshot} else null end`,
+} as const;
+
 /** Cancellation changes admission. Process and lease evidence controls cleanup. */
 export async function agentExecutionsHaveStopped(db: Db, agentIds: string[]) {
   if (!agentIds.length) return true;
-  const runs = await db.select().from(heartbeatRuns).where(inArray(heartbeatRuns.agentId, agentIds));
+  // One agent owned 1,889 runs; a full-row select detoasted 492 MB, result_json
+  // alone 448 MB, at 30-37 s per stop check. The proof reads the two JSON
+  // columns only for cancelled runs, and only cancelled rows can reach the
+  // branches that read them.
+  const runs: HeartbeatRunStopEvidence[] = await db.select(stopEvidenceColumns).from(heartbeatRuns)
+    .where(inArray(heartbeatRuns.agentId, agentIds));
   const runIds = db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(inArray(heartbeatRuns.agentId, agentIds));
   const leases = await db.select().from(environmentLeases).where(or(
     inArray(environmentLeases.heartbeatRunId, runIds),
