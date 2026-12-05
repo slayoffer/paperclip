@@ -53,7 +53,7 @@ export function createLifecycleDriver(db: Db, manager: PluginWorkerManager): Lif
         // A pause waits only for what it cancelled; termination proves every stop.
         const historyBefore = agent.lifecycleState === "pausing"
           ? agent.pausedAt ?? null : null;
-        if (!await heartbeat.stopInvocationsForAgents(ids, reason, { historyBefore })) return "pending";
+        if (!await heartbeat.stopInvocationsForAgents(ids, reason, { historyBefore, companyId: agent.companyId })) return "pending";
       }
       return "complete";
     },

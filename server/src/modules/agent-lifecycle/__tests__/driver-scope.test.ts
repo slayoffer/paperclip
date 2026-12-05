@@ -12,7 +12,7 @@ describe("lifecycle host stop scope", () => {
     const driver = createLifecycleDriver(db, {} as never);
     expect(await driver.runHost({ id: "target", companyId: "company", lifecycleState: "pausing",
       pausedAt, lifecycleVersion: 2, lifecycleRequiredPluginIds: [], lifecycleError: null, lifecycleOperation: null })).toBe("complete");
-    expect(stop).toHaveBeenLastCalledWith(["target"], "Agent lifecycle stop requested", { historyBefore: pausedAt });
+    expect(stop).toHaveBeenLastCalledWith(["target"], "Agent lifecycle stop requested", { historyBefore: pausedAt, companyId: "company" });
     expect(db.select).not.toHaveBeenCalled();
   });
 });

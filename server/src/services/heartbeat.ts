@@ -4121,7 +4121,7 @@ export function heartbeatService(
     }
   }
 
-  async function stopInvocationsForAgents(agentIds: string[], reason: string, options: { historyBefore?: Date | null } = {}) {
+  async function stopInvocationsForAgents(agentIds: string[], reason: string, options: { historyBefore?: Date | null; companyId?: string | null } = {}) {
     await cancelInvocationsForAgentsInternal(agentIds, reason);
     const runs = await db.select().from(heartbeatRuns).where(inArray(heartbeatRuns.agentId, agentIds));
     const leasesToRelease = await db.select({ runId: environmentLeases.heartbeatRunId }).from(environmentLeases)

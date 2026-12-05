@@ -357,6 +357,15 @@ const support = await getEmbeddedPostgresTestSupport();
     expect((await db.select().from(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, run.id)))[0]).toMatchObject({ leaseOwner: null, leaseExpiresAt: null });
   });
 
+  it("scopes the stop proof to the caller's company (SYNA-5712: indexable predicate)", async () => {
+    const agent = await hire();
+    await db.insert(heartbeatRuns).values({ companyId, agentId: agent.id, status: "running",
+      invocationSource: "on_demand", startedAt: new Date() });
+    expect(await agentExecutionsHaveStopped(db, [agent.id], { companyId })).toBe(false);
+    // A company that does not own the agent sees no runs: the caller passes the agent's own company.
+    expect(await agentExecutionsHaveStopped(db, [agent.id], { companyId: randomUUID() })).toBe(true);
+  });
+
   it("does not advance termination while a cancelled process still runs", async () => {
     const agent = await hire();
     const [run] = await db.insert(heartbeatRuns).values({ companyId, agentId: agent.id,

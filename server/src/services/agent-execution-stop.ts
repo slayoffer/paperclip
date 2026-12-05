@@ -10,11 +10,17 @@ import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
  * A pause proves the stop of what it cancelled: a cancel that ended before
  * `historyBefore` needs no stop receipt, since the agent kept admitting work
  * after it. Live processes and open leases still block. */
-export async function agentExecutionsHaveStopped(db: Db, agentIds: string[], options: { historyBefore?: Date | null } = {}) {
+export async function agentExecutionsHaveStopped(db: Db, agentIds: string[], options: { historyBefore?: Date | null; companyId?: string | null } = {}) {
   if (!agentIds.length) return true;
   const history = (at: Date | null | undefined) => Boolean(options.historyBefore && at && at < options.historyBefore);
-  const runs = await db.select().from(heartbeatRuns).where(inArray(heartbeatRuns.agentId, agentIds));
-  const runIds = db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(inArray(heartbeatRuns.agentId, agentIds));
+  // SYNA-5712: scope by the company the caller already knows. Without it the predicate matches no index prefix
+  // (the composites start with company_id), so every call was a sequential scan that detoasted full run rows for
+  // 23-25 s on slayobot. Company + agent selects through heartbeat_runs_company_agent_activity_idx.
+  const scope = options.companyId
+    ? and(eq(heartbeatRuns.companyId, options.companyId), inArray(heartbeatRuns.agentId, agentIds))
+    : inArray(heartbeatRuns.agentId, agentIds);
+  const runs = await db.select().from(heartbeatRuns).where(scope);
+  const runIds = db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(scope);
   const leases = await db.select().from(environmentLeases).where(or(
     inArray(environmentLeases.heartbeatRunId, runIds),
     inArray(sql`${environmentLeases.metadata}->>'agentId'`, agentIds),
