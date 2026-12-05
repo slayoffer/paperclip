@@ -2340,10 +2340,11 @@ async function findAcceptedPlanDocumentInteraction(
       row.payload,
       input.sourceIssueId,
     );
+    // UUIDs are case-insensitive: a bridge may send either spelling.
     if (
-      target?.issueId === input.sourceIssueId &&
+      target?.issueId.toLowerCase() === input.sourceIssueId.toLowerCase() &&
       target.key === "plan" &&
-      target.revisionId === input.acceptedPlanRevisionId
+      target.revisionId.toLowerCase() === input.acceptedPlanRevisionId.toLowerCase()
     ) {
       return { id: row.id };
     }

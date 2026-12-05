@@ -5906,6 +5906,22 @@ describeEmbeddedPostgres("accepted plan decomposition", () => {
       .then((rows) => rows[0] ?? null);
   }
 
+  it("decomposes with an uppercase spelling of the accepted plan revision", async () => {
+    const { companyId: _companyId, sourceIssueId, acceptedPlanRevisionId, assigneeAgentId } = await seedAcceptedPlanIssue();
+    const result = await svc.decomposeAcceptedPlan(sourceIssueId, {
+      acceptedPlanRevisionId: acceptedPlanRevisionId.toUpperCase(),
+      children: [{
+        title: "Uppercase revision child",
+        status: "todo" as const,
+        workMode: "standard" as const,
+        priority: "medium" as const,
+        assigneeAgentId,
+      }],
+      actorAgentId: assigneeAgentId,
+    });
+    expect(result.decomposition.status).toBe("completed");
+  });
+
   it("reuses the same child issue set on repeat decomposition attempts for an accepted plan revision", async () => {
     const { companyId, sourceIssueId, acceptedPlanRevisionId, assigneeAgentId } = await seedAcceptedPlanIssue();
 

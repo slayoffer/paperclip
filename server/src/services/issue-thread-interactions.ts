@@ -2295,7 +2295,7 @@ export function issueThreadInteractionService(
       );
       const acceptedPlanStartsExecution =
         lockedCurrent.kind === "request_confirmation" &&
-        acceptedPlanTarget?.issueId === issueContext.id &&
+        acceptedPlanTarget?.issueId.toLowerCase() === issueContext.id.toLowerCase() &&
         acceptedPlanTarget.key === "plan" &&
         issueContext.workMode === "planning";
       if (isNativeCompletionReview(lockedCurrent)) {
@@ -4716,13 +4716,18 @@ export function issueThreadInteractionService(
         const target = interaction.payload.target;
         if (!target || target.type !== "issue_document") return false;
         const targetIssueId = target.issueId ?? issue.id;
-        if (targetIssueId !== issue.id) return false;
-        if (document && target.documentId && target.documentId !== document.id)
+        if (targetIssueId.toLowerCase() !== issue.id.toLowerCase()) return false;
+        if (
+          document &&
+          target.documentId &&
+          target.documentId.toLowerCase() !== document.id.toLowerCase()
+        )
           return false;
         if (document && target.key !== document.key) return false;
         if (!document) return true;
         return (
-          target.revisionId !== document.latestRevisionId ||
+          target.revisionId.toLowerCase() !==
+            (document.latestRevisionId ?? "").toLowerCase() ||
           (target.revisionNumber != null &&
             target.revisionNumber !== document.latestRevisionNumber)
         );
