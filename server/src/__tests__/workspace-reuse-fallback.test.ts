@@ -198,3 +198,15 @@ describe("verified migration fallback for a foreign-root worktree", () => {
     expect(await resolveUnsafeWorkspaceReuseFallback({ companyId, issueId, workspace: f.workspace })).toBeNull();
   });
 });
+
+// P1: the verified repository must be the project's only repository. With a
+// second repository configured, the fresh workspace could be provisioned from
+// it and the issue rebound to a repository the fallback never verified.
+describe("verified migration fallback refuses an ambiguous project repository", () => {
+  it("keeps the strict failure when the project declares a second repository", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const rows = [{ repoUrl: migrationRepoUrl }, { repoUrl: "https://example.test/org/other.git" }];
+    expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
+      companyId, issueId, workspace: f.workspace })).toBeNull();
+  });
+});

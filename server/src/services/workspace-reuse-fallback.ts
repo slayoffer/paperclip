@@ -59,21 +59,45 @@ async function resolveVerifiedMigrationFallback(input: {
     .then((text) => /^gitdir:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? null)
     .catch(() => null);
   if (!recordedGitDir) return null;
-  const ownerGitDir = path.dirname(path.dirname(path.resolve(input.cwd, recordedGitDir)));
-  if (path.basename(ownerGitDir) !== ".git") return null;
-  const ownerRoot = path.dirname(ownerGitDir);
+  const absoluteGitDir = path.resolve(input.cwd, recordedGitDir);
+  // A pointer alone proves nothing: the admin dir must be this worktree's own
+  // entry and must carry the backlink to the worktree we are about to reuse.
+  const worktreesDir = path.dirname(absoluteGitDir);
+  if (path.basename(worktreesDir) !== "worktrees" || path.basename(path.dirname(worktreesDir)) !== ".git") return null;
+  const canonicalGitDir = await fs.realpath(absoluteGitDir).catch(() => null);
+  const canonicalWorktree = await fs.realpath(input.cwd).catch(() => null);
+  if (!canonicalGitDir || !canonicalWorktree) return null;
+  const backlink = await fs.readFile(path.join(canonicalGitDir, "gitdir"), "utf8")
+    .then((text) => text.trim())
+    .catch(() => null);
+  if (!backlink) return null;
+  const canonicalBacklink = await fs.realpath(path.resolve(canonicalGitDir, backlink)).catch(() => null);
+  const expectedBacklink = await fs.realpath(path.join(canonicalWorktree, ".git")).catch(() => null);
+  if (!canonicalBacklink || !expectedBacklink || canonicalBacklink !== expectedBacklink) return null;
+  const ownerGitDir = path.dirname(worktreesDir);
+  // A missing instance root cannot contain the owner; fall back to the plain
+  // resolved path instead of refusing the migration case outright.
+  const canonicalize = (value: string) => fs.realpath(value).catch(() => path.resolve(value));
+  const ownerRoot = await canonicalize(path.dirname(ownerGitDir));
+  const instanceRoot = await canonicalize(resolvePaperclipInstanceRoot());
   // Only a root outside the instance root can be a migration case; a workspace
   // already under the managed root must keep its normal reuse path, or every
-  // wake would allocate a fresh workspace again.
-  const relativeOwner = path.relative(resolvePaperclipInstanceRoot(), ownerRoot);
-  if (relativeOwner === "" || (!relativeOwner.startsWith("..") && !path.isAbsolute(relativeOwner))) return null;
+  // wake would allocate a fresh workspace again. Compare canonical paths and a
+  // segment boundary, never raw strings: a symlink alias must not sneak inside.
+  const relativeOwner = path.relative(instanceRoot, ownerRoot);
+  if (relativeOwner === "" || (!relativeOwner.startsWith(`..${path.sep}`) && relativeOwner !== ".."
+    && !path.isAbsolute(relativeOwner))) return null;
   const origin = await readGitOrigin(ownerRoot);
   if (!origin || origin !== repository) return null;
   const rows = await input.db
     .select({ repoUrl: projectWorkspaces.repoUrl })
     .from(projectWorkspaces)
     .where(and(eq(projectWorkspaces.companyId, input.companyId), eq(projectWorkspaces.projectId, projectId)));
+  // The verified repository must be the project's ONLY repository: with a second
+  // repository configured, the fresh workspace could be provisioned from it and
+  // the issue rebound to a repository this fallback never verified (P1).
   if (!rows.some((row) => row.repoUrl?.trim() === repository)) return null;
+  if (rows.some((row) => row.repoUrl != null && row.repoUrl.trim() !== "" && row.repoUrl.trim() !== repository)) return null;
   return {
     reason: "persisted_workspace_source_foreign_root",
     executionWorkspaceId: input.workspace.id,
