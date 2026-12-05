@@ -124,9 +124,32 @@ describe("core Paperclip protocol action contracts", () => {
         ...input,
         payload: {
           version: 1,
-          questions: [{ ...legacyQuestions[0], helpText: 42 }],
+          questions: [{ ...legacyQuestions[0], allowOther: true, helpText: 42 }],
         },
       })).toBe(false);
+      // A declared option description keeps its type; null matches the parser.
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: {
+          version: 1,
+          questions: [{
+            ...legacyQuestions[0],
+            allowOther: true,
+            options: [{ id: "all", label: "All changes", description: 42 }],
+          }],
+        },
+      })).toBe(false);
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: {
+          version: 1,
+          questions: [{
+            ...legacyQuestions[0],
+            allowOther: true,
+            options: [{ id: "all", label: "All changes", description: null }],
+          }],
+        },
+      }), JSON.stringify(ajv.errors)).toBe(true);
     }
   });
 
