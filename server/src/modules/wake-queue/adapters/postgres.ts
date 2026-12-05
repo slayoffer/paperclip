@@ -4,6 +4,7 @@ import { isCompletedOnboardingHandoffWake } from "../../../services/chat-complet
 import { instanceSettingsService } from "../../../services/instance-settings.js";
 import { currentConversationCommentCondition } from "../../../services/agent-conversations.js";
 import { getExecutionBlocker } from "../../../services/execution-blocker.js";
+import { canonicalJson } from "../../../services/canonical-json.js";
 import { and, asc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { extractIssueReferenceIdentifiers, isUuidLike } from "@paperclipai/shared";
@@ -940,15 +941,34 @@ export function createWakeAdmissionWriter(): WakeAdmissionWriter {
     async coalesceIntoActiveExecutionRun(scope, input) {
       const tx = requireAdmissionTx(scope, input.companyId);
       const now = new Date();
+      const target = () =>
+        and(
+          eq(heartbeatRuns.id, input.activeExecutionRunId),
+          eq(heartbeatRuns.companyId, input.companyId),
+        );
+      // SYNA-5712: a coalesced merge used to rewrite context_snapshot unconditionally. The column feeds several
+      // expression indexes, so every merge was a non-HOT update plus a fresh ~34 KB TOAST value. Read the row
+      // under the same lock and skip the write when the merged snapshot is identical.
+      const [current] = await tx
+        .select()
+        .from(heartbeatRuns)
+        .where(target())
+        .for("no key update");
+      if (!current) {
+        // The compare-and-set read found no row. Throw to roll the
+        // transaction back instead of recording a coalesced wake against a
+        // run this write never touched.
+        throw new Error(
+          "wake-queue: the coalesce target run was not found for this company",
+        );
+      }
+      const sameSnapshot = canonicalJson(current.contextSnapshot) === canonicalJson(input.mergedContextSnapshot);
       const mergedRun = await tx
         .update(heartbeatRuns)
-        .set({ contextSnapshot: input.mergedContextSnapshot, updatedAt: now })
-        .where(
-          and(
-            eq(heartbeatRuns.id, input.activeExecutionRunId),
-            eq(heartbeatRuns.companyId, input.companyId),
-          ),
-        )
+        // An identical snapshot is not rewritten (no TOAST, no expression-index entries, and the update can stay
+        // HOT), but updated_at still advances: the orphan reaper's grace period reads it.
+        .set(sameSnapshot ? { updatedAt: now } : { contextSnapshot: input.mergedContextSnapshot, updatedAt: now })
+        .where(target())
         .returning()
         .then((rows) => rows[0] ?? null);
       if (!mergedRun) {
