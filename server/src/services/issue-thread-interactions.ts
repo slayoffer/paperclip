@@ -1783,7 +1783,10 @@ async function getIssueDocumentTargetSnapshot(
   );
 
   if (!row) return null;
-  if (args.target.documentId && args.target.documentId !== row.documentId)
+  if (
+    args.target.documentId &&
+    args.target.documentId.toLowerCase() !== row.documentId.toLowerCase()
+  )
     return null;
   return row;
 }
@@ -1852,6 +1855,7 @@ async function assertRequestConfirmationTargetIsCurrent(
   // UUIDs are case-insensitive, and a bridge may send either spelling.
   if (
     !snapshot ||
+    snapshot.latestRevisionId === null ||
     snapshot.latestRevisionId.toLowerCase() !== args.target.revisionId.toLowerCase()
   ) {
     throw unprocessable(
@@ -1892,7 +1896,8 @@ async function expireStaleRequestConfirmationTarget(
   });
   const isCurrent =
     snapshot &&
-    snapshot.latestRevisionId === target.revisionId &&
+    snapshot.latestRevisionId !== null &&
+    snapshot.latestRevisionId.toLowerCase() === target.revisionId.toLowerCase() &&
     (!target.revisionNumber ||
       snapshot.latestRevisionNumber === target.revisionNumber);
   if (isCurrent) return null;

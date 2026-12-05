@@ -3807,7 +3807,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
 
     // UUIDs are case-insensitive: an uppercase spelling of the current revision
     // is accepted (a bridge may send either form).
-    await expect(interactionsSvc.create({
+    const upperCaseCreated = await interactionsSvc.create({
       id: issueId,
       companyId,
     }, {
@@ -3827,7 +3827,15 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       },
     }, {
       userId: "local-board",
-    })).resolves.toMatchObject({ kind: "request_confirmation" });
+    });
+    expect(upperCaseCreated).toMatchObject({ kind: "request_confirmation" });
+    // The uppercase spelling accepts against the lowercase current revision.
+    await expect(interactionsSvc.acceptInteraction(
+      acceptIssueScope(issueId, companyId, goalId),
+      upperCaseCreated.id,
+      {},
+      { userId: "local-board" },
+    )).resolves.toMatchObject({ interaction: { status: "accepted" } });
 
 
     await db.insert(documentRevisions).values({
