@@ -45,7 +45,7 @@ export const questionPayloadSchema = {
         properties: {
           id: { type: "string", minLength: 1, maxLength: 160 },
           prompt: { type: "string", minLength: 1, maxLength: 4000 },
-          helpText: { type: "string", maxLength: 4000 },
+          helpText: { type: ["string", "null"], maxLength: 4000 },
           selectionMode: { enum: ["single", "multi"] },
           required: { type: "boolean" },
           allowOther: { type: "boolean" },

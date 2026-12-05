@@ -112,6 +112,21 @@ describe("core Paperclip protocol action contracts", () => {
           questions: [{ ...legacyQuestions[0], allowOther: true, helpText: "Pick one.", draftNote: "x" }],
         },
       }), JSON.stringify(ajv.errors)).toBe(true);
+      // The parser accepts a null help text; a non-string stays refused.
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: {
+          version: 1,
+          questions: [{ ...legacyQuestions[0], allowOther: true, helpText: null }],
+        },
+      }), JSON.stringify(ajv.errors)).toBe(true);
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: {
+          version: 1,
+          questions: [{ ...legacyQuestions[0], helpText: 42 }],
+        },
+      })).toBe(false);
     }
   });
 
