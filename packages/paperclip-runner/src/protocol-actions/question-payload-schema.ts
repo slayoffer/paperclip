@@ -38,6 +38,9 @@ const trimmedPattern = (min: number, max: number): string =>
 
 export const trimmedString = (max: number, nullable = false, min = 0) => ({
   type: nullable ? ["string", "null"] : "string",
+  // The scenario runtime's validator reads minLength and ignores pattern; keep
+  // it so an empty min-1 value still fails there, as it did before.
+  ...(min >= 1 ? { minLength: 1 } : {}),
   pattern: trimmedPattern(min, max),
 });
 

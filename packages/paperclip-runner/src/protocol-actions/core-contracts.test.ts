@@ -242,6 +242,10 @@ describe("core Paperclip protocol action contracts", () => {
         ...legacy,
         options: [{ id: "all", label: "All changes", description: "d".repeat(4001) }],
       }) })).toBe(false);
+      expect(ajv.validate(schema, { ...input, payload: legacyPayload({
+        ...legacy,
+        helpText: "h".repeat(4001),
+      }) })).toBe(false);
     }
   });
 
