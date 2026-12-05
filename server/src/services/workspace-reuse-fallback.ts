@@ -1,8 +1,13 @@
+import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
-import type { Db } from "@paperclipai/db";
+import path from "node:path";
+import { promisify } from "node:util";
+import { and, eq } from "drizzle-orm";
+import { projectWorkspaces, type Db } from "@paperclipai/db";
 import type { ExecutionWorkspace } from "@paperclipai/shared";
 import { resolveExecutionWorkspaceReuseRequestForIssue, resolveNativeRecoveryExecutionWorkspaceBinding } from "./execution-workspace-reuse.js";
 import { parseObject } from "../adapters/utils.js";
+import { resolvePaperclipInstanceRoot } from "../home-paths.js";
 import { assertWorkspaceReuseIsSafe } from "./workspace-reuse-safety.js";
 import { WorkspaceRuntimeValidationFailure } from "./workspace-runtime.js";
 
@@ -12,7 +17,70 @@ type ReuseWorkspace = {
   cwd: string | null;
   providerRef: string | null;
   sourceIssueId: string | null;
+  projectId?: string | null;
+  repoUrl?: string | null;
 };
+
+const execGit = promisify(execFile);
+
+// Read the stored identity, never `remote get-url`, which expands transport-only
+// insteadOf settings. An ambiguous origin proves nothing.
+async function readGitOrigin(repoRoot: string): Promise<string | null> {
+  return execGit("git", ["config", "--local", "--null", "--get-all", "remote.origin.url"], {
+    cwd: repoRoot, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" }, timeout: 10_000, maxBuffer: 16 * 1024,
+  }).then((result) => {
+    const urls = result.stdout.split("\0");
+    if (urls.at(-1) === "") urls.pop();
+    return urls.length === 1 ? urls[0]!.trim() || null : null;
+  }).catch(() => null);
+}
+
+/**
+ * A workspace created before a host move can point at a linked worktree whose
+ * owner repository is no longer a managed source. Reusing it fails the persisted
+ * source check, so the whole run stops. Allocate a fresh workspace instead, but
+ * ONLY when the original repository is independently verified: the worktree's
+ * recorded owner origin, the workspace's own repo URL and a project workspace row
+ * must all name the same repository. An old path alone proves no identity.
+ */
+async function resolveVerifiedMigrationFallback(input: {
+  db?: Db | null;
+  companyId: string;
+  workspace: ReuseWorkspace;
+  cwd: string;
+}): Promise<{ reason: string; executionWorkspaceId: string; repository: string; warning: string } | null> {
+  const repository = input.workspace.repoUrl?.trim() ?? "";
+  const projectId = input.workspace.projectId ?? null;
+  if (!repository || !projectId || !input.db) return null;
+  const dotGit = await fs.lstat(path.join(input.cwd, ".git")).catch(() => null);
+  // Only a linked worktree can be a migration case; a plain clone keeps the strict path.
+  if (!dotGit?.isFile()) return null;
+  const recordedGitDir = await fs.readFile(path.join(input.cwd, ".git"), "utf8")
+    .then((text) => /^gitdir:\s*(.+)$/m.exec(text)?.[1]?.trim() ?? null)
+    .catch(() => null);
+  if (!recordedGitDir) return null;
+  const ownerGitDir = path.dirname(path.dirname(path.resolve(input.cwd, recordedGitDir)));
+  if (path.basename(ownerGitDir) !== ".git") return null;
+  const ownerRoot = path.dirname(ownerGitDir);
+  // Only a root outside the instance root can be a migration case; a workspace
+  // already under the managed root must keep its normal reuse path, or every
+  // wake would allocate a fresh workspace again.
+  const relativeOwner = path.relative(resolvePaperclipInstanceRoot(), ownerRoot);
+  if (relativeOwner === "" || (!relativeOwner.startsWith("..") && !path.isAbsolute(relativeOwner))) return null;
+  const origin = await readGitOrigin(ownerRoot);
+  if (!origin || origin !== repository) return null;
+  const rows = await input.db
+    .select({ repoUrl: projectWorkspaces.repoUrl })
+    .from(projectWorkspaces)
+    .where(and(eq(projectWorkspaces.companyId, input.companyId), eq(projectWorkspaces.projectId, projectId)));
+  if (!rows.some((row) => row.repoUrl?.trim() === repository)) return null;
+  return {
+    reason: "persisted_workspace_source_foreign_root",
+    executionWorkspaceId: input.workspace.id,
+    repository,
+    warning: `Workspace ${input.workspace.id} was created from ${repository} under a repository root that is no longer managed. This run uses a separate issue workspace.`,
+  };
+}
 
 /** Select a new workspace before inherited configuration or restore can run. */
 export async function resolveUnsafeWorkspaceReuseFallback(input: {
@@ -39,6 +107,10 @@ export async function resolveUnsafeWorkspaceReuseFallback(input: {
     if (error.code === "ENOENT") return false;
     throw error;
   })) return null;
+  const migrationFallback = await resolveVerifiedMigrationFallback({
+    db: input.db, companyId: input.companyId, workspace: input.workspace, cwd,
+  });
+  if (migrationFallback) return migrationFallback;
   try {
     await assertWorkspaceReuseIsSafe({
       db: input.db,

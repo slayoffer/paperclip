@@ -143,3 +143,58 @@ describe("unsafe inherited workspace fallback", () => {
     expect(strategy.existingBranch).toBe("parent");
   });
 });
+
+// A workspace created on the old instance root is a linked worktree whose owner
+// repository is no longer a managed source. Reuse must allocate a fresh workspace
+// only when the original repository is INDEPENDENTLY VERIFIED (designer verdict,
+// 2026-12-05): the worktree's recorded owner origin, the workspace repo URL and a
+// project workspace row must all name the same repository.
+const migrationRepoUrl = "https://example.test/org/synthiq-bot.git";
+
+async function migrationFixture(ownerOrigin: string | null) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-migration-fallback-"));
+  roots.push(root);
+  await git(root, "init", "-b", "base");
+  await git(root, "config", "user.name", "Fixture");
+  await git(root, "config", "user.email", "fixture@example.test");
+  await fs.writeFile(path.join(root, "tracked.txt"), "original\n");
+  await git(root, "add", "tracked.txt");
+  await git(root, "commit", "-m", "Initial fixture");
+  if (ownerOrigin) await git(root, "remote", "add", "origin", ownerOrigin);
+  const worktree = path.join(root, "migrated");
+  await git(root, "worktree", "add", "-b", "migrated", worktree);
+  const projectId = randomUUID();
+  const workspace = { id: randomUUID(), sourceIssueId, mode: "isolated_workspace", strategyType: "git_worktree",
+    cwd: worktree, providerRef: worktree, projectId, projectWorkspaceId: null,
+    repoUrl: migrationRepoUrl, baseRef: "base", branchName: "migrated" };
+  const dbRows = (rows: Array<{ repoUrl: string }>) => ({
+    select: () => ({ from: () => ({ where: async () => rows }) }),
+  });
+  return { root, worktree, workspace, dbRows };
+}
+
+describe("verified migration fallback for a foreign-root worktree", () => {
+  it("isolates a verified pre-move workspace instead of failing the run", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const fallback = await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows([{ repoUrl: migrationRepoUrl }]) as never,
+      companyId, issueId, workspace: f.workspace });
+    expect(fallback).toMatchObject({ reason: "persisted_workspace_source_foreign_root",
+      repository: migrationRepoUrl, executionWorkspaceId: f.workspace.id });
+    expect(fallback?.warning).toContain(f.workspace.id);
+    // The source worktree is untouched by the decision.
+    expect(await git(f.worktree, "rev-parse", "HEAD")).toBe(await git(f.root, "rev-parse", "base"));
+  });
+
+  it("keeps the strict failure when the owner origin does not prove the repository", async () => {
+    const f = await migrationFixture("https://example.test/org/other.git");
+    expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows([{ repoUrl: migrationRepoUrl }]) as never,
+      companyId, issueId, workspace: f.workspace })).toBeNull();
+  });
+
+  it("keeps the strict failure when the project does not declare the repository", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows([]) as never,
+      companyId, issueId, workspace: f.workspace })).toBeNull();
+    expect(await resolveUnsafeWorkspaceReuseFallback({ companyId, issueId, workspace: f.workspace })).toBeNull();
+  });
+});
