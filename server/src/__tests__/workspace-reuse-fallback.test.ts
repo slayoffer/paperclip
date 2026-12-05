@@ -240,6 +240,24 @@ describe("verified migration fallback refuses an ambiguous project repository", 
     expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
       companyId, issueId, workspace: f.workspace })).toBeNull();
   });
+
+  it("refuses a URL row whose local checkout has no readable origin", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const noOrigin = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-no-origin-"));
+    roots.push(noOrigin);
+    await git(noOrigin, "init", "-b", "base");
+    const rows = [{ repoUrl: migrationRepoUrl, cwd: noOrigin }];
+    expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
+      companyId, issueId, workspace: f.workspace })).toBeNull();
+  });
+
+  it("accepts a URL row whose local checkout proves the verified origin", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    const rows = [{ repoUrl: migrationRepoUrl, cwd: f.root }];
+    expect(await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows(rows) as never,
+      companyId, issueId, workspace: f.workspace }))
+      .toMatchObject({ reason: "persisted_workspace_source_foreign_root" });
+  });
 });
 
 // P2 round 3: the admin dir's `commondir` must name the owner whose origin is
@@ -254,6 +272,14 @@ describe("verified migration fallback proves the worktree registration", () => {
     await fs.writeFile(path.join(admin, "commondir"), `${path.join(other, ".git")}\n`);
     // The corrupted pointer breaks Git status too, so the strict path isolates
     // for the unknown-cleanliness reason — never as a verified migration.
+    const fallback = await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows([{ repoUrl: migrationRepoUrl }]) as never,
+      companyId, issueId, workspace: f.workspace });
+    expect(fallback?.reason).toBe("cross_issue_workspace_not_clean");
+  });
+
+  it("refuses a stale registration whose admin dir has no HEAD", async () => {
+    const f = await migrationFixture(migrationRepoUrl);
+    await fs.rm(path.join(f.root, ".git", "worktrees", "migrated", "HEAD"));
     const fallback = await resolveUnsafeWorkspaceReuseFallback({ db: f.dbRows([{ repoUrl: migrationRepoUrl }]) as never,
       companyId, issueId, workspace: f.workspace });
     expect(fallback?.reason).toBe("cross_issue_workspace_not_clean");

@@ -94,6 +94,10 @@ async function resolveVerifiedMigrationFallback(input: {
   const commonProof = await canonicalProof(path.resolve(canonicalGitDir, commondir));
   const ownerGitProof = await canonicalProof(ownerGitDir);
   if (!commonProof.canonical || !ownerGitProof.canonical || commonProof.canonical !== ownerGitProof.canonical) return null;
+  // A stale entry must not pass: a real registration carries a HEAD in its admin
+  // dir, and a missing one means the entry cannot be trusted for a new run.
+  const adminHead = await fs.lstat(path.join(canonicalGitDir, "HEAD")).catch(() => null);
+  if (!adminHead?.isFile()) return null;
   const backlink = await fs.readFile(path.join(canonicalGitDir, "gitdir"), "utf8")
     .then((text) => text.trim())
     .catch(() => null);
@@ -134,10 +138,11 @@ async function resolveVerifiedMigrationFallback(input: {
     const rowCwd = row.cwd?.trim() ?? "";
     if (rowUrl) {
       if (rowUrl !== repository) return null;
-      // A local checkout beside the URL must not contradict it.
+      // A local checkout beside the URL must prove the same repository: an
+      // unreadable or ambiguous origin is not "no contradiction", it is no proof.
       if (!rowCwd || rowCwd === REPO_ONLY_CWD_SENTINEL) continue;
       const rowOrigin = await readGitOrigin(rowCwd);
-      if (rowOrigin && rowOrigin !== repository) return null;
+      if (!rowOrigin || rowOrigin !== repository) return null;
       continue;
     }
     // A local checkout without a URL carries its identity only by path: it is
