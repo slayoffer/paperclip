@@ -2240,6 +2240,11 @@ export class PaperclipRunnerToolAuthority {
         "To choose the resolver audience, POST the interaction to /api/issues/{issueId}/interactions with requestedResolverPolicy.",
       );
     }
+    if (input.payload === null) {
+      throw badRequest(
+        "request_human_input takes payload as an object, not null. Omit it or send an object.",
+      );
+    }
     const interactionKind = requiredString(input.interactionKind);
     const interactionKinds = {
       confirmation: "request_confirmation",
@@ -2284,6 +2289,11 @@ export class PaperclipRunnerToolAuthority {
           throw badRequest(
             'request_human_input cannot bind targetRevisionId to a target that is not an issue document. ' +
             'For a custom target, omit targetRevisionId.',
+          );
+        }
+        if ("issueId" in suppliedTarget && suppliedTarget.issueId === null) {
+          throw badRequest(
+            "request_human_input takes payload.target.issueId as a GUID or omits it; omit the field to mean the card's own issue, do not send null.",
           );
         }
         if (

@@ -72,7 +72,24 @@ export const questionsPayloadRequirement = {
   then: {
     required: ["payload"],
     properties: {
-      payload: { required: ["version"], anyOf: [{ required: ["questionSet"] }, { required: ["questions"] }] },
+      payload: {
+        required: ["version"],
+        anyOf: [{ required: ["questionSet"] }, { required: ["questions"] }],
+        // For questions the payload is a control object: declare every field the
+        // shared create payload accepts and refuse the rest at the bridge, instead
+        // of letting an undeclared field reach create (SYNA-5685). The question set
+        // and its items keep their own schemas.
+        properties: {
+          version: { const: 1 },
+          title: { type: ["string", "null"], maxLength: 240 },
+          submitLabel: { type: ["string", "null"], maxLength: 120 },
+          supersedeOnUserComment: { type: "boolean" },
+          questions: questionPayloadSchema.properties.questions,
+          questionSet: questionPayloadSchema.properties.questionSet,
+          runtimeRequestId: { type: ["string", "null"], maxLength: 255 },
+        },
+        additionalProperties: false,
+      },
     },
   },
 } as const;

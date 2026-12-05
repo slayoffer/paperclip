@@ -57,6 +57,36 @@ describe("core Paperclip protocol action contracts", () => {
     }
   });
 
+  // SYNA-5685: for the questions kind the payload is a control object; the bridge
+  // must refuse an undeclared field instead of passing it to create.
+  it("refuses an undeclared question payload field and accepts the declared ones", () => {
+    const action = PAPERCLIP_CORE_PROTOCOL_ACTIONS.find(action => action.id === "request_human_input")!;
+    const questionSet = {
+      schema: "paperclip.question_set.v1",
+      questions: [{ id: "repo", prompt: "Repository URL?", required: true, answerMode: "text" }],
+    };
+    for (const schema of [action.live!.descriptor.inputSchema, action.scenario!.descriptor.inputSchema]) {
+      const input = { ...action.examples.call.input, interactionKind: "questions" };
+      if (schema === action.scenario!.descriptor.inputSchema) delete (input as { idempotencyKey?: string }).idempotencyKey;
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: { version: 1, questionSet, requestedResolverPolicy: "human_only" },
+      })).toBe(false);
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: {
+          version: 1,
+          questionSet,
+          title: "Release checks",
+          submitLabel: "Send review",
+          supersedeOnUserComment: true,
+          runtimeRequestId: "runtime-1",
+        },
+      }), JSON.stringify(ajv.errors)).toBe(true);
+      expect(ajv.validate(schema, { ...input, payload: null })).toBe(false);
+    }
+  });
+
   it("keeps the live input tool's guidance consistent with conversational confirmation recording", () => {
     const action = PAPERCLIP_CORE_PROTOCOL_ACTIONS.find(action => action.id === "request_human_input")!;
     expect(action.live!.descriptor.description).toBe(action.documentation.description);

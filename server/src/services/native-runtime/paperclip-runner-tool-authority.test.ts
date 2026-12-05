@@ -845,6 +845,31 @@ describe("PaperclipRunnerToolAuthority", () => {
       callId: "proto-key",
       arguments: protoArguments,
     })).rejects.toThrow(/__proto__/);
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "null-target-issue",
+      arguments: {
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        idempotencyKey: "null-target-issue",
+        targetRevisionId: firstRevision,
+        payload: { target: { type: "issue_document", key: "plan", issueId: null } },
+      },
+    })).rejects.toThrow(/issueId as a GUID or omits it/);
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "null-payload",
+      arguments: {
+        idempotencyKey: "null-payload",
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        payload: null,
+      },
+    })).rejects.toThrow(/payload as an object, not null/);
     expect(
       await db
         .select()
