@@ -2036,6 +2036,21 @@ const createLegacyAskUserQuestionsPayloadSchema = askUserQuestionsPayloadSchema.
       message: "questionSet must present every questions entry with the same question IDs. Include choice questions as well as text questions; a partial form hides required answers.",
     });
   }
+  // A submit label present in both forms must agree: the canonical form is what the
+  // card displays, so a different legacy value would vanish. A card title may differ
+  // from the form header, so it keeps its own precedence.
+  if (
+    value.questionSet.submitLabel !== undefined &&
+    value.submitLabel != null &&
+    // The compatibility label is capped at 120 chars, so compare like for like.
+    value.questionSet.submitLabel.slice(0, 120).trim() !== value.submitLabel.trim()
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["submitLabel"],
+      message: "submitLabel must match questionSet.submitLabel.",
+    });
+  }
   const storedById = new Map(value.questions.map((question) => [question.id, question]));
   for (const [index, question] of value.questionSet.questions.entries()) {
     const storage = storedById.get(question.id);

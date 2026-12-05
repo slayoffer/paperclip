@@ -2295,10 +2295,11 @@ export class PaperclipRunnerToolAuthority {
             'request_human_input takes the document revision in payload.target, not null, when targetRevisionId is set.',
           );
         }
+        // UUIDs are case-insensitive; the stored revision id is lowercase.
         if (
           targetRevisionId !== null
           && suppliedTargetRevisionId !== null
-          && suppliedTargetRevisionId !== targetRevisionId
+          && suppliedTargetRevisionId.toLowerCase() !== targetRevisionId.toLowerCase()
         ) {
           throw badRequest(
             `request_human_input received two different revisions: targetRevisionId ${targetRevisionId} ` +
@@ -2313,7 +2314,7 @@ export class PaperclipRunnerToolAuthority {
               type: "issue_document",
               issueId: context.issue.id,
               key: "plan",
-              revisionId: targetRevisionId,
+              revisionId: targetRevisionId.toLowerCase(),
             }
           : null;
         if (targetRevisionId !== null && suppliedPayload.target === undefined && inferredPlanningTarget === null) {
@@ -2341,6 +2342,12 @@ export class PaperclipRunnerToolAuthority {
             `request_human_input takes payload.version 1, not ${JSON.stringify(suppliedPayload.version)}.`,
           );
         }
+        // UUIDs are case-insensitive and stored lowercase; normalize the one revision
+        // the card will carry, and keep a non-string value for the strict schema to refuse.
+        const mergedTargetRevisionId =
+          suppliedTarget.revisionId === undefined || suppliedTarget.revisionId === null
+            ? targetRevisionId
+            : suppliedTarget.revisionId;
         const normalizedPayload = inferredPlanningTarget !== null
           ? { ...suppliedPayload, target: inferredPlanningTarget }
           : suppliedTarget.type === "issue_document"
@@ -2349,7 +2356,9 @@ export class PaperclipRunnerToolAuthority {
               target: {
                 ...suppliedTarget,
                 issueId: suppliedTarget.issueId ?? context.issue.id,
-                revisionId: suppliedTarget.revisionId ?? targetRevisionId,
+                revisionId: typeof mergedTargetRevisionId === "string"
+                  ? mergedTargetRevisionId.toLowerCase()
+                  : mergedTargetRevisionId,
               },
             }
           : suppliedPayload;

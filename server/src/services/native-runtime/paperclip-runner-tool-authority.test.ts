@@ -991,6 +991,33 @@ describe("PaperclipRunnerToolAuthority", () => {
         },
       },
     });
+    // Two spellings of one UUID are one revision; the stored id is lowercase.
+    const mixedCase = await authority.execute({
+      tool: "request_human_input",
+      callId: "planning-mixed-case-revision",
+      arguments: {
+        idempotencyKey: "planning-mixed-case-revision",
+        interactionKind: "confirmation",
+        title: "Approve the plan",
+        prompt: "Approve this plan revision?",
+        payload: {
+          target: {
+            type: "issue_document",
+            key: "plan",
+            revisionId: plan!.latestRevisionId.toUpperCase(),
+          },
+        },
+        targetRevisionId: plan!.latestRevisionId,
+        continuationPolicy: "wake_assignee_on_accept",
+      },
+    });
+    expect(mixedCase).toMatchObject({
+      interaction: {
+        payload: {
+          target: { revisionId: plan!.latestRevisionId },
+        },
+      },
+    });
   });
 
   it("does not project a foreign-company task through approval context", async () => {

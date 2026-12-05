@@ -16741,11 +16741,12 @@ export function issueRoutes(
       if (req.actor.type === "agent" && !agentSourceRunId) return;
       if (
         req.actor.type === "agent" &&
-        req.body.sourceRunId != null &&
-        req.body.sourceRunId.toLowerCase() !== (agentSourceRunId ?? "").toLowerCase()
+        "sourceRunId" in req.body &&
+        (req.body.sourceRunId === null ||
+          req.body.sourceRunId.toLowerCase() !== (agentSourceRunId ?? "").toLowerCase())
       ) {
         throw badRequest(
-          "sourceRunId must match the authenticated run; a request cannot create a card for another run.",
+          "sourceRunId cannot be null or name another run; the authenticated run stays authoritative.",
         );
       }
       if (

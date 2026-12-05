@@ -1783,7 +1783,10 @@ async function getIssueDocumentTargetSnapshot(
   );
 
   if (!row) return null;
-  if (args.target.documentId && args.target.documentId !== row.documentId)
+  if (
+    args.target.documentId &&
+    args.target.documentId.toLowerCase() !== row.documentId.toLowerCase()
+  )
     return null;
   return row;
 }
@@ -1849,7 +1852,12 @@ async function assertRequestConfirmationTargetIsCurrent(
     target: args.target,
     lockForUpdate: args.lockForUpdate,
   });
-  if (!snapshot || snapshot.latestRevisionId !== args.target.revisionId) {
+  // UUIDs are case-insensitive, and a bridge may send either spelling.
+  if (
+    !snapshot ||
+    snapshot.latestRevisionId === null ||
+    snapshot.latestRevisionId.toLowerCase() !== args.target.revisionId.toLowerCase()
+  ) {
     throw unprocessable(
       "request_confirmation target must reference the current issue document revision",
     );
@@ -1888,7 +1896,8 @@ async function expireStaleRequestConfirmationTarget(
   });
   const isCurrent =
     snapshot &&
-    snapshot.latestRevisionId === target.revisionId &&
+    snapshot.latestRevisionId !== null &&
+    snapshot.latestRevisionId.toLowerCase() === target.revisionId.toLowerCase() &&
     (!target.revisionNumber ||
       snapshot.latestRevisionNumber === target.revisionNumber);
   if (isCurrent) return null;
@@ -1945,6 +1954,49 @@ async function expireStaleRequestConfirmationTarget(
       : await expireInTransaction(db);
   await emitInteractionResolvedTelemetry(db, expired);
   return expired;
+}
+
+/**
+ * GUID spellings are case-insensitive. Store one form (lowercase, as PostgreSQL
+ * writes UUIDs) so every later exact comparison — plan wake flags, the expiry
+ * sweep, the accepted-plan lookup, the UI preview — matches the stored row. The
+ * target ids are normalized only for an issue-document target; a custom
+ * target's revisionId is free-form text.
+ */
+function normalizeInteractionGuidSpellings<
+  T extends {
+    sourceRunId?: string | null;
+    sourceCommentId?: string | null;
+    addresseeAgentId?: string | null;
+  },
+>(interaction: T): T {
+  const payload = (interaction as { payload?: unknown }).payload;
+  const record = payload && typeof payload === "object" && !Array.isArray(payload)
+    ? payload as Record<string, unknown>
+    : null;
+  const target = record?.target && typeof record.target === "object" && !Array.isArray(record.target)
+    ? record.target as Record<string, unknown>
+    : null;
+  const lower = (value: unknown) => (typeof value === "string" ? value.toLowerCase() : value);
+  const lowerTarget = target?.type === "issue_document"
+    ? {
+        ...target,
+        ...(target.issueId !== undefined ? { issueId: lower(target.issueId) } : {}),
+        ...(target.documentId !== undefined ? { documentId: lower(target.documentId) } : {}),
+        revisionId: lower(target.revisionId),
+      }
+    : target;
+  return {
+    ...interaction,
+    ...(interaction.sourceRunId != null ? { sourceRunId: lower(interaction.sourceRunId) } : {}),
+    ...(interaction.sourceCommentId != null
+      ? { sourceCommentId: lower(interaction.sourceCommentId) }
+      : {}),
+    ...(interaction.addresseeAgentId != null
+      ? { addresseeAgentId: lower(interaction.addresseeAgentId) }
+      : {}),
+    ...(record && lowerTarget ? { payload: { ...record, target: lowerTarget } } : {}),
+  } as T;
 }
 
 export function issueThreadInteractionService(
@@ -2286,7 +2338,7 @@ export function issueThreadInteractionService(
       );
       const acceptedPlanStartsExecution =
         lockedCurrent.kind === "request_confirmation" &&
-        acceptedPlanTarget?.issueId === issueContext.id &&
+        acceptedPlanTarget?.issueId.toLowerCase() === issueContext.id.toLowerCase() &&
         acceptedPlanTarget.key === "plan" &&
         issueContext.workMode === "planning";
       if (isNativeCompletionReview(lockedCurrent)) {
@@ -3389,7 +3441,9 @@ export function issueThreadInteractionService(
       // Zod drops an own `__proto__` key by its pollution guard; refuse it from the
       // raw input, which the schema never sees.
       assertNoPrototypeKeyInRawInput(input);
-      const parsed = createIssueThreadInteractionSchema.parse(input);
+      const parsed = normalizeInteractionGuidSpellings(
+        createIssueThreadInteractionSchema.parse(input),
+      );
       const requestedPolicyInput =
         parsed.requestedResolverPolicy ?? parsed.resolverPolicy;
       if (
@@ -4707,13 +4761,18 @@ export function issueThreadInteractionService(
         const target = interaction.payload.target;
         if (!target || target.type !== "issue_document") return false;
         const targetIssueId = target.issueId ?? issue.id;
-        if (targetIssueId !== issue.id) return false;
-        if (document && target.documentId && target.documentId !== document.id)
+        if (targetIssueId.toLowerCase() !== issue.id.toLowerCase()) return false;
+        if (
+          document &&
+          target.documentId &&
+          target.documentId.toLowerCase() !== document.id.toLowerCase()
+        )
           return false;
         if (document && target.key !== document.key) return false;
         if (!document) return true;
         return (
-          target.revisionId !== document.latestRevisionId ||
+          target.revisionId.toLowerCase() !==
+            (document.latestRevisionId ?? "").toLowerCase() ||
           (target.revisionNumber != null &&
             target.revisionNumber !== document.latestRevisionNumber)
         );

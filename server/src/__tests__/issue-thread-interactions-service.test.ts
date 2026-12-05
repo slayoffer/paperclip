@@ -3744,7 +3744,8 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     const goalId = randomUUID();
     const issueId = randomUUID();
     const documentId = randomUUID();
-    const revisionId = randomUUID();
+    // Fixed lowercase id with hex letters, so an uppercase spelling differs.
+    const revisionId = "abcdef00-0000-4000-8000-000000000001";
     const nextRevisionId = randomUUID();
 
     await db.insert(companies).values(interactionCompanyRow(companyId));
@@ -3803,6 +3804,44 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
     }, {
       userId: "local-board",
     });
+
+    // UUIDs are case-insensitive: an uppercase spelling of the current revision
+    // is accepted (a bridge may send either form).
+    const upperCaseCreated = await interactionsSvc.create({
+      id: issueId,
+      companyId,
+    }, {
+      kind: "request_confirmation",
+      continuationPolicy: "wake_assignee",
+      payload: {
+        version: 1,
+        prompt: "Apply the plan document?",
+        target: {
+          type: "issue_document",
+          issueId: issueId.toUpperCase(),
+          documentId: documentId.toUpperCase(),
+          key: "plan",
+          revisionId: revisionId.toUpperCase(),
+          revisionNumber: 1,
+        },
+      },
+    }, {
+      userId: "local-board",
+    });
+    expect(upperCaseCreated).toMatchObject({ kind: "request_confirmation" });
+    // One GUID spelling is stored, so later exact comparisons match the row.
+    const storedUpperCase = await interactionsSvc.getForIssue({ id: issueId, companyId }, upperCaseCreated.id);
+    expect(storedUpperCase).toMatchObject({
+      payload: { target: { issueId, documentId, revisionId } },
+    });
+    // The uppercase spelling accepts against the lowercase current revision.
+    await expect(interactionsSvc.acceptInteraction(
+      acceptIssueScope(issueId, companyId, goalId),
+      upperCaseCreated.id,
+      {},
+      { userId: "local-board" },
+    )).resolves.toMatchObject({ interaction: { status: "accepted" } });
+
 
     await db.insert(documentRevisions).values({
       id: nextRevisionId,

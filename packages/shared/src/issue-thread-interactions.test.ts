@@ -74,6 +74,30 @@ describe("issue thread interaction schemas", () => {
     expect(legacy.payload.title).toBe("Legacy heading");
   });
 
+  it("refuses a submit label that contradicts the question set", () => {
+    const questionSet = {
+      schema: "paperclip.question_set.v1",
+      title: "Release checks",
+      submitLabel: "Send review",
+      questions: [{ id: "scope", prompt: "Review scope?", required: true, answerMode: "text" }],
+    };
+    const parse = (payload: object) => createIssueThreadInteractionSchema.safeParse({
+      kind: "ask_user_questions",
+      payload: { version: 1, questionSet, ...payload },
+    });
+    expect(parse({}).success).toBe(true);
+    expect(parse({ title: "Other heading", submitLabel: "Send review" }).success).toBe(true);
+    // The compatibility label is capped at 120 chars; a longer canonical label
+    // must not read as a conflict.
+    expect(createIssueThreadInteractionSchema.safeParse({
+      kind: "ask_user_questions",
+      payload: { version: 1, questionSet: { ...questionSet, submitLabel: "A".repeat(125) } },
+    }).success).toBe(true);
+    const labelConflict = parse({ submitLabel: "Reject" });
+    expect(labelConflict.success).toBe(false);
+    expect(JSON.stringify(labelConflict.error?.issues)).toContain("questionSet.submitLabel");
+  });
+
   it("rejects canonical-only forms with invalid modes or missing questions", () => {
     for (const questionSet of [
       { schema: "paperclip.question_set.v1", questions: [] },

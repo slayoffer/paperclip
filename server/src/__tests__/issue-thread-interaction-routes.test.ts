@@ -817,6 +817,39 @@ describe("issue thread interaction routes", () => {
     expect(mockInteractionService.create).not.toHaveBeenCalled();
   });
 
+  it("refuses an explicit null sourceRunId from an agent", async () => {
+    const app = await createApp({ type: "agent", agentId: CREATED_AGENT_ID, companyId: "company-1", runId: RUN_1 });
+    const res = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .send({
+        kind: "request_confirmation",
+        sourceRunId: null,
+        payload: { version: 1, prompt: "Apply the DNS failback?" },
+      });
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toContain("sourceRunId");
+    expect(mockInteractionService.create).not.toHaveBeenCalled();
+  });
+
+  it("accepts the authenticated run id spelled with another case", async () => {
+    const app = await createApp({ type: "agent", agentId: CREATED_AGENT_ID, companyId: "company-1", runId: RUN_1 });
+    const res = await request(app)
+      .post("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .send({
+        kind: "request_confirmation",
+        sourceRunId: RUN_1.toUpperCase(),
+        payload: { version: 1, prompt: "Apply the DNS failback?" },
+      });
+
+    expect(res.status).toBe(201);
+    expect(mockInteractionService.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ sourceRunId: RUN_1 }),
+      expect.anything(),
+    );
+  });
+
   it("returns 400 for agent-addressed tool-action confirmations", async () => {
     const app = await createApp();
     const res = await request(app)
