@@ -22,6 +22,34 @@ describe("core Paperclip protocol action contracts", () => {
     expect(action.documentation.description).not.toContain("questions for choices");
   });
 
+  // SYNA-5681: the shared create parser keeps question and option items lenient,
+  // so the advertised schema must accept the caller's own content fields there.
+  it("accepts content fields on question and option items but not on the question set", () => {
+    const action = PAPERCLIP_CORE_PROTOCOL_ACTIONS.find(action => action.id === "request_human_input")!;
+    const questions = [{
+      id: "scope",
+      prompt: "Review scope?",
+      required: true,
+      answerMode: "single_select",
+      draftNote: "review later",
+      options: [
+        { id: "all", label: "All changes", recommendedBy: "draft" },
+        { id: "selected", label: "Selected changes" },
+      ],
+    }];
+    const payload = { version: 1, questionSet: { schema: "paperclip.question_set.v1", questions } };
+    for (const schema of [action.live!.descriptor.inputSchema, action.scenario!.descriptor.inputSchema]) {
+      const input = { ...action.examples.call.input, interactionKind: "questions", payload };
+      if (schema === action.scenario!.descriptor.inputSchema) delete (input as { idempotencyKey?: string }).idempotencyKey;
+      expect(ajv.validate(schema, input), JSON.stringify(ajv.errors)).toBe(true);
+      // The question set itself stays strict.
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: { version: 1, questionSet: { ...payload.questionSet, extra: true } },
+      })).toBe(false);
+    }
+  });
+
   it("keeps the live input tool's guidance consistent with conversational confirmation recording", () => {
     const action = PAPERCLIP_CORE_PROTOCOL_ACTIONS.find(action => action.id === "request_human_input")!;
     expect(action.live!.descriptor.description).toBe(action.documentation.description);
