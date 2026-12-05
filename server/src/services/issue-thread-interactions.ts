@@ -1956,6 +1956,49 @@ async function expireStaleRequestConfirmationTarget(
   return expired;
 }
 
+/**
+ * GUID spellings are case-insensitive. Store one form (lowercase, as PostgreSQL
+ * writes UUIDs) so every later exact comparison — plan wake flags, the expiry
+ * sweep, the accepted-plan lookup, the UI preview — matches the stored row. The
+ * target ids are normalized only for an issue-document target; a custom
+ * target's revisionId is free-form text.
+ */
+function normalizeInteractionGuidSpellings<
+  T extends {
+    sourceRunId?: string | null;
+    sourceCommentId?: string | null;
+    addresseeAgentId?: string | null;
+  },
+>(interaction: T): T {
+  const payload = (interaction as { payload?: unknown }).payload;
+  const record = payload && typeof payload === "object" && !Array.isArray(payload)
+    ? payload as Record<string, unknown>
+    : null;
+  const target = record?.target && typeof record.target === "object" && !Array.isArray(record.target)
+    ? record.target as Record<string, unknown>
+    : null;
+  const lower = (value: unknown) => (typeof value === "string" ? value.toLowerCase() : value);
+  const lowerTarget = target?.type === "issue_document"
+    ? {
+        ...target,
+        ...(target.issueId !== undefined ? { issueId: lower(target.issueId) } : {}),
+        ...(target.documentId !== undefined ? { documentId: lower(target.documentId) } : {}),
+        revisionId: lower(target.revisionId),
+      }
+    : target;
+  return {
+    ...interaction,
+    ...(interaction.sourceRunId != null ? { sourceRunId: lower(interaction.sourceRunId) } : {}),
+    ...(interaction.sourceCommentId != null
+      ? { sourceCommentId: lower(interaction.sourceCommentId) }
+      : {}),
+    ...(interaction.addresseeAgentId != null
+      ? { addresseeAgentId: lower(interaction.addresseeAgentId) }
+      : {}),
+    ...(record && lowerTarget ? { payload: { ...record, target: lowerTarget } } : {}),
+  } as T;
+}
+
 export function issueThreadInteractionService(
   db: Db,
   opts: IssueThreadInteractionServiceOptions = {},
@@ -3398,7 +3441,9 @@ export function issueThreadInteractionService(
       // Zod drops an own `__proto__` key by its pollution guard; refuse it from the
       // raw input, which the schema never sees.
       assertNoPrototypeKeyInRawInput(input);
-      const parsed = createIssueThreadInteractionSchema.parse(input);
+      const parsed = normalizeInteractionGuidSpellings(
+        createIssueThreadInteractionSchema.parse(input),
+      );
       const requestedPolicyInput =
         parsed.requestedResolverPolicy ?? parsed.resolverPolicy;
       if (

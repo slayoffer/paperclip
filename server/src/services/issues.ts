@@ -9505,6 +9505,9 @@ export function issueService(db: Db) {
       sourceIssueId: string,
       data: AcceptedPlanDecompositionInput,
     ) => {
+      // GUID spellings are case-insensitive; the fingerprint and every lookup
+      // use the lowercase form so a retry with another spelling is the same request.
+      data = { ...data, acceptedPlanRevisionId: data.acceptedPlanRevisionId.toLowerCase() };
       const sourceIssue = await db
         .select({
           id: issues.id,

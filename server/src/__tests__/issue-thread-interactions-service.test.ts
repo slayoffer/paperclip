@@ -3818,8 +3818,8 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
         prompt: "Apply the plan document?",
         target: {
           type: "issue_document",
-          issueId,
-          documentId,
+          issueId: issueId.toUpperCase(),
+          documentId: documentId.toUpperCase(),
           key: "plan",
           revisionId: revisionId.toUpperCase(),
           revisionNumber: 1,
@@ -3829,6 +3829,11 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       userId: "local-board",
     });
     expect(upperCaseCreated).toMatchObject({ kind: "request_confirmation" });
+    // One GUID spelling is stored, so later exact comparisons match the row.
+    const storedUpperCase = await interactionsSvc.getForIssue({ id: issueId, companyId }, upperCaseCreated.id);
+    expect(storedUpperCase).toMatchObject({
+      payload: { target: { issueId, documentId, revisionId } },
+    });
     // The uppercase spelling accepts against the lowercase current revision.
     await expect(interactionsSvc.acceptInteraction(
       acceptIssueScope(issueId, companyId, goalId),
