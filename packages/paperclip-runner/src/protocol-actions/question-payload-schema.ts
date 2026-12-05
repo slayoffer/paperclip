@@ -19,8 +19,8 @@ const canonicalQuestionSchema = {
       ...questionSetSchema.$defs.question.properties.options,
       items: lenientItem(questionSetSchema.$defs.option),
     },
-    customAnswer: questionSetSchema.$defs.customAnswer,
-    textValidation: questionSetSchema.$defs.textValidation,
+    customAnswer: lenientItem(questionSetSchema.$defs.customAnswer),
+    textValidation: lenientItem(questionSetSchema.$defs.textValidation),
   },
 } as const;
 

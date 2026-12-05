@@ -32,10 +32,17 @@ describe("core Paperclip protocol action contracts", () => {
       required: true,
       answerMode: "single_select",
       draftNote: "review later",
+      customAnswer: { enabled: true, extra: true },
       options: [
         { id: "all", label: "All changes", recommendedBy: "draft" },
         { id: "selected", label: "Selected changes" },
       ],
+    }, {
+      id: "goal",
+      prompt: "What next?",
+      required: true,
+      answerMode: "text",
+      textValidation: { maxLength: 100, extra: true },
     }];
     const payload = { version: 1, questionSet: { schema: "paperclip.question_set.v1", questions } };
     for (const schema of [action.live!.descriptor.inputSchema, action.scenario!.descriptor.inputSchema]) {
