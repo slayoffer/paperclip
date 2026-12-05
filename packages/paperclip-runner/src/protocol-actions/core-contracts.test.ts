@@ -84,6 +84,34 @@ describe("core Paperclip protocol action contracts", () => {
         },
       }), JSON.stringify(ajv.errors)).toBe(true);
       expect(ajv.validate(schema, { ...input, payload: null })).toBe(false);
+      // A blank or whitespace-only runtime id is refused; the parser trims first.
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: { version: 1, questionSet, runtimeRequestId: "" },
+      })).toBe(false);
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: { version: 1, questionSet, runtimeRequestId: "   " },
+      })).toBe(false);
+      // Declared legacy item fields keep their types; unknown fields stay lenient.
+      const legacyQuestions = [{
+        id: "scope",
+        prompt: "Review scope?",
+        selectionMode: "single",
+        allowOther: "yes",
+        options: [{ id: "all", label: "All changes" }],
+      }];
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: { version: 1, questions: legacyQuestions },
+      })).toBe(false);
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: {
+          version: 1,
+          questions: [{ ...legacyQuestions[0], allowOther: true, helpText: "Pick one.", draftNote: "x" }],
+        },
+      }), JSON.stringify(ajv.errors)).toBe(true);
     }
   });
 

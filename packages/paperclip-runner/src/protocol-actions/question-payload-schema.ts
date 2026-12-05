@@ -45,8 +45,10 @@ export const questionPayloadSchema = {
         properties: {
           id: { type: "string", minLength: 1, maxLength: 160 },
           prompt: { type: "string", minLength: 1, maxLength: 4000 },
+          helpText: { type: "string", maxLength: 4000 },
           selectionMode: { enum: ["single", "multi"] },
           required: { type: "boolean" },
+          allowOther: { type: "boolean" },
           options: {
             type: "array", minItems: 1, maxItems: 129,
             items: {
@@ -86,7 +88,9 @@ export const questionsPayloadRequirement = {
           supersedeOnUserComment: { type: "boolean" },
           questions: questionPayloadSchema.properties.questions,
           questionSet: questionPayloadSchema.properties.questionSet,
-          runtimeRequestId: { type: ["string", "null"], maxLength: 255 },
+          // The parser trims and then requires one character; a pattern rejects a
+          // blank or whitespace-only id without trimming.
+          runtimeRequestId: { type: ["string", "null"], minLength: 1, maxLength: 255, pattern: "\\S" },
         },
         additionalProperties: false,
       },
