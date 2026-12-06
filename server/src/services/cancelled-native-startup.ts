@@ -1,7 +1,7 @@
 import { isPreDispatchReviewWait } from "./pre-dispatch-review-wait.js";
 import { and, eq, inArray, isNotNull, or } from "drizzle-orm";
 import { environmentLeases, heartbeatRunEvents, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
-import { claimedAdapterType } from "./conversation-continuation.js";
+import { claimedAdapterType, type HeartbeatRunStopEvidence } from "./conversation-continuation.js";
 import { PROCESS_IDENTITY_RECORDED, PROCESS_START_REQUESTED } from "./native-local-process-stop.js";
 import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
 import { canContinueCancelledRun } from "./run-cancellation.js";
@@ -64,7 +64,7 @@ export async function canRetryStoppedRun(db: Db, run: Run): Promise<boolean> {
 /** Caller holds the coordinator and run locks when using this proof to admit
  * work. Attempt zero is a durable never-claimed receipt: every native executor
  * commits its first claim before it can start or attach a provider. */
-export async function isCancelledNativeStartup(db: Db, run: Run, coordinator: Coordinator | undefined) {
+export async function isCancelledNativeStartup(db: Db, run: HeartbeatRunStopEvidence, coordinator: Coordinator | undefined) {
   if (run.status !== "cancelled" || !run.finishedAt || run.processPid || run.processGroupId ||
       run.processStartedAt || run.sessionIdAfter) return false;
   const cancellation = run.resultJson?.startupCancellation as Record<string, unknown> | undefined;
