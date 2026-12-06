@@ -43,7 +43,9 @@ const DEFAULT_BRIDGE_POLL_INTERVAL_MS = 100;
 const DEFAULT_BRIDGE_RESPONSE_TIMEOUT_MS = 30_000;
 // A live run's host worker touches the heartbeat every poll; three missed
 // timeouts mean the owner is gone. The lifetime is a last-resort cap.
-const DEFAULT_BRIDGE_HEARTBEAT_TIMEOUT_MS = 15_000;
+// Above the worker's 20 s watchdog threshold and its aborted-handler grace, so
+// a recoverable stall cannot kill a live bridge; a dead owner still exits fast.
+const DEFAULT_BRIDGE_HEARTBEAT_TIMEOUT_MS = 60_000;
 const DEFAULT_BRIDGE_MAX_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const MAX_BRIDGE_CONTROL_COMMAND_TIMEOUT_MS = 30_000;
 const DEFAULT_BRIDGE_STOP_TIMEOUT_MS = 2_000;
@@ -358,6 +360,7 @@ export function sandboxCallbackBridgeDirectories(rootDir: string): SandboxCallba
 export function buildSandboxCallbackBridgeEnv(input: {
   queueDir: string;
   bridgeToken: string;
+  heartbeatName?: string | null;
   host?: string;
   port?: number | null;
   pollIntervalMs?: number | null;
@@ -387,7 +390,7 @@ export function buildSandboxCallbackBridgeEnv(input: {
     ),
     // The host worker touches this file every poll; the gateway exits when it
     // goes stale because a bridge whose run owner is gone must not outlive it.
-    PAPERCLIP_BRIDGE_HEARTBEAT_FILE: path.posix.join(input.queueDir, "host.heartbeat"),
+    PAPERCLIP_BRIDGE_HEARTBEAT_FILE: path.posix.join(input.queueDir, input.heartbeatName?.trim() || "host.heartbeat"),
     PAPERCLIP_BRIDGE_HEARTBEAT_TIMEOUT_MS: String(DEFAULT_BRIDGE_HEARTBEAT_TIMEOUT_MS),
     PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: String(DEFAULT_BRIDGE_MAX_LIFETIME_MS),
   };
@@ -714,6 +717,7 @@ async function writeBridgeResponse(
 export async function startSandboxCallbackBridgeWorker(input: {
   client: SandboxCallbackBridgeQueueClient;
   queueDir: string;
+  heartbeatName?: string | null;
   pollIntervalMs?: number | null;
   // Timeout for a poll call or a request stage without progress. Each completed
   // request stage renews the deadline. On timeout the loop `catch` runs
@@ -783,15 +787,12 @@ export async function startSandboxCallbackBridgeWorker(input: {
     directories.responsesDir,
     directories.logsDir,
   ];
-  const heartbeatPath = path.posix.join(directories.rootDir, "host.heartbeat");
+  const heartbeatPath = path.posix.join(directories.rootDir, input.heartbeatName?.trim() || "host.heartbeat");
   // Refresh on an interval independent of request processing: a single relayed
   // request can run for tens of seconds, and a heartbeat tied to the poll loop
   // would expire while the worker is healthy and busy.
   const heartbeatIntervalMs = Math.max(250, Math.min(pollIntervalMs, Math.floor(DEFAULT_BRIDGE_HEARTBEAT_TIMEOUT_MS / 3)));
   const touchHeartbeat = () => input.client.writeTextFile(heartbeatPath, String(Date.now())).catch(() => undefined);
-  await touchHeartbeat();
-  const heartbeatTimer = setInterval(touchHeartbeat, heartbeatIntervalMs);
-  heartbeatTimer.unref?.();
   if (input.client.makeDirs) {
     await input.client.makeDirs(queueDirectories);
   } else {
@@ -801,6 +802,12 @@ export async function startSandboxCallbackBridgeWorker(input: {
       await input.client.makeDir(directory);
     }
   }
+
+  // Started only after the queue directories exist: a failed startup must not
+  // leave an interval writing into a queue this worker never adopted.
+  await touchHeartbeat();
+  const heartbeatTimer = setInterval(touchHeartbeat, heartbeatIntervalMs);
+  heartbeatTimer.unref?.();
 
   let stopping = false;
   let inFlight = 0;
@@ -1690,6 +1697,7 @@ export async function startSandboxCallbackBridgeServer(input: {
   shellCommand?: "bash" | "sh" | null;
   maxQueueDepth?: number | null;
   maxBodyBytes?: number | null;
+  heartbeatName?: string | null;
 }): Promise<StartedSandboxCallbackBridgeServer> {
   const timeoutMs = normalizeTimeoutMs(input.timeoutMs, DEFAULT_BRIDGE_RESPONSE_TIMEOUT_MS);
   const shellCommand = preferredShellForSandbox(input.shellCommand);
@@ -1709,6 +1717,7 @@ export async function startSandboxCallbackBridgeServer(input: {
   const env = buildSandboxCallbackBridgeEnv({
     queueDir: input.queueDir,
     bridgeToken: input.bridgeToken,
+    heartbeatName: input.heartbeatName,
     host: input.host,
     port: input.port,
     pollIntervalMs: input.pollIntervalMs,

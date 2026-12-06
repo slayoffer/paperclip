@@ -4931,9 +4931,13 @@ export async function startAdapterExecutionTargetPaperclipBridge(input: {
     // the run parent context (see `runWithRuntimeParent` inside that function).
     // So the startup `mkdir` execs stay parented to the step, and every later
     // request `sandbox.exec` span parents to the live run span.
+    // One heartbeat name per run: a reused queue directory must not let a later
+    // run keep an orphaned bridge alive.
+    const heartbeatName = `host.heartbeat.${bridgeToken.slice(0, 8)}`;
     worker = await startSandboxCallbackBridgeWorker({
       client,
       queueDir,
+      heartbeatName,
       maxBodyBytes,
       getRuntimeParentContext: input.getRuntimeParentContext,
       runtimeSpan: input.runtimeSpan,
@@ -4948,6 +4952,7 @@ export async function startAdapterExecutionTargetPaperclipBridge(input: {
       assetRemoteDir,
       queueDir,
       bridgeToken,
+      heartbeatName,
       bridgeAsset,
       timeoutMs: bridgeTimeoutMs,
       maxBodyBytes,

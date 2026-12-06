@@ -194,9 +194,17 @@ async function runFileGateway() {
   const sweepBaseMs = Math.max(50, Math.min(responseTimeoutMs, 1000));
   const jitteredSweepDelay = () => sweepBaseMs + Math.floor(Math.random() * Math.max(1, Math.floor(sweepBaseMs / 4)));
   let maintenanceTimer = null;
+  let maintenanceInFlight = false;
   let sweepFailures = 0;
   async function runMaintenance() {
     maintenanceTimer = null;
+    if (maintenanceInFlight) return; // a stalled tick must not stack
+    maintenanceInFlight = true;
+    // Schedule the next check BEFORE any await, so a stalled sweep can never
+    // stop the heartbeat and lifetime checks.
+    maintenanceTimer = setTimeout(runMaintenance, jitteredSweepDelay());
+    maintenanceTimer.unref?.();
+    try {
     if (maxLifetimeMs > 0 && Date.now() - startedAt >= maxLifetimeMs) {
       process.stderr.write("[paperclip-bridge] lifetime cap reached; exiting\\n");
       await shutdown();
@@ -204,7 +212,9 @@ async function runFileGateway() {
     }
     if (heartbeatFile) {
       const stats = await fs.stat(heartbeatFile).catch(() => null);
-      const heartbeatAgeMs = stats ? Date.now() - stats.mtimeMs : Infinity;
+      // A missing file means the owner has not written yet: give the start a
+      // full timeout of grace before treating absence as a dead owner.
+      const heartbeatAgeMs = stats ? Date.now() - stats.mtimeMs : Date.now() - startedAt;
       if (heartbeatAgeMs > heartbeatTimeoutMs) {
         process.stderr.write("[paperclip-bridge] run heartbeat stale; exiting\\n");
         await shutdown();
@@ -228,10 +238,9 @@ async function runFileGateway() {
         }
       }
     }
-    // The maintenance timer stays alive even after sweeping is disabled: the
-    // heartbeat and lifetime checks above are the exit paths and must keep running.
-    maintenanceTimer = setTimeout(runMaintenance, jitteredSweepDelay());
-    maintenanceTimer.unref?.();
+    } finally {
+      maintenanceInFlight = false;
+    }
   }
   maintenanceTimer = setTimeout(runMaintenance, jitteredSweepDelay());
   maintenanceTimer.unref?.();
