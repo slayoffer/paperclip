@@ -1,6 +1,6 @@
 # Paperclip fork sync — retention manifest (SYNA-5676, replay onto v2026.1202.0)
 
-Status: DRAFT, revision 5. Per-change rows are filled as the replay proceeds; the five families and their
+Status: DRAFT, revision 6. Per-change rows are filled as the replay proceeds; the five families and their
 anchor commits are fixed here. Revision 1 adds the migration-ledger answer ("Migration ledger answer (T1)"). Review branch: `replay/paperclip-1202` (never numeric; cannot trigger
 `synthiq-image`, cannot be selected by the release watcher).
 
@@ -193,6 +193,58 @@ migrator = `pnpm --filter @paperclipai/db run migrate` from the replay tree.
   Fix: forward migration `0509` (DROP INDEX IF EXISTS + CREATE INDEX
   CONCURRENTLY) and a rule that later migrations must not rely on IF NOT EXISTS
   over pre-existing objects.
+
+## Reproduce T2 from scratch (exact sequence)
+
+```sh
+# 1. Scratch Postgres (any box with docker)
+docker run -d --name pc-t2-pg --network host \
+  -e POSTGRES_USER=paperclip -e POSTGRES_PASSWORD=<pw> postgres:17-alpine -p 15432
+
+# 2. Production schema + the real ledger (no row data needed)
+ssh <paperclip-host> 'docker exec paperclip-db pg_dump -U paperclip -d paperclip \
+  --schema-only --no-owner --no-privileges' > prod-schema.sql
+ssh <paperclip-host> 'docker exec paperclip-db pg_dump -U paperclip -d paperclip \
+  --data-only --no-owner --no-privileges -t drizzle.__drizzle_migrations' > ledger.sql
+
+# 3. Three databases
+for db in fresh prodshape behind; do
+  docker exec pc-t2-pg psql -U paperclip -p 15432 -d postgres -c "create database $db"
+done
+for db in prodshape behind; do
+  docker exec -i pc-t2-pg psql -U paperclip -p 15432 -d $db < prod-schema.sql
+  docker exec -i pc-t2-pg psql -U paperclip -p 15432 -d $db < ledger.sql
+done
+
+# 4. behind = one migration behind: revert the newest effects and drop its row
+docker exec -i pc-t2-pg psql -U paperclip -p 15432 -d behind -q <<'SQL'
+DROP TRIGGER IF EXISTS issue_thread_interactions_preserve_resolved_via ON issue_thread_interactions;
+DROP FUNCTION IF EXISTS preserve_interaction_resolved_via();
+ALTER TABLE issue_thread_interactions DROP CONSTRAINT IF EXISTS issue_thread_interactions_resolved_via_timestamp_check;
+ALTER TABLE issue_thread_interactions DROP CONSTRAINT IF EXISTS issue_thread_interactions_resolved_via_key_check;
+ALTER TABLE issue_thread_interactions DROP CONSTRAINT IF EXISTS issue_thread_interactions_resolved_via_check;
+ALTER TABLE issue_thread_interactions DROP COLUMN IF EXISTS resolved_via;
+ALTER TABLE issue_thread_interactions DROP COLUMN IF EXISTS resolved_via_key_id;
+DELETE FROM drizzle.__drizzle_migrations WHERE id = 466;  -- 0508 by TIME; max(id)=468 is 0501
+SQL
+
+# 5. Apply from the replay tree (node 24 container with the repo mounted)
+for db in fresh prodshape behind; do
+  docker run --rm --network host -v "$PWD:/repo" -w /repo -e DATABASE_URL=postgres://paperclip:<pw>@127.0.0.1:15432/$db \
+    node:24.22.1-bookworm bash -lc 'corepack enable; pnpm --filter @paperclipai/db run migrate'
+done
+
+# 6. Catalog comparison: columns, constraints, indexes, triggers, function bodies
+for db in fresh prodshape behind; do
+  docker exec -i pc-t2-pg psql -U paperclip -p 15432 -d $db -q -f - < catalog.sql > cat-$db.txt
+done   # catalog.sql = \pset format unaligned / tuples_only / fieldsep '|' + selects from
+       # information_schema.columns, pg_constraint, pg_indexes, pg_trigger, pg_proc (md5)
+sort cat-fresh.txt > f.s; sort cat-prodshape.txt > p.s; sort cat-behind.txt > b.s
+comm -23 f.s p.s | wc -l   # must be 0 (fresh-missing from upgraded)
+comm -23 f.s b.s | wc -l   # must be 0 (fresh-missing from one-behind)
+```
+
+Expected: fresh 508 applied; prodshape 49; behind 50; all three at ledger 508.
 
 ## Conflict policy
 
