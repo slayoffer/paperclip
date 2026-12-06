@@ -6751,6 +6751,7 @@ describe("IssueDetail", () => {
   it("reports the selected continuation action after rejecting completion", async () => {
     const pendingInteraction = {
       id: "interaction-continue",
+      revision: "displayed-revision",
       companyId: "company-1",
       issueId: "issue-1",
       kind: "request_confirmation",
@@ -6811,7 +6812,7 @@ describe("IssueDetail", () => {
         "PAP-1",
         pendingInteraction.id,
         "Run turn 2",
-        { expectedRevision: revision },
+        { expectedRevision: "displayed-revision" },
       );
       expect(mockPushToast).toHaveBeenCalledWith({
         title: "Selected “Continue work”",

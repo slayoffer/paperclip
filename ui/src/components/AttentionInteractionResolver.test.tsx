@@ -131,6 +131,8 @@ it.each(["ctrlKey", "metaKey"] as const)("confirms another person's keyboard ans
     expect(issuesApi.respondToInteraction).toHaveBeenCalledExactlyOnceWith(interaction.issueId, interaction.id,
       expect.objectContaining({ answers: [{ questionId: "answer", optionIds: [], otherText: "My draft answer" }] }));
   } finally { await act(async () => root.unmount()); host.remove(); client.clear(); }
+});
+
 it("sends the revision from the displayed confirmation", async () => {
   vi.useFakeTimers();
   const interaction = { ...pendingRequestConfirmationInteraction, revision: "displayed-revision" };

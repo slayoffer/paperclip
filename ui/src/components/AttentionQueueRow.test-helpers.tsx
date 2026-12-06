@@ -95,6 +95,13 @@ export function buildItem(overrides: Partial<AttentionItem> = {}): AttentionItem
     decideByAttribution: overrides.decideByAttribution ?? null,
     snoozedUntil: overrides.snoozedUntil ?? null,
     trainingExampleId: overrides.trainingExampleId ?? null,
+    audience: overrides.audience ?? { kind: "user", userId: "u1", reason: "addressee" },
+    stale: overrides.stale ?? null,
+    required: overrides.required ?? false,
+    changeFingerprint: overrides.changeFingerprint ?? "fp-1",
+    closeModes: overrides.closeModes ?? [],
+    obligationKey: overrides.obligationKey ?? null,
+    obligationLeadId: overrides.obligationLeadId ?? null,
   };
 }
 

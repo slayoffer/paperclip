@@ -1,4 +1,4 @@
-import { CompactDecisionActions, collectCompactActions, ACTION_BTN } from "./CompactDecisionActions";
+import { CompactDecisionActions, collectCompactActions, ACTION_BTN, type CompactDecisionAction } from "./CompactDecisionActions";
 import { memo, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -434,90 +434,6 @@ function EyebrowSeparator() {
  * rightmost — the same place in every row, collapsed or expanded — so the
  * operator's aim never has to move with the verb list.
  */
-
-function CompactDecisionActions({
-  item,
-  companyId,
-  audience,
-  onOpen,
-}: {
-  item: AttentionItem;
-  companyId: string;
-  /** Effective resolver audience, so a denial can name who *can* respond. */
-  audience: InteractionAudienceDescription | null;
-  onOpen: () => void;
-}) {
-  const queryClient = useQueryClient();
-  const { pushToast } = useToastActions();
-  const actions = collectCompactActions(item);
-
-  const decision = useMutation<unknown, Error, CompactDecisionAction>({
-    mutationFn: (action: CompactDecisionAction) => {
-      if (item.sourceKind === "approval") {
-        if (action === "approve") return approvalsApi.approve(item.subject.id);
-        if (action === "reject") return approvalsApi.reject(item.subject.id);
-        return approvalsApi.requestRevision(item.subject.id);
-      }
-      if (item.sourceKind === "join_request") {
-        return action === "approve"
-          ? accessApi.approveJoinRequest(companyId, item.subject.id)
-          : accessApi.rejectJoinRequest(companyId, item.subject.id);
-      }
-      if (item.sourceKind === "issue_thread_interaction") {
-        const issueId = item.subject.metadata?.issueId;
-        if (typeof issueId !== "string") throw new Error("Missing issue reference for this decision.");
-        if (action === "accept") return issuesApi.acceptInteraction(issueId, item.subject.id);
-        return issuesApi.rejectInteraction(issueId, item.subject.id);
-      }
-      throw new Error("This decision must be completed from its detail view.");
-    },
-    onSuccess: (_result, action) => {
-      // Task detail, chat and the approval page show the same record.
-      invalidateAttentionRecordViews(queryClient, companyId, item);
-      pushToast({
-        title: compactDecisionSuccessLabel(item.sourceKind, action),
-        tone: "success",
-      });
-    },
-    onError: (error, action) => {
-      // A policy denial is permanent, so it keeps the server's reason and names
-      // the real responder instead of asking for a retry that will fail again.
-      pushToast({
-        title: `Could not ${decisionLabel(action)}`,
-        body: interactionResolutionErrorMessage(error, audience),
-        tone: "error",
-      });
-    },
-  });
-
-  if (actions.length === 0) return null;
-
-  return (
-    <div className="flex w-full flex-wrap items-center gap-2 @xl:w-auto @xl:justify-end @xl:gap-1" aria-label="Decision actions">
-      {actions.map(({ action, id, label, description }) => (
-        <Button
-          key={id}
-          type="button"
-          variant={decisionVerbVariant({ id, label, description })}
-          size="xs"
-          className={cn(ACTION_BTN, "min-w-0 flex-1 @xl:flex-none")}
-          disabled={decision.isPending}
-          onClick={(event) => {
-            event.stopPropagation();
-            if (item.sourceKind === "issue_thread_interaction" && action === "reject") {
-              onOpen();
-              return;
-            }
-            decision.mutate(action);
-          }}
-        >
-          {decision.isPending && decision.variables === action && <Loader2 className="h-3 w-3 animate-spin" />}
-          {label}
-        </Button>
-      ))}
-    </div>
-  );
-}
 
 function decisionLabel(action: CompactDecisionAction): string {
   if (action === "request_revision") return "sent for revision";
