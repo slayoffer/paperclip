@@ -1,7 +1,7 @@
 import express from "express";
 import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { normalizeIssueExecutionPolicy } from "../services/issue-execution-policy.ts";
+import { MONITOR_MIN_INTERVAL_MS, normalizeIssueExecutionPolicy } from "../services/issue-execution-policy.ts";
 
 const mockIssueService = vi.hoisted(() => ({
   getById: vi.fn(),
@@ -778,59 +778,90 @@ describe("issue execution policy routes", () => {
     );
   });
 
-  it("allows an agent-authored in_review transition with a scheduled monitor", async () => {
-    const issue = {
-      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      companyId: "company-1",
-      status: "todo",
-      assigneeAgentId: "33333333-3333-4333-8333-333333333333",
-      assigneeUserId: null,
-      createdByUserId: "local-board",
-      identifier: "PAP-1006",
-      title: "External review monitor",
-      executionPolicy: null,
-      executionState: null,
-      monitorAttemptCount: 0,
-      monitorNextCheckAt: null,
-      monitorLastTriggeredAt: null,
-      monitorNotes: null,
-      monitorScheduledBy: null,
-    };
-    mockIssueService.getById.mockResolvedValue(issue);
-    mockIssueService.update.mockImplementation(async (_id: string, patch: Record<string, unknown>) => ({
-      ...issue,
-      ...patch,
-      updatedAt: new Date(),
-    }));
+  // Two cases so the clamp itself is tested, not just the pass-through: a time INSIDE the route's
+  // two-hour minimum must be stored as now+2h, and a time beyond it unchanged. Removing the clamp
+  // fails the first case (SYNA-5825; independent review P1 on #141).
+  for (const c of [
+    { label: "beyond the minimum is stored unchanged", offsetMs: 3 * 60 * 60 * 1000, clamp: false },
+    { label: "inside the minimum is stored as the clamped floor", offsetMs: 30 * 60 * 1000, clamp: true },
+  ]) {
+    it(`allows an agent-authored in_review transition with a scheduled monitor (${c.label})`, async () => {
+      // Fake only Date: the route and this test run in one realm, so the clamp is computed from the
+      // same instant and the assertion can be EXACT against the route's own constant. Timers stay
+      // real, so supertest's sockets are unaffected (review P1/P2 on #141).
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2027-01-15T09:00:00.000Z"));
+      const requestedAt = new Date(Date.now() + c.offsetMs);
+      const issue = {
+        id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        companyId: "company-1",
+        status: "todo",
+        assigneeAgentId: "33333333-3333-4333-8333-333333333333",
+        assigneeUserId: null,
+        createdByUserId: "local-board",
+        identifier: "PAP-1006",
+        title: "External review monitor",
+        executionPolicy: null,
+        executionState: null,
+        monitorAttemptCount: 0,
+        monitorNextCheckAt: null,
+        monitorLastTriggeredAt: null,
+        monitorNotes: null,
+        monitorScheduledBy: null,
+      };
+      mockIssueService.getById.mockResolvedValue(issue);
+      mockIssueService.update.mockImplementation(async (_id: string, patch: Record<string, unknown>) => ({
+        ...issue,
+        ...patch,
+        updatedAt: new Date(),
+      }));
 
-    const res = await request(await createApp({
-      type: "agent",
-      agentId: "33333333-3333-4333-8333-333333333333",
-      companyId: "company-1",
-      runId: "55555555-5555-4555-8555-555555555555",
-    }))
-      .patch("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
-      .send({
-        status: "in_review",
-        executionPolicy: {
-          monitor: {
-            nextCheckAt: "2026-12-01T12:00:00.000Z",
-            scheduledBy: "assignee",
-            notes: "Wait for external QA report.",
+      // One clock reading, taken BEFORE the request: the floor is derived from it, so a slow minute
+      // cannot fail a correct implementation (review P2 on #141).
+      const readAt = Date.now();
+      const res = await request(await createApp({
+        type: "agent",
+        agentId: "33333333-3333-4333-8333-333333333333",
+        companyId: "company-1",
+        runId: "55555555-5555-4555-8555-555555555555",
+      }))
+        .patch("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        .send({
+          status: "in_review",
+          executionPolicy: {
+            monitor: {
+              nextCheckAt: requestedAt.toISOString(),
+              scheduledBy: "assignee",
+              notes: "Wait for external QA report.",
+            },
           },
-        },
-      });
+        });
 
-    expect(res.status).toBe(200);
-    expect(mockIssueService.update).toHaveBeenCalledWith(
-      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      expect.objectContaining({
-        status: "in_review",
-        monitorNextCheckAt: new Date("2026-12-01T12:00:00.000Z"),
-      }),
-      expect.anything(),
-    );
-  });
+      expect(res.status).toBe(200);
+      const patch = mockIssueService.update.mock.calls.at(-1)?.[1] as {
+        status?: string;
+        monitorNextCheckAt?: Date;
+      };
+      // The transition and the monitor time are asserted together: a run that saved the time but
+      // never moved the issue to in_review must fail (review P1 on #141).
+      expect(patch.status).toBe("in_review");
+      expect(patch.monitorNextCheckAt).toBeInstanceOf(Date);
+      const stored = (patch.monitorNextCheckAt as Date).getTime();
+      if (c.clamp) {
+        // Exact equality against the route's own constant: the clock is frozen for both sides, so
+        // stored === requested + MONITOR_MIN_INTERVAL_MS with no band, and widening the clamp by
+        // any amount fails.
+        // The business rule itself, then the exact floor from the frozen clock. The equality alone
+        // cannot catch a change to the constant (both sides read it); this pins the rule, so
+        // widening the clamp by ANY amount fails one of these two.
+        expect(MONITOR_MIN_INTERVAL_MS).toBe(2 * 60 * 60 * 1000);
+        expect(stored).toBe(readAt + MONITOR_MIN_INTERVAL_MS);
+      } else {
+        expect(stored).toBe(requestedAt.getTime());
+      }
+      vi.useRealTimers();
+    });
+  }
 
   it("allows board-authored in_review repair updates without a review path", async () => {
     const issue = {
