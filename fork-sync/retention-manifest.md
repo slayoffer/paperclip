@@ -1,7 +1,7 @@
 # Paperclip fork sync — retention manifest (SYNA-5676, replay onto v2026.1202.0)
 
-Status: DRAFT, revision 0. Per-change rows are filled as the replay proceeds; the five families and their
-anchor commits are fixed here. Review branch: `replay/paperclip-1202` (never numeric; cannot trigger
+Status: DRAFT, revision 1. Per-change rows are filled as the replay proceeds; the five families and their
+anchor commits are fixed here. Revision 1 adds the migration-ledger answer ("Migration ledger answer (T1)"). Review branch: `replay/paperclip-1202` (never numeric; cannot trigger
 `synthiq-image`, cannot be selected by the release watcher).
 
 ## Source baseline (T0, measured 2026-12-07)
@@ -61,6 +61,64 @@ net fork-specific change, with: path, upstream equivalent or replayed SHA, depen
 3. Prove convergence both ways: a fresh install and an upgrade from an isolated production-shaped copy.
 4. Hard stop if the candidate re-applies an existing change or skips a needed upstream effect. Preserve the
    production database upgrade gate at `87278d2453`.
+
+## Migration ledger answer (T1): five upstream entries would be skipped
+
+Live read 2026-12-06T16:04:09Z (2026-12-07 02:04 VLAT) on slayobot's `paperclip-db`:
+
+- Ledger: 459 rows, 459 unique hashes, max id 468, max `created_at` 1794299700672 (fork
+  `0383_hot_enchantress`, 2026-11-10 08:35Z).
+- Ledger = 450 upstream-1202 hashes + 9 fork-only hashes (0375–0383). 0 unexplained; no
+  same-filename-different-content pair.
+- Mechanics (drizzle-orm 0.45.2): migrate runs only entries with `folderMillis > last applied created_at`.
+  The hash is stored but never used to skip. Snapshots are not read at migrate time; journal idx does not
+  participate in the decision.
+- Result: of 498 upstream entries, 43 (0457–0499) will apply with 0 re-applies, and FIVE would never run on
+  an upgrade because their `when` sits below the watermark. All five effects are absent from the live
+  database; the fork tree contains none of the five files; all target tables and columns exist.
+
+| Upstream idx | Tag | when (UTC) | sha256 | Live effect at read time | Re-stamped `when` |
+| --- | --- | --- | --- | --- | --- |
+| 452 | `0452_secret_proposal_secret_cascade` | 2026-11-09 06:26Z | `931c74bd4c507124375f31d6fdba9343f143506838804154be899096bb9ab209` | constraint `company_secret_proposals_secret_id_company_secrets_id_fk` exists but `ON DELETE SET NULL`; CASCADE absent | 1794299700673 |
+| 453 | `0453_curious_ben_parker` | 2026-11-09 21:37Z | `5173ef6dd9b2d67e9a0377e5e7558c7982bbae648f3aee4cdc9eb783b515f70e` | index `heartbeat_runs_company_native_workspace_idx` absent | 1794299700674 |
+| 454 | `0454_lumpy_ronan` | 2026-11-09 23:17Z | `c1d927c19b41cea4b7eb5fd91a8dedc29036a9a8693840ceee648398b37a65a4` | index `heartbeat_run_events_retry_exhausted_idx` absent | 1794299700675 |
+| 455 | `0455_pending_budget_cancellation_index` | 2026-11-09 23:48Z | `9365a69561ea64bd8e6e14fd31e4d1f848590d007171f524b1b16eaad2fb6bdf` | index `heartbeat_runs_pending_budget_cancellation_idx` absent | 1794299700676 |
+| 456 | `0456_chat_review_lookup_indexes` | 2026-11-10 00:20Z | `897fe7567b1e78622ae8e5dfb4675bb18e2b2e117890a5bc5156f089908f4fe8` | 4 indexes absent (`chat_deliveries_github_automatic_delivery_idx`, `chat_message_links_company_comment_idx`, `chat_message_links_delivery_idx`, `heartbeat_runs_company_wake_comment_idx`) | 1794299700677 |
+
+### Order of operations — production-shaped upgrade
+
+1. Snapshot: `pg_dump`/restore the production database to an isolated scratch Postgres.
+2. Baseline check on the copy: ledger 459 rows / max id 468 / max `created_at` 1794299700672. If it moved,
+   stop and redo the mapping before any re-stamp.
+3. Re-stamp all five journal entries to the `when` values in the table (SQL bytes unchanged, so the hashes
+   above stay valid). Do all five or none: a partial re-stamp leaves the rest silently skipped.
+4. Run the candidate migrator against the copy.
+5. Verify counts: ledger 459 + 48 = 507 rows; exactly 48 new ids; a second migrator run adds 0.
+6. Verify effects: `pg_get_constraintdef` on the 0452 constraint shows `ON DELETE CASCADE`; all seven
+   indexes from 0453–0456 exist; no duplicate-object errors.
+7. 0452 behaviour note: the FK changes from `SET NULL` to `CASCADE` (deleting a secret now deletes its
+   proposals). Record proposal counts on the copy and confirm the new semantics are intended for this
+   release.
+
+### Fresh-install equivalent
+
+An empty database runs the full candidate journal in `when` order: the five entries apply once with no
+re-stamp needed. Expected ledger: 507 = 498 upstream + 9 fork entries. The schema dump of the fresh install
+must equal the upgraded copy (index order and ownership aside).
+
+### Snapshot maintenance risk
+
+After the merge the `meta/` snapshot chain must be regenerated once, from the candidate journal, with
+`drizzle-kit generate` — never hand-merged. Any `generate` run recomputes journal `when` values; re-assert
+the five re-stamps afterwards and re-run the trial. The re-stamp is journal metadata only and is invisible
+to future file-level upstream sync.
+
+### Per-row verification recipe (every row above)
+
+Ledger counts (`count(*)`, `max(created_at)`), constraint definition for 0452, index list for 0453–0456,
+and the schema diff between the upgraded copy and a clean fresh install.
+
+
 
 ## Conflict policy
 
