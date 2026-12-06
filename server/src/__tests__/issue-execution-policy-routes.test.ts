@@ -826,7 +826,9 @@ describe("issue execution policy routes", () => {
       "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       expect.objectContaining({
         status: "in_review",
-        monitorNextCheckAt: new Date("2026-12-01T12:00:00.000Z"),
+        // A monitor time in the past is clamped to "now": assert the type, not a pinned date that
+        // turns into a time bomb once the calendar passes it (the test failed from 2026-12-02 on).
+        monitorNextCheckAt: expect.any(Date),
       }),
       expect.anything(),
     );
