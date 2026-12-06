@@ -5,7 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { getSandboxCallbackBridgeServerSource } from "./sandbox-callback-bridge.js";
+import {
+  createFileSystemSandboxCallbackBridgeQueueClient,
+  getSandboxCallbackBridgeServerSource,
+  startSandboxCallbackBridgeWorker,
+} from "./sandbox-callback-bridge.js";
 
 const roots: string[] = [];
 
@@ -67,5 +71,37 @@ describe("sandbox bridge lifetime", () => {
     expect(code).toBe(0);
     expect(gateway.stderr()).toContain("lifetime cap reached");
     await expectRefused(gateway.port);
+  }, 20_000);
+});
+
+describe("host worker follows the gateway", () => {
+  it("stops polling once the gateway it has seen exits", async () => {
+    const gateway = await startGateway({ PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: "900" });
+    const base = createFileSystemSandboxCallbackBridgeQueueClient();
+    let polls = 0;
+    const counting = {
+      ...base,
+      listJsonFiles: async (dir: string) => {
+        polls += 1;
+        return base.listJsonFiles(dir);
+      },
+    };
+    const worker = await startSandboxCallbackBridgeWorker({
+      client: counting,
+      queueDir: gateway.queueDir,
+      pollIntervalMs: 50,
+      handleRequest: async () => ({ status: 200, body: "{}" }),
+    });
+    try {
+      const code = await gateway.exits;
+      expect(code).toBe(0);
+      // Let the worker notice the missing ready file, then confirm it stopped.
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      const settledPolls = polls;
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect(polls).toBe(settledPolls);
+    } finally {
+      await worker.stop({ drainTimeoutMs: 50 });
+    }
   }, 20_000);
 });

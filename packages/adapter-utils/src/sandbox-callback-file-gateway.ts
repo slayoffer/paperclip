@@ -237,6 +237,9 @@ async function runFileGateway() {
   async function shutdown() {
     clearInterval(exitCheckTimer);
     if (sweepTimer) clearTimeout(sweepTimer);
+    // Announce the exit to the host worker: a gateway that stopped accepting
+    // work must not leave its owner polling forever.
+    await fs.rm(readyFile, { force: true }).catch(() => undefined);
     // A drained-but-stuck upload must not outlive the exit decision.
     const forceExit = setTimeout(() => process.exit(0), 5000);
     forceExit.unref?.();

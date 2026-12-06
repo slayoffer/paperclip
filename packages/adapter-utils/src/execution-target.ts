@@ -4973,11 +4973,11 @@ export async function startAdapterExecutionTargetPaperclipBridge(input: {
         logsDir: sandboxCallbackBridgeDirectories(queueDir).logsDir,
         shellCommand,
       });
+      await onLog("stdout", "[paperclip] Sandbox run log streaming enabled for this run.\n");
     } catch (error) {
       await Promise.allSettled([server?.stop(), worker?.stop()]);
       throw error;
     }
-    await onLog("stdout", "[paperclip] Sandbox run log streaming enabled for this run.\n");
   }
 
   return {

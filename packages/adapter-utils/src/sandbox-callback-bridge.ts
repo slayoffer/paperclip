@@ -387,7 +387,9 @@ export function buildSandboxCallbackBridgeEnv(input: {
     PAPERCLIP_BRIDGE_MAX_BODY_BYTES: String(
       normalizeTimeoutMs(input.maxBodyBytes, DEFAULT_BRIDGE_MAX_BODY_BYTES),
     ),
-    PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: String(DEFAULT_BRIDGE_MAX_LIFETIME_MS),
+    PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: String(
+      normalizeTimeoutMs(input.maxLifetimeMs ?? Number(process.env.PAPERCLIP_BRIDGE_MAX_LIFETIME_MS || ""), DEFAULT_BRIDGE_MAX_LIFETIME_MS),
+    ),
   };
 }
 
@@ -794,6 +796,8 @@ export async function startSandboxCallbackBridgeWorker(input: {
   }
 
   let stopping = false;
+  let gatewayEverSeen = false;
+  let lastGatewayCheckAt = 0;
   let inFlight = 0;
   let settled = false;
   let stopDeadline = Number.POSITIVE_INFINITY;
@@ -1485,6 +1489,23 @@ export async function startSandboxCallbackBridgeWorker(input: {
           );
           lastProgressAt = Date.now();
           consecutivePollFailures = 0;
+          // Follow the gateway's liveness: once it has been seen, a missing
+          // ready file means it exited (lifetime cap or crash) and this worker
+          // must stop instead of polling a queue nobody will serve.
+          const gatewayCheckDue = Date.now() - lastGatewayCheckAt >= Math.max(1_000, pollIntervalMs * 5);
+          if (gatewayCheckDue && !stopping && input.client.fileSize) {
+            lastGatewayCheckAt = Date.now();
+            // A stat (not a read) keeps the liveness probe off the request-read
+            // path, so a stalled reader cannot wedge it and a probe failure
+            // cannot consume a request read.
+            const gatewayAlive = await input.client.fileSize(directories.readyFile)
+              .then(() => true, () => false);
+            if (gatewayAlive) gatewayEverSeen = true;
+            else if (gatewayEverSeen) {
+              console.warn("[paperclip] sandbox callback bridge gateway exited; stopping the worker.");
+              break;
+            }
+          }
         } catch (error) {
           if (stopping) {
             break;
@@ -2339,6 +2360,17 @@ function runHttp2Gateway() {
     process.stdout.write(encodeDuplexFrame(frame));
   }
 
+  // The duplex gateway serves a live channel, so its lifetime is bounded here
+  // too: an orphaned session must not accept work past the cap.
+  if (maxLifetimeMs > 0) {
+    const h2StartedAt = Date.now();
+    const h2LifetimeTimer = setInterval(() => {
+      if (Date.now() - h2StartedAt < maxLifetimeMs) return;
+      diag("lifetime cap reached; exiting");
+      process.exit(0);
+    }, 5000);
+    h2LifetimeTimer.unref?.();
+  }
   const authority = "bridge.internal";
   let session = null;
   let unavailable = false;
