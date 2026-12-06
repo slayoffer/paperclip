@@ -1,6 +1,6 @@
 # Paperclip fork sync — retention manifest (SYNA-5676, replay onto v2026.1202.0)
 
-Status: DRAFT, revision 3. Per-change rows are filled as the replay proceeds; the five families and their
+Status: DRAFT, revision 4. Per-change rows are filled as the replay proceeds; the five families and their
 anchor commits are fixed here. Revision 1 adds the migration-ledger answer ("Migration ledger answer (T1)"). Review branch: `replay/paperclip-1202` (never numeric; cannot trigger
 `synthiq-image`, cannot be selected by the release watcher).
 
@@ -152,6 +152,28 @@ The replayed SSH transport has a named test set in `packages/adapter-utils`:
 `src/ssh-command-managed.test.ts` (the `fileSync` runner option) and
 `src/ssh-fixture.test.ts` (the `stdinPrefix` spawn target end-to-end). Same inputs must
 produce the same transport choice; the ProxyCommand and stdin assertions are the oracle.
+
+## T2 convergence (scratch Postgres, 2026-12-07)
+
+Production schema + the real 459-row ledger restored into scratch Postgres 17;
+migrator = `pnpm --filter @paperclipai/db run migrate` from the replay tree.
+
+- Fresh install: 507 migrations applied; the five re-stamped effects present
+  (FK `ON DELETE CASCADE`, all seven indexes).
+- Pristine upgrade: 48 applied (0457-0499 + the five); ledger 459 -> 507.
+- One-migration-behind: row `0508` (id 466, hash 7e1d0898) and its effects removed;
+  49 applied (the re-run + 48); ledger 507.
+- Convergence: catalog comparison (information_schema.columns, pg_constraint,
+  pg_indexes, pg_trigger, pg_proc md5; `\pset format unaligned` + comm on sorted
+  output) shows zero migration-created objects missing from the fresh install;
+  every upgraded-only object is pre-existing production. ONE divergence:
+  `heartbeat_runs_company_issue_coalesce_idx` and
+  `heartbeat_runs_company_recovery_action_idx` keep the older
+  `created_at DESC` on an upgrade because fork migration `0506` uses
+  `CREATE INDEX IF NOT EXISTS` over pre-existing indexes -> STOP item.
+  Fix: forward migration `0509` (DROP INDEX IF EXISTS + CREATE INDEX
+  CONCURRENTLY) and a rule that later migrations must not rely on IF NOT EXISTS
+  over pre-existing objects.
 
 ## Conflict policy
 
