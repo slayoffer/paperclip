@@ -784,14 +784,14 @@ export async function startSandboxCallbackBridgeWorker(input: {
     directories.logsDir,
   ];
   const heartbeatPath = path.posix.join(directories.rootDir, "host.heartbeat");
-  let lastHeartbeatWriteAt = 0;
-  const touchHeartbeat = async () => {
-    const now = Date.now();
-    if (now - lastHeartbeatWriteAt < Math.max(250, pollIntervalMs)) return;
-    lastHeartbeatWriteAt = now;
-    await input.client.writeTextFile(heartbeatPath, String(now)).catch(() => undefined);
-  };
+  // Refresh on an interval independent of request processing: a single relayed
+  // request can run for tens of seconds, and a heartbeat tied to the poll loop
+  // would expire while the worker is healthy and busy.
+  const heartbeatIntervalMs = Math.max(250, Math.min(pollIntervalMs, Math.floor(DEFAULT_BRIDGE_HEARTBEAT_TIMEOUT_MS / 3)));
+  const touchHeartbeat = () => input.client.writeTextFile(heartbeatPath, String(Date.now())).catch(() => undefined);
   await touchHeartbeat();
+  const heartbeatTimer = setInterval(touchHeartbeat, heartbeatIntervalMs);
+  heartbeatTimer.unref?.();
   if (input.client.makeDirs) {
     await input.client.makeDirs(queueDirectories);
   } else {
@@ -1494,7 +1494,6 @@ export async function startSandboxCallbackBridgeWorker(input: {
           );
           lastProgressAt = Date.now();
           consecutivePollFailures = 0;
-          await touchHeartbeat();
         } catch (error) {
           if (stopping) {
             break;
@@ -1611,6 +1610,7 @@ export async function startSandboxCallbackBridgeWorker(input: {
       }
     } finally {
       clearInterval(watchdogTimer);
+      clearInterval(heartbeatTimer);
       settled = true;
       if (settleResolve) {
         settleResolve();

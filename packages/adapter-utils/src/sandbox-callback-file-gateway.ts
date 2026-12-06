@@ -211,17 +211,25 @@ async function runFileGateway() {
         return;
       }
     }
-    if (queueV2Enabled) {
+    if (queueV2Enabled && sweepFailures < ${BRIDGE_SWEEP_FAILURE_LIMIT}) {
       try {
+        // The lifecycle helper treats an unreadable directory as empty; probe
+        // the directory first so a persistent permission fault reaches the
+        // failure bound instead of resetting it silently.
+        await fs.readdir(requestsDir);
         await lifecycle.sweep();
         sweepFailures = 0;
       } catch (error) {
         sweepFailures += 1;
         process.stderr.write("[paperclip-bridge] queue cleanup failed ("
           + sweepFailures + "/" + ${BRIDGE_SWEEP_FAILURE_LIMIT} + "): " + error.message + "\\n");
+        if (sweepFailures >= ${BRIDGE_SWEEP_FAILURE_LIMIT}) {
+          process.stderr.write("[paperclip-bridge] queue cleanup disabled after repeated failures\\n");
+        }
       }
     }
-    if (sweepFailures >= ${BRIDGE_SWEEP_FAILURE_LIMIT}) return;
+    // The maintenance timer stays alive even after sweeping is disabled: the
+    // heartbeat and lifetime checks above are the exit paths and must keep running.
     maintenanceTimer = setTimeout(runMaintenance, jitteredSweepDelay());
     maintenanceTimer.unref?.();
   }
@@ -230,6 +238,9 @@ async function runFileGateway() {
 
   async function shutdown() {
     if (maintenanceTimer) clearTimeout(maintenanceTimer);
+    // A drained-but-stuck upload must not outlive the exit decision.
+    const forceExit = setTimeout(() => process.exit(0), 5000);
+    forceExit.unref?.();
     server.close(() => {
       process.exit(0);
     });

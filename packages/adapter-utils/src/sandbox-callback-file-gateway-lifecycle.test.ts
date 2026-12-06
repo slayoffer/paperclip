@@ -1,11 +1,16 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { getSandboxCallbackBridgeServerSource } from "./sandbox-callback-bridge.js";
+import {
+  createFileSystemSandboxCallbackBridgeQueueClient,
+  getSandboxCallbackBridgeServerSource,
+  sandboxCallbackBridgeDirectories,
+  startSandboxCallbackBridgeWorker,
+} from "./sandbox-callback-bridge.js";
 
 const roots: string[] = [];
 
@@ -97,6 +102,46 @@ describe("sandbox bridge lifetime", () => {
       expect(gateway.stderr()).toContain("lifetime cap reached");
     } finally {
       clearInterval(refresher);
+    }
+  }, 20_000);
+});
+
+describe("bridge host worker heartbeat", () => {
+  it("keeps the heartbeat fresh while a long request is in flight", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "bridge-worker-heartbeat-"));
+    roots.push(root);
+    const queueDir = path.join(root, "queue");
+    const directories = sandboxCallbackBridgeDirectories(queueDir);
+    await mkdir(directories.requestsDir, { recursive: true });
+    const worker = await startSandboxCallbackBridgeWorker({
+      client: createFileSystemSandboxCallbackBridgeQueueClient(),
+      queueDir,
+      pollIntervalMs: 50,
+      handleRequest: async () => {
+        // Longer than the heartbeat interval and longer than the gateway's
+        // default staleness timeout would allow without an independent timer.
+        await new Promise((resolve) => setTimeout(resolve, 1_500));
+        return { status: 200, body: "{}" };
+      },
+    });
+    try {
+      const heartbeatFile = path.join(directories.rootDir, "host.heartbeat");
+      await writeFile(
+        path.join(directories.requestsDir, "slow.json"),
+        JSON.stringify({
+          id: "slow", method: "GET", path: "/api/agents/me", query: "",
+          headers: { authorization: "Bearer test-token" }, body: "",
+          createdAt: new Date().toISOString(),
+        }),
+        "utf8",
+      );
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const first = (await stat(heartbeatFile)).mtimeMs;
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      const second = (await stat(heartbeatFile)).mtimeMs;
+      expect(second).toBeGreaterThan(first);
+    } finally {
+      await worker.stop();
     }
   }, 20_000);
 });
