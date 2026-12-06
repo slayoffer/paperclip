@@ -15,12 +15,23 @@ import { fileURLToPath } from "node:url";
 import {
   checkNewMigrationCompatibility,
   classifyMigrationSequence,
+  compatBaseRefs,
   parseNonTransactionalMigrations,
   summarizeMigrationCompatibility,
   type MigrationCompatInput,
 } from "../src/migration-compatibility.js";
 
 const migrationsDir = fileURLToPath(new URL("../src/migrations", import.meta.url));
+const lineBasePath = fileURLToPath(new URL("../migration-line-base.txt", import.meta.url));
+
+/** The sync line's base tag, when this branch carries one. */
+function readLineBase(): string | null {
+  try {
+    return readFileSync(lineBasePath, "utf8");
+  } catch {
+    return null;
+  }
+}
 const executorPath = fileURLToPath(new URL("../src/client.ts", import.meta.url));
 
 function journalFiles(): string[] {
@@ -47,7 +58,7 @@ function git(args: string[]): string | null {
 
 /** Journal migrations split by whether the merge base has them, or null without git history. */
 function migrationsAddedSince(requestedBase: string | null): { base: string; prior: string[]; files: string[] } | null {
-  for (const ref of requestedBase ? [requestedBase] : ["origin/master", "master"]) {
+  for (const ref of compatBaseRefs(requestedBase, readLineBase())) {
     const base = git(["merge-base", "HEAD", ref])?.trim();
     if (!base) continue;
     // ls-tree lists the current directory (the migrations folder) of the base.
