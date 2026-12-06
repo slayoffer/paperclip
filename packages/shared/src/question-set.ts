@@ -8,13 +8,33 @@ function syntheticOptionId(existing: readonly string[], preferred: string): stri
 }
 
 /** Project a complete canonical form into the legacy storage/answer contract. */
+/**
+ * String#slice counts UTF-16 code units, so it can cut an emoji in half and leave
+ * a lone surrogate in the derived compatibility fields. Cut by code point, and
+ * never exceed the UTF-16 unit cap the compatibility schema enforces.
+ */
+export function truncateCodePoints(value: string, maxCodePoints: number, maxUnits = Infinity): string {
+  let out = "";
+  let codePoints = 0;
+  let units = 0;
+  for (const character of value) {
+    if (codePoints + 1 > maxCodePoints || units + character.length > maxUnits) break;
+    out += character;
+    codePoints += 1;
+    units += character.length;
+  }
+  return out;
+}
+
 export function questionSetToAskUserQuestionsPayload(
   questionSet: PaperclipQuestionSetPayload,
 ): AskUserQuestionsPayload {
   return {
     version: 1,
-    ...(questionSet.title ? { title: questionSet.title.slice(0, 240) } : {}),
-    ...(questionSet.submitLabel ? { submitLabel: questionSet.submitLabel.slice(0, 120) } : {}),
+    ...(questionSet.title ? { title: truncateCodePoints(questionSet.title, 240, 240) } : {}),
+    ...(questionSet.submitLabel
+      ? { submitLabel: truncateCodePoints(questionSet.submitLabel, 120, 120) }
+      : {}),
     questionSet,
     questions: questionSet.questions.map((question) => {
       const options = (question.options ?? []).map(({ id, label, description }) => ({

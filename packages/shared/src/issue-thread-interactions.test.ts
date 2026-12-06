@@ -98,6 +98,30 @@ describe("issue thread interaction schemas", () => {
     expect(JSON.stringify(labelConflict.error?.issues)).toContain("questionSet.submitLabel");
   });
 
+  it("keeps an emoji whole when the compatibility label is truncated", () => {
+    // 119 ASCII characters then one emoji (2 UTF-16 units): String#slice(0,120)
+    // would cut the surrogate pair in half.
+    const label = "a".repeat(119) + "😀";
+    const questionSet = {
+      schema: "paperclip.question_set.v1",
+      submitLabel: label,
+      title: "😀".repeat(121),
+      questions: [{ id: "scope", prompt: "Review scope?", required: true, answerMode: "text" }],
+    };
+    const parsed = createIssueThreadInteractionSchema.parse({
+      kind: "ask_user_questions",
+      payload: { version: 1, questionSet },
+    });
+    if (parsed.kind !== "ask_user_questions") throw new Error("expected questions");
+    // The emoji cannot fit in 120 UTF-16 units, so it is dropped whole, never split.
+    expect(parsed.payload.submitLabel).toBe("a".repeat(119));
+    expect(parsed.payload.title).toBe("😀".repeat(120));
+    for (const value of [parsed.payload.submitLabel!, parsed.payload.title!]) {
+      expect(value).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+      expect(Array.from(value).length).toBeLessThanOrEqual(value === parsed.payload.submitLabel ? 120 : 240);
+    }
+  });
+
   it("rejects canonical-only forms with invalid modes or missing questions", () => {
     for (const questionSet of [
       { schema: "paperclip.question_set.v1", questions: [] },

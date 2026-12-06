@@ -42,7 +42,7 @@ import {
   trustAuthorizationPolicySchema,
 } from "./trust-policy.js";
 import { objectWithoutDefaults } from "./partial.js";
-import { questionSetToAskUserQuestionsPayload } from "../question-set.js";
+import { questionSetToAskUserQuestionsPayload, truncateCodePoints } from "../question-set.js";
 
 export const issueBlockedInboxStateSchema = z.enum([
   "needs_attention",
@@ -2042,8 +2042,8 @@ const createLegacyAskUserQuestionsPayloadSchema = askUserQuestionsPayloadSchema.
   if (
     value.questionSet.submitLabel !== undefined &&
     value.submitLabel != null &&
-    // The compatibility label is capped at 120 chars, so compare like for like.
-    value.questionSet.submitLabel.slice(0, 120).trim() !== value.submitLabel.trim()
+    // The compatibility label is capped at 120 code points, so compare like for like.
+    truncateCodePoints(value.questionSet.submitLabel, 120, 120).trim() !== value.submitLabel.trim()
   ) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
