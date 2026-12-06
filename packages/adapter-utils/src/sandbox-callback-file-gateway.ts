@@ -8,6 +8,7 @@ const BRIDGE_SWEEP_FAILURE_LIMIT = 5;
 export function sandboxCallbackFileGatewaySource(): string {
   return `${sandboxCallbackQueueLifecycleSource()}
 async function runFileGateway() {
+  const startedAt = Date.now();
   const requestsDir = path.posix.join(queueDir, "requests");
   const responsesDir = path.posix.join(queueDir, "responses");
   const logsDir = path.posix.join(queueDir, "logs");
@@ -100,6 +101,10 @@ async function runFileGateway() {
         }
       }
 
+      if (maxLifetimeMs > 0 && Date.now() - startedAt >= maxLifetimeMs) {
+        writeJsonResponse(res, 503, { error: "Bridge lifetime expired." });
+        return;
+      }
       const url = new URL(req.url || "/", "http://127.0.0.1");
       const contentType = typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : "";
       const multipartAttachment = req.method === "POST"
@@ -190,10 +195,9 @@ async function runFileGateway() {
     }
   });
 
-  const startedAt = Date.now();
   // One bounded check: the lifetime cap. It runs on its own timer, so a stalled
   // sweep can never stop the exit decision.
-  const exitCheckIntervalMs = 5_000;
+  const exitCheckIntervalMs = 1_000;
   async function runExitChecks() {
     if (maxLifetimeMs > 0 && Date.now() - startedAt >= maxLifetimeMs) {
       process.stderr.write("[paperclip-bridge] lifetime cap reached; exiting\\n");

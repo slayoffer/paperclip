@@ -357,7 +357,7 @@ export function sandboxCallbackBridgeDirectories(rootDir: string): SandboxCallba
   };
 }
 
-function resolveBridgeLifetimeMs(override?: number | null): number {
+export function resolveBridgeLifetimeMs(override?: number | null): number {
   const envRaw = (process.env.PAPERCLIP_BRIDGE_MAX_LIFETIME_MS || "").trim();
   const raw = override ?? (envRaw.length > 0 ? Number(envRaw) : undefined);
   if (raw === undefined || raw === null || Number.isNaN(raw)) return DEFAULT_BRIDGE_MAX_LIFETIME_MS;
@@ -810,6 +810,7 @@ export async function startSandboxCallbackBridgeWorker(input: {
 
   let stopping = false;
   let gatewayEverSeen = false;
+  let consecutiveGatewayMisses = 0;
   let lastGatewayCheckAt = 0;
   // The worker outlives the gateway only as long as its own cap allows: if the
   // gateway is killed between writing ready.json and its first removal, the
@@ -1513,10 +1514,15 @@ export async function startSandboxCallbackBridgeWorker(input: {
           // cannot consume a request read.
           const gatewayAlive = await input.client.fileSize(directories.readyFile)
             .then(() => true, () => false);
-          if (gatewayAlive) gatewayEverSeen = true;
+          if (gatewayAlive) { gatewayEverSeen = true; consecutiveGatewayMisses = 0; }
           else if (gatewayEverSeen) {
-            console.warn("[paperclip] sandbox callback bridge gateway exited; stopping the worker.");
-            break;
+            // One failed stat (a transient sandbox exec timeout) must not stop a
+            // live worker: require three consecutive misses.
+            consecutiveGatewayMisses += 1;
+            if (consecutiveGatewayMisses >= 3) {
+              console.warn("[paperclip] sandbox callback bridge gateway exited; stopping the worker.");
+              break;
+            }
           }
         }
         let fileNames: string[];
@@ -1571,6 +1577,7 @@ export async function startSandboxCallbackBridgeWorker(input: {
           continue;
         }
         for (const fileName of actionableFileNames) {
+          if (Date.now() - workerStartedAt >= workerMaxLifetimeMs) break;
           if (stopping && Date.now() >= stopDeadline) break;
           inFlight += 1;
           try {
@@ -2390,7 +2397,7 @@ function runHttp2Gateway() {
       if (Date.now() - h2StartedAt < maxLifetimeMs) return;
       diag("lifetime cap reached; exiting");
       process.exit(0);
-    }, 5000);
+    }, 1000);
     h2LifetimeTimer.unref?.();
   }
   const authority = "bridge.internal";

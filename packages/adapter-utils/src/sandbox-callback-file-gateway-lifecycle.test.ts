@@ -95,8 +95,8 @@ describe("host worker follows the gateway", () => {
     try {
       const code = await gateway.exits;
       expect(code).toBe(0);
-      // Let the worker notice the missing ready file, then confirm it stopped.
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      // Three consecutive probe misses are required before the worker stops.
+      await new Promise((resolve) => setTimeout(resolve, 4_500));
       const settledPolls = polls;
       await new Promise((resolve) => setTimeout(resolve, 1_500));
       expect(polls).toBe(settledPolls);
