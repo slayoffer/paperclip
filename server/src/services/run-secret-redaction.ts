@@ -30,6 +30,14 @@ export function runSecretRedactionVersionSql() {
   return sql<string>`md5(coalesce((${heartbeatRuns.contextSnapshot}->${REGISTRY_KEY})::text, ''))`;
 }
 
+/** Preserve concurrent registrations when the execution replaces its context snapshot. */
+export function preserveRunSecretRegistry(context: Record<string, unknown>) {
+  return sql`(${JSON.stringify(context)}::jsonb - 'paperclipSecretRedactions') ||
+    (case when ${heartbeatRuns.contextSnapshot} ? 'paperclipSecretRedactions'
+      then jsonb_build_object('paperclipSecretRedactions', ${heartbeatRuns.contextSnapshot} -> 'paperclipSecretRedactions')
+      else '{}'::jsonb end)`;
+}
+
 type RegistryEntry = {
   fingerprintSha256: string;
   material: StoredSecretVersionMaterial;
@@ -78,8 +86,7 @@ export function redactRegisteredSecretValues<T>(input: T, values: string[], cred
   ) as T;
 }
 
-async function registerEncryptedValues(db: Db, key: string, companyId: string, runId: string, values: readonly string[]) {
-  const provider = getSecretProvider("local_encrypted");
+async function registerEncryptedValues(db: Db, key: string, companyId: string, runId: string, values: readonly string[]) {  const provider = getSecretProvider("local_encrypted");
   const fingerprints = new Map(values.filter(Boolean).map((value) =>
     [createHash("sha256").update(value).digest("hex"), value] as const));
   if (fingerprints.size === 0) return;
@@ -132,6 +139,15 @@ export function createRunOutputSecretStore(db: Db) {
   };
 }
 
+// Bumped after each successful registration in this server process, so a live run-log writer can re-read the registry
+// exactly when it changed (SYNA-1817). The secrets route and the heartbeat run in the same process.
+// Versions come from one process-wide counter, so a version is never reused, even after the map is cleared.
+const registryVersions = new Map<string, number>();
+let registryVersionSeq = 0;
+export function runSecretRegistryVersion(runId: string): number {
+  return registryVersions.get(runId) ?? 0;
+}
+
 export function createRunSecretRedactionRegistry(db: Db) {
   const provider = getSecretProvider("local_encrypted");
 
@@ -171,8 +187,12 @@ export function createRunSecretRedactionRegistry(db: Db) {
     redactionValuesForRun: async (companyId: string, runId: string) => valuesForRuns(await db
       .select({ contextSnapshot: registrySnapshot }).from(heartbeatRuns)
       .where(and(eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.id, runId)))),
-    register: (companyId: string, runId: string, value: string) =>
-      registerEncryptedValues(db, REGISTRY_KEY, companyId, runId, [value]),
+    register: async (companyId: string, runId: string, value: string) => {
+      await registerEncryptedValues(db, REGISTRY_KEY, companyId, runId, [value]);
+      if (registryVersions.size > 10_000) registryVersions.clear();
+      registryVersionSeq += 1;
+      registryVersions.set(runId, registryVersionSeq);
+    },
     redactForRuns: async <T extends { id: string }>(companyId: string, runs: T[], viewerUserId: string | null = null): Promise<T[]> => {
       if (runs.length === 0) return [];
       const rows = await db.select({ id: heartbeatRuns.id, contextSnapshot: registrySnapshot, credentialConnectionName: credentialAccessConnectionNameSql(viewerUserId) })
@@ -205,6 +225,9 @@ export function createRunSecretRedactionRegistry(db: Db) {
       const disclosure = await valuesForRun(companyId, runId, viewerUserId);
       return redactRegisteredSecretValues(withoutSqlRunError(value), disclosure.values, disclosure.credentialConnectionName);
     },
+    /** Decrypted values registered for one run; for write-time masking only, never stored or logged. */
+    valuesForRun: async (companyId: string, runId: string): Promise<string[]> =>
+      (await valuesForRun(companyId, runId, null)).values,
     redactForIssue: async <T>(companyId: string, issueId: string, value: T): Promise<T> =>
       redactRegisteredSecretValues(value, await valuesForIssue(companyId, issueId)),
   };

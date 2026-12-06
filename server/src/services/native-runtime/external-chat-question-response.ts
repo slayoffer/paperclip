@@ -21,10 +21,8 @@ import {
   issueThreadInteractions,
 } from "@paperclipai/db";
 import type { AskUserQuestionsInteraction } from "@paperclipai/shared";
-import {
-  parseChatQuestionFormSubmitTokenPayload,
-  validateChatQuestionFormSubmission,
-} from "../chat-question-forms.js";
+import { completedQuestionFormMatchesInteraction } from "./external-chat-question-form-receipt.js";
+import { buildQuestionResponseDeliveryEnvelope, matchesQuestionResponseDeliveryDigest } from "../question-response-delivery-envelope.js";
 import { questionResponseDeliveryValues } from "../question-response-delivery.js";
 import { voiceSessionStore, type VoiceTransaction, currentVoiceCredentialFingerprint } from "../voice/voice-session-store.js";
 import { nativeSha256 } from "./canonical.js";
@@ -422,17 +420,15 @@ async function resolveQuestionResponseChain(
     return null;
   let expected: ReturnType<typeof questionResponseDeliveryValues>;
   try {
-    expected = questionResponseDeliveryValues(
-      interaction as unknown as AskUserQuestionsInteraction,
-    );
+    const hydrated = interaction as unknown as AskUserQuestionsInteraction;
+    expected = questionResponseDeliveryValues(hydrated);
+    if (!matchesQuestionResponseDeliveryDigest(
+      hydrated, buildQuestionResponseDeliveryEnvelope(hydrated), delivery.payloadSha256,
+    )) return null;
   } catch {
     return null;
   }
-  if (
-    delivery.payloadSha256 !== expected.payloadSha256 ||
-    delivery.correlationId !== expected.correlationId
-  )
-    return null;
+  if (delivery.correlationId !== expected.correlationId) return null;
 
   if (provider === "speko") {
     // A model-selected interaction ID is insufficient. Require the exact

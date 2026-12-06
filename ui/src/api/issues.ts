@@ -1,3 +1,5 @@
+import { issueListSearchParams, type IssueListFilters } from "./issue-list-search-params";
+export type { IssueListFilters } from "./issue-list-search-params";
 import type { SetIssueTitle } from "@paperclipai/shared";
 import { ISSUE_CHAT_BOOTSTRAP_MAX_IDS, ISSUE_SUMMARIES_MAX_IDS, type IssueChatBootstrap } from "@paperclipai/shared";
 import type { RunForIssue } from "./activity";
@@ -7,7 +9,7 @@ import type { ExecutionReconciliation } from "@paperclipai/shared";
 import type { IssueContextUsage } from "@paperclipai/shared";
 import type {
   AcceptedPlanDecompositionSummary,
-  AskUserQuestionsAnswer,
+  RespondIssueThreadInteractionInput,
   Approval,
   CompactIssue,
   InboxMineSnapshot,
@@ -106,6 +108,8 @@ type AcceptInteractionInput = {
   selectedClientKeys?: string[];
   selectedOptionIds?: string[];
   rememberAction?: boolean;
+  expectedRevision?: string;
+  idempotencyKey?: string;
 };
 
 /** Whether a stored accepted resolution records exactly this accept request. */
@@ -287,7 +291,6 @@ function issueListSearchParams(filters?: IssueListFilters) {
   if (filters?.afterId) params.set("afterId", filters.afterId);
   return params;
 }
-
 export const issuesApi = {
   inboxMine: (companyId: string, options?: RequestOptions) => {
     const path = `/companies/${companyId}/inbox/mine`;
@@ -624,7 +627,7 @@ export const issuesApi = {
   acceptInteraction: (
     id: string,
     interactionId: string,
-    data?: AcceptInteractionInput,
+    data?: AcceptInteractionInput,rk
   ) =>
     resolveInteractionOnce(
       id,
@@ -637,17 +640,16 @@ export const issuesApi = {
           data ?? {},
         ),
     ),
-  rejectInteraction: (id: string, interactionId: string, reason?: string) =>
+  rejectInteraction: (id: string, interactionId: string, reason?: string, preconditions?: { expectedRevision?: string; idempotencyKey?: string }) =>
     resolveInteractionOnce(
       id,
       interactionId,
-      `reject:${JSON.stringify(reason ?? null)}`,
+      `reject:${JSON.stringify([reason ?? null, preconditions?.expectedRevision ?? null, preconditions?.idempotencyKey ?? null])}`,
       (current) => rejectedResolutionMatches(current, reason),
       () =>
         api.post<IssueThreadInteraction>(
           `/issues/${id}/interactions/${interactionId}/reject`,
-          reason ? { reason } : {},
-        ),
+          { ...preconditions, ...(reason ? { reason } : {}) },
     ),
   cancelInteraction: (id: string, interactionId: string, reason?: string) =>
     api.post<IssueThreadInteraction>(
@@ -664,10 +666,7 @@ export const issuesApi = {
   respondToInteraction: (
     id: string,
     interactionId: string,
-    data: {
-      answers: AskUserQuestionsAnswer[];
-      summaryMarkdown?: string | null;
-    },
+    data: RespondIssueThreadInteractionInput,
   ) =>
     resolveInteractionOnce(
       id,

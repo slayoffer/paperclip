@@ -3,6 +3,7 @@ import { DELIVERY_QUEUES } from "../delivery-work-notifications.js";
 import type { createDeliveryWorkCoordinator } from "../delivery-work-coordinator.js";
 import { registerScopedDeadlineWork } from "../scoped-deadline-work.js";
 import { and, asc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { SYSTEM_RESOLUTION_VIA } from "../interaction-resolution-attribution.js";
 import {
   approvals, heartbeatRuns, issueApprovals, issueThreadInteractions, issues,
   nativeRunFinalizations, statusDecisionEffects, statusDecisions, workAssessments,
@@ -90,6 +91,7 @@ async function dismissCandidates(db: Db, candidates: Awaited<ReturnType<typeof f
         const [cancelled] = await tx.update(issueThreadInteractions).set({
           status: "cancelled",
           result: { version: 1, outcome: "withdrawn", reason: "A Paperclip upgrade does not require completion review." },
+          ...SYSTEM_RESOLUTION_VIA,
           resolvedAt: now,
           updatedAt: now,
         }).where(and(

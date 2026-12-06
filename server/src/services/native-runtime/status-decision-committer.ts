@@ -26,6 +26,7 @@ import { lockNativeGovernanceSources, pendingNativeGovernance } from "./native-g
 import { findSupersededExternalReviewRequests, supersedeExternalReviewRequestsInTransaction } from "./superseded-external-review-requests.js";
 import { normalizePrpResultSignals, type PrpStructuredRunResult } from "../../vendor/paperclip-runner/index.js";
 import { readNativeMonitorDelivery, readNativePreservedMonitorWait, readNativeSupersededMonitorWait, type NativeSupersededMonitorWait, type NativeMonitorDelivery, type NativePreservedMonitorWait } from "./native-monitor-delivery.js";
+import { SYSTEM_RESOLUTION_VIA } from "../interaction-resolution-attribution.js";
 import { readNativePlanWait, type NativePlanWaitSource } from "./native-plan-wait.js";
 import { activeIssueInteractionCondition } from "../issue-question-context.js";
 import { questionsAwaitedByAgentBlock } from "../blocked-question-answer.js";
@@ -75,13 +76,13 @@ import {
   isExternalChatWaitAuthorizationContention,
   resolveExternalChatResponseWaitAuthorizationInTransaction,
 } from "./chat-attachment-reuse.js";
-import { issueService } from "../issues.js";
+import { issueService, executeIssuePostCommitActions, type IssuePostCommitAction } from "../issues.js";
 import { COMPLETION_REVIEW_STAGE_REASON, COMPLETION_REVIEW_STAGE_REJECTED_REASON, completionReviewStageEntry } from "../issue-execution-policy.js";
 import { companySkillService } from "../company-skills.js";
 import { syncRoutineRunStatusForIssue } from "../routine-run-status.js";
 import { issueThreadInteractionService } from "../issue-thread-interactions.js";
 import { issueRecoveryActionService } from "../issue-recovery-actions.js";
-import { buildIssueBlockersResolvedWakeIdempotencyKey } from "../issue-dependency-wakeups.js";
+import { dependencyCompletionWakeKey } from "./dependency-completion-wake.js";
 import {
   persistActivity,
   publishActivity,
@@ -669,7 +670,7 @@ async function materializeDecisionEffect(input: {
           ],
         },
       },
-      { agentId: input.actorAgentId, systemId: "native-status-committer", runId: input.runId },
+      { agentId: input.actorAgentId, systemId: "native-status-committer", runId: input.runId, via: SYSTEM_RESOLUTION_VIA },
     );
     return {
       effectKind: effect.kind,
@@ -717,7 +718,7 @@ async function materializeDecisionEffect(input: {
     const interaction = await issueThreadInteractionService(input.tx).create(
       input.issue,
       reviewInput,
-      { agentId: input.actorAgentId, systemId: "native-status-committer", runId: input.runId },
+      { agentId: input.actorAgentId, systemId: "native-status-committer", runId: input.runId, via: SYSTEM_RESOLUTION_VIA },
       { supersedePendingSiblingInteractions: false },
     );
     // The card and its next actor commit together. The post-commit dispatcher
@@ -1007,7 +1008,7 @@ async function materializeDecisionEffect(input: {
     if (!input.issue.assigneeAgentId)
       throw new Error("native_recovery_owner_missing");
     const interaction = await input.tx
-      .select({ id: issueThreadInteractions.id })
+      .select({ id: issueThreadInteractions.id, resolvedAt: issueThreadInteractions.resolvedAt })
       .from(issueThreadInteractions)
       .where(
         and(
@@ -1024,6 +1025,7 @@ async function materializeDecisionEffect(input: {
       .update(issueThreadInteractions)
       .set({
         status: "expired",
+        ...(interaction.resolvedAt === null ? SYSTEM_RESOLUTION_VIA : {}),
         resolvedAt: new Date(),
         updatedAt: new Date(),
       })
@@ -1162,19 +1164,13 @@ async function materializeDecisionEffect(input: {
         ),
       );
     if (interactionRows.length > 0) {
-      await input.tx
-        .update(issueThreadInteractions)
-        .set({
-          status: "cancelled",
-          resolvedAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(
-          inArray(
-            issueThreadInteractions.id,
-            interactionRows.map((row) => row.id),
-          ),
-        );
+      await input.tx.update(issueThreadInteractions).set({
+        status: "cancelled", ...SYSTEM_RESOLUTION_VIA,
+        resolvedAt: new Date(), updatedAt: new Date(),
+      }).where(and(
+        eq(issueThreadInteractions.status, "pending"),
+        inArray(issueThreadInteractions.id, interactionRows.map((row) => row.id)),
+      ));
     }
     await notifyExternalAgentSettlement(input.tx, { companyId: input.companyId, runId: input.runId });
     await notifyInstructionCollection(input.tx, { companyId: input.companyId, runId: input.runId });
@@ -1738,6 +1734,7 @@ export async function commitNativeStatusDecision(input: {
   }
   const publications: ActivityPublication[] = [];
   const terminalRunsToEmit: (typeof heartbeatRuns.$inferSelect)[] = [];
+  const postCommitActions: IssuePostCommitAction[] = [];
   const committed = await input.db.transaction(async (tx) => {
     const retiredReview = input.requireReassessmentSource?.retiredAutomaticReview;
     if (retiredReview && !await lockCurrentNativeCompletionContract(tx as unknown as Db, {
@@ -2410,6 +2407,7 @@ export async function commitNativeStatusDecision(input: {
         },
         tx,
         publications,
+        postCommitActions,
       );
       if (!projected) throw new NativeStatusRaceError();
       updated = projected;
@@ -2469,9 +2467,9 @@ export async function commitNativeStatusDecision(input: {
     }
 
     if (input.decision.statusAction === "done" && issue.status !== "done") {
-      const issueSvc = issueService(tx as unknown as Db);
+      const issueSvc = issueService(input.db);
       const dependents = await issueSvc.listWakeableBlockedDependents(
-        input.issueId,
+        input.issueId, tx, publications, postCommitActions,
       );
       const completedResultSummary = await tx
         .select({ resultJson: nativeRunResults.resultJson })
@@ -2490,10 +2488,10 @@ export async function commitNativeStatusDecision(input: {
             : null;
         });
       const parent = issue.parentId
-        ? await issueSvc.getWakeableParentAfterChildCompletion(issue.parentId, {
+        ? await issueService(tx as unknown as Db).getWakeableParentAfterChildCompletion(issue.parentId, {
             issueId: input.issueId,
             summary: completedResultSummary,
-          })
+          }, true)
         : null;
       const parentIsDependent = parent
         ? dependents.some((dependent) => dependent.id === parent.id)
@@ -2509,15 +2507,12 @@ export async function commitNativeStatusDecision(input: {
         ? { nativeChildCompletionDecisionId: childCompletionDecisionId }
         : {};
       for (const dependent of dependents) {
-        const isCompletedChildParent = parent?.id === dependent.id;
-        const idempotencyKey = isCompletedChildParent
-          ? `issue_children_completed:${dependent.id}:${input.issueId}${childCompletionRevision}`
-          : buildIssueBlockersResolvedWakeIdempotencyKey({
-              dependentIssueId: dependent.id,
-              resolvedBlockerIssueId: input.issueId,
-            });
+        const isParent = parent?.id === dependent.id;
+        const idempotencyKey = dependencyCompletionWakeKey(
+          dependent, input.issueId, isParent, childCompletionRevision,
+        );
         const childCompletionContext =
-          isCompletedChildParent && parent
+          isParent && parent
             ? {
                 completedChildIssueId: input.issueId,
                 ...childCompletionDelivery,
@@ -2534,7 +2529,7 @@ export async function commitNativeStatusDecision(input: {
           companyId: input.companyId,
           issueId: dependent.id,
           agentId: dependent.assigneeAgentId,
-          reason: isCompletedChildParent
+          reason: isParent
             ? "issue_children_completed"
             : "issue_blockers_resolved",
           idempotencyKey,
@@ -2547,7 +2542,7 @@ export async function commitNativeStatusDecision(input: {
         });
         const reportDenial = isCompletedChildParent ? await refusedWakePolicy(tx as unknown as Db, input.companyId, wakeId) : null;
         materialized.push({
-          effectKind: isCompletedChildParent
+          effectKind: isParent
             ? "parent_dependency_wake"
             : "dependency_wake",
           targetType: "agent_wakeup_request",
@@ -2707,6 +2702,7 @@ export async function commitNativeStatusDecision(input: {
     throw error;
   });
 
+  await executeIssuePostCommitActions(input.db, postCommitActions);
   for (const publication of publications) publishActivity(publication);
   for (const terminalRun of terminalRunsToEmit)
     await emitAgentTaskRun(input.db, terminalRun);

@@ -213,7 +213,7 @@ const support = await getEmbeddedPostgresTestSupport();
       .toMatchObject({ id: f.workspaceId, projectWorkspaceId: parentSource.id });
   });
 
-  it.each(["explicit", "channel", "inherited", "legacy"] as const)("keeps a reused task folder's null source authoritative for %s creation", async (source) => {
+  it.each(["explicit", "channel", "explicitly inherited", "legacy"] as const)("keeps a reused task folder's null source authoritative for %s creation", async (source) => {
     const f = await fixture(), svc = executionWorkspaceService(db), tasks = issueService(db);
     const settings = instanceSettingsService(db), previous = await settings.getExperimental();
     await settings.updateExperimental({ enableIsolatedWorkspaces: true });
@@ -223,7 +223,7 @@ const support = await getEmbeddedPostgresTestSupport();
       const [projectWorkspace] = await db.insert(projectWorkspaces).values({ companyId: f.companyId, projectId: project.id,
         name: "Unrelated repository", cwd: "/tmp/unrelated-source", isPrimary: true }).returning();
       let parentId: string | undefined;
-      if (source === "inherited") {
+      if (source === "explicitly inherited") {
         const [parent] = await db.insert(issues).values({ companyId: f.companyId, projectId: project.id,
           title: "Parent sharing task files", executionWorkspaceId: f.workspaceId }).returning();
         parentId = parent.id;
@@ -233,7 +233,7 @@ const support = await getEmbeddedPostgresTestSupport();
         workspaceSelectionActor: f.actor,
         ...(source === "legacy"
           ? { executionWorkspaceId: f.workspaceId, projectWorkspaceId: projectWorkspace.id, executionWorkspacePreference: "reuse_existing" }
-          : source === "inherited" ? {}
+          : source === "explicitly inherited" ? { inheritExecutionWorkspaceFromIssueId: parentId }
             : { workspaceSelection: { kind: "existing" as const, workspaceId: f.workspaceId }, workspaceSelectionSource: source }),
       });
       if (source === "inherited") {

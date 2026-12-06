@@ -1,3 +1,4 @@
+import { ownerSessionState } from "@paperclipai/adapter-utils/owner-session-state";
 export { claudeSessionCwdMatchesExecutionTarget, execute, runClaudeLogin } from "./execute.js";
 export * from "./acp.js";
 export { getConfigSchema } from "./config-schema.js";
@@ -105,6 +106,7 @@ export const sessionCodec: AdapterSessionCodec = {
     return {
       sessionId,
       ...remoteSessionMetadata(record),
+      ...ownerSessionState(record),
       ...(cwd ? { cwd } : {}),
       ...(promptBundleKey ? { promptBundleKey } : {}),
       ...(mcpServerIdentity ? { mcpServerIdentity } : {}),
@@ -131,6 +133,7 @@ export const sessionCodec: AdapterSessionCodec = {
     return {
       sessionId,
       ...remoteSessionMetadata(params),
+      ...ownerSessionState(params),
       ...(cwd ? { cwd } : {}),
       ...(promptBundleKey ? { promptBundleKey } : {}),
       ...(mcpServerIdentity ? { mcpServerIdentity } : {}),

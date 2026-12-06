@@ -395,18 +395,10 @@ vi.mock("detect-port", () => ({
   default: detectPortMock,
 }));
 
-vi.mock("@paperclipai/db", async (importOriginal) => ({
-  ...await importOriginal<typeof import("@paperclipai/db")>(),
-  createDb: createDbMock,
-  ensurePostgresDatabase: vi.fn(),
-  getPostgresDataDirectory: vi.fn(),
-  inspectMigrations: vi.fn(async () => ({ status: "upToDate" })),
-  applyPendingMigrations: vi.fn(),
-  reconcilePendingMigrationHistory: vi.fn(async () => ({ repairedMigrations: [] })),
-  formatDatabaseBackupResult: vi.fn(() => "ok"),
-  runDatabaseBackup: vi.fn(),
-  closeLivenessDb: vi.fn(async () => {}),
-}));
+vi.mock("@paperclipai/db", async (importOriginal) => {
+  const { createStartupDatabaseMock } = await import("./helpers/server-startup-config.js");
+  return createStartupDatabaseMock(createDbMock, await importOriginal<typeof import("@paperclipai/db")>());
+});
 
 vi.mock("../app.js", () => ({
   createApp: createAppMock,
@@ -439,6 +431,17 @@ vi.mock("../services/native-runtime/native-session-executor.js", () => ({
 // exercised by the dedicated DB-backed recovery suites.
 vi.mock("../services/native-runtime/native-safe-replacement.js", () => ({
   reconcileSafeNativeReplacements: vi.fn(async () => ({ scanned: 0, scheduled: 0 })),
+}));
+
+// The pull queue imports the issue service, which reads table columns that
+// the @paperclipai/db mock above does not define. Startup only wires it.
+vi.mock("../services/pull-queue.js", () => ({
+  createHeartbeatPullQueue: vi.fn(() => ({
+    notify: vi.fn(async () => undefined),
+    reconcile: vi.fn(async () => undefined),
+    stop: vi.fn(async () => undefined),
+  })),
+  isPullQueueSignal: vi.fn(() => false),
 }));
 
 vi.mock("../config.js", () => ({
@@ -612,6 +615,19 @@ vi.mock("../services/connection-intent-delivery.js", () => ({
 vi.mock("../services/question-response-delivery.js", async importOriginal => ({
   ...await importOriginal<typeof import("../services/question-response-delivery.js")>(),
   questionResponseDeliveryService: vi.fn(() => ({
+    hasPending: vi.fn(async () => false),
+    sweepPending: vi.fn(async () => ({
+      scanned: 0,
+      steered: 0,
+      coalesced: 0,
+      wakeFallback: 0,
+      failed: 0,
+    })),
+  })),
+}));
+
+vi.mock("../services/interaction-deliveries.js", () => ({
+  interactionDeliveryService: vi.fn(() => ({
     hasPending: vi.fn(async () => false),
     sweepPending: vi.fn(async () => ({
       scanned: 0,
@@ -2127,6 +2143,27 @@ describe("startServer feedback export wiring", () => {
       await vi.waitFor(() => expect(heartbeatServiceMock.registerStoppedInstructionCollectionWork).toHaveBeenCalledOnce());
       expect(heartbeatServiceMock.registerScheduledRetryCancellationWork).toHaveBeenCalledOnce();
     } finally { releaseDispatch(); await starting.catch(() => {}); timer.mockRestore(); }
+  });
+
+  it("keeps the server up and runs later steps when a startup reconcile step throws", async () => {
+    // SYNA-2368: a 422 blocking-cycle error from the stranded-issue reconcile
+    // escaped startup recovery, exited the process and crash-looped it.
+    loadConfigMock.mockReturnValue(buildTestConfig({
+      heartbeatSchedulerEnabled: true,
+      heartbeatSchedulerIntervalMs: 30000,
+    }));
+    heartbeatServiceMock.reconcileStrandedAssignedIssues.mockRejectedValueOnce(
+      new Error("Blocking relations cannot contain cycles"),
+    );
+
+    await expect(startServer()).resolves.toBeDefined();
+
+    expect(heartbeatServiceMock.reconcileStrandedAssignedIssues).toHaveBeenCalledTimes(1);
+    expect(heartbeatServiceMock.reconcileResolvedDependencyWakes).toHaveBeenCalledTimes(1);
+    expect(heartbeatServiceMock.reconcileTaskWatchdogs).toHaveBeenCalledTimes(1);
+    expect(heartbeatServiceMock.scanSilentActiveRuns).toHaveBeenCalledTimes(1);
+    expect(heartbeatServiceMock.sweepStaleIssueLocks).toHaveBeenCalledTimes(1);
+    expect(fakeServer.close).not.toHaveBeenCalled();
   });
 
   it("closes the bound listener when native startup recovery fails", async () => {

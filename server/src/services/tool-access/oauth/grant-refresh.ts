@@ -200,13 +200,13 @@ export function createOAuthGrantRefresh(db: Db, { now, store, leases, currentClo
               const txSecrets = secretService(tx);
               await txSecrets.rotate(
                 accessRef.secretId,
-                { value: credentials.accessToken, preserveAiSessionEpoch: true },
+                { value: credentials.accessToken, preserveAiSessionEpoch: true, preserveConnectionHealth: true },
                 actorForSecret(credentialActor),
               );
               if (credentials.refreshToken) {
                 await txSecrets.rotate(
                   refreshRef.secretId,
-                  { value: credentials.refreshToken, preserveAiSessionEpoch: true },
+                  { value: credentials.refreshToken, preserveAiSessionEpoch: true, preserveConnectionHealth: true },
                   actorForSecret(credentialActor),
                 );
               }
@@ -468,6 +468,7 @@ export function createOAuthGrantRefresh(db: Db, { now, store, leases, currentClo
             value: token.refreshToken,
             preserveOAuthIdentity: true,
             actor: credentialActor,
+            preserveConnectionHealth: true,
             existingRefs: grant.credentialSecretRefs,
             ownerUserId:
               grant.kind === "user"
@@ -483,6 +484,7 @@ export function createOAuthGrantRefresh(db: Db, { now, store, leases, currentClo
           value: token.accessToken,
           preserveOAuthIdentity: true,
           actor: credentialActor,
+          preserveConnectionHealth: true,
           existingRefs: grant.credentialSecretRefs,
           ownerUserId:
             grant.kind === "user"

@@ -1,3 +1,4 @@
+export type { LightIssue } from "./issue-light.js";
 export { decisionEffectTargetIssueIds } from "./decision.js";
 export { WORKSPACE_SOURCE_VERIFICATION_REASONS, type WorkspaceSourceVerificationFailure,
   type WorkspaceSourceInspection } from "./workspace-source-verification.js";
@@ -864,6 +865,8 @@ export type {
   AcceptedPlanDecompositionChildIssue,
   AcceptedPlanDecompositionSummary,
   IssueThreadInteractionBase,
+  CompanyIssueThreadInteraction,
+  CompanyIssueThreadInteractionPage,
   SuggestTasksInteraction,
   AskUserQuestionsInteraction,
   RequestConfirmationInteraction,
@@ -1222,3 +1225,5 @@ export * from "./agent-lifecycle.js";
 
 export * from "./task-workspace.js";
 export type { BoardBootstrap, BoardBootstrapSession } from "./board-bootstrap.js";
+export type { RunExecutionEvidenceReport } from "./execution-evidence.js";
+export type { RuntimeCap } from "./runtime-cap.js";

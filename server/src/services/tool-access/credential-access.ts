@@ -4,7 +4,6 @@ import { workloadIdentityService } from "../workload-identity.js";
 import type { ActorInfo } from "./types.js";
 import { oauthConfig } from "./oauth/metadata.js";
 import { remoteEndpoint } from "./connection-methods.js";
-import { and, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { connectionGrants, toolConnections } from "@paperclipai/db";
 import { badRequest, HttpError, unprocessable } from "../../errors.js";
@@ -46,6 +45,20 @@ export function createConnectionCredentialAccess(db: Db, { secrets, audit, verce
     connection: typeof toolConnections.$inferSelect,
     actor?: ActorInfo,
   ): Promise<typeof connectionGrants.$inferSelect | null> {
+    if (actor?.credentialGrantId) {
+      const [selected] = await db.select().from(connectionGrants).where(and(
+        eq(connectionGrants.id, actor.credentialGrantId),
+        eq(connectionGrants.companyId, connection.companyId),
+        eq(connectionGrants.connectionId, connection.id),
+        eq(connectionGrants.status, "active"),
+      )).limit(1);
+      if (!selected) throw unprocessable("The selected authorization is no longer active", {
+        code: "oauth_reauthorization_required",
+        setupUrl: connectionSetupUrl(connection),
+        reconnectUrl: connectionReconnectUrl(connection),
+      });
+      return selected;
+    }
     if (connection.credentialPolicy === "per_agent") {
       const agentId = actor?.actorType === "agent" ? actor.actorId : null;
       if (actor?.actorType === "agent" && !agentId) {
@@ -141,8 +154,7 @@ export function createConnectionCredentialAccess(db: Db, { secrets, audit, verce
       )
       .limit(1);
     if (organization?.status === "active") return organization;
-    return null;
-  }
+    return null;  }
 
   /** Minted at call time for AWS's hosted MCP server; shares the gateway's token cache. */
   async function resolveAwsMcpHeaders(

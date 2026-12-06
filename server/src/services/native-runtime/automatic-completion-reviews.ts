@@ -4,6 +4,7 @@ import { DELIVERY_QUEUES } from "../delivery-work-notifications.js";
 import type { createDeliveryWorkCoordinator } from "../delivery-work-coordinator.js";
 import { registerScopedDeadlineWork } from "../scoped-deadline-work.js";
 import { and, asc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { SYSTEM_RESOLUTION_VIA } from "../interaction-resolution-attribution.js";
 import {
   completionContracts,
   heartbeatRuns,
@@ -157,6 +158,7 @@ async function dismissCandidates(db: Db, candidates: Awaited<ReturnType<typeof f
               outcome: "withdrawn",
               reason: withdrawalReason,
             },
+            ...SYSTEM_RESOLUTION_VIA,
             resolvedAt: now,
             updatedAt: now,
           })

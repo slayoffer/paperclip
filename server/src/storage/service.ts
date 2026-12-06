@@ -62,7 +62,7 @@ function ensureCompanyPrefix(companyId: string, objectKey: string): void {
   if (!objectKey.startsWith(expectedPrefix)) {
     throw forbidden("Object does not belong to company");
   }
-  if (objectKey.includes("..")) {
+  if (objectKey.split(/[\\/]/).some((part) => part === "." || part === "..")) {
     throw badRequest("Invalid object key");
   }
 }
@@ -116,7 +116,13 @@ export function createStorageService(provider: StorageProvider): StorageService 
       const byteSize = "byteSize" in input ? input.byteSize : input.body.length;
       const contentType = input.contentType.trim().toLowerCase();
       let receipt: void | PutObjectReceipt;
+      const planned: PutFileResult = {
+        provider: provider.id, objectKey, contentType, byteSize,
+        sha256: "sha256" in input ? input.sha256 : hashBuffer(input.body),
+        originalFilename: input.originalFilename,
+      };
       try {
+        await input.beforePut?.(planned);
         receipt = await provider.putObject({
           objectKey,
           body: input.body,
@@ -126,19 +132,14 @@ export function createStorageService(provider: StorageProvider): StorageService 
           ...("sourceFile" in input && input.sourceFile ? { sourceFile: input.sourceFile } : {}),
         });
       } catch (error) {
-        await cleanupStorageFailure(signal => provider.deleteObject({ objectKey, signal }));
+        if (!input.preserveOnError) await cleanupStorageFailure(signal => provider.deleteObject({ objectKey, signal }));
         throw error;
       } finally {
         if (input.body instanceof Readable) input.body.destroy();
       }
 
       return {
-        provider: provider.id,
-        objectKey,
-        contentType,
-        byteSize,
-        sha256: "sha256" in input ? input.sha256 : hashBuffer(input.body),
-        originalFilename: input.originalFilename,
+        ...planned,
         ...(receipt ? { integrity: receipt.integrity } : {}),
       };
     },

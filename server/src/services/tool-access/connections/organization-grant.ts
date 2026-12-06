@@ -1,5 +1,4 @@
 import type { ToolAccessMutationDb } from "../types.js";
-import { and, eq } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { connectionGrants, toolConnections } from "@paperclipai/db";
 import { RAILWAY_SSH_SECRET_PATH } from "../../railway-ssh.js";

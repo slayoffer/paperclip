@@ -1,4 +1,5 @@
 import { supportsPaperclipRunnerPreconfiguredHome } from "../native-runtime/provider-profile.js";
+import { isolatedWorkspaceReuseConfig, shouldKeepWorkspaceReuseIsolation } from "../workspace-reuse-fallback.js";
 import { agentHarnessType } from "@paperclipai/shared";
 import { observabilitySecretValues } from "@paperclipai/adapter-utils/agent-observability";
 import { agentObservabilityService, unavailableAgentObservability, type ResolvedAgentObservability } from "../agent-observability.js";
@@ -81,7 +82,13 @@ export interface HeartbeatExecutionConfigurationInput {
     aiBinding: AiConnectionBinding | undefined;
   };
   policy: Pick<HeartbeatWorkspacePreparationInput["policy"],
-    "trustPreset" | "useIsolatedTaskDirectory" | "requestedExecutionWorkspaceMode"> & { explicitTaskDirectory: boolean };
+    "trustPreset" | "useIsolatedTaskDirectory" | "requestedExecutionWorkspaceMode"> & {
+      explicitTaskDirectory: boolean;
+      workspaceReuseIsolation?: Pick<EnvironmentSelection,
+        "workspaceReuseFallback" | "requestedReuseBranch" | "reusableExistingExecutionWorkspace" | "requestedExecutionWorkspaceMode"> & {
+          issueIdentifier?: string | null;
+        };
+    };
   environment: Pick<EnvironmentSelection,
     "selectedEnvironmentId" | "selectedEnvironmentForConfig" | "resolvedInstanceSettings" | "persistedNativeExecutionInput">;
   services: {
@@ -166,10 +173,22 @@ export async function prepareHeartbeatExecutionConfiguration(db: Db, input: Hear
       configurationIncomplete: { reason: "ssh_ai_connection_required", actionUrl: `/agents/${agent.id}/runtime` },
     });
   }
-  const { trustPreset } = input.policy;
+  const { trustPreset, useIsolatedTaskDirectory, explicitTaskDirectory } = input.policy;
   const { secretsSvc, companySkills, appendRunEvent, finalizeAiConnectionBusyDeferral } = input.services;
   let managedAiRuntime: ManagedAiRuntime | undefined;
-  const { mergedConfig, configSnapshot } = buildHeartbeatWorkspaceConfiguration(sourceWorkspaceConfig, input.policy, selectedEnvironmentId);
+  const workspaceConfig = { ...sourceWorkspaceConfig };
+  const isolation = input.policy.workspaceReuseIsolation;
+  if (issueId && isolation && !useIsolatedTaskDirectory && !explicitTaskDirectory
+    && (isolation.workspaceReuseFallback || shouldKeepWorkspaceReuseIsolation({
+      issueId, workspace: isolation.reusableExistingExecutionWorkspace,
+      requestedExistingBranch: isolation.requestedReuseBranch,
+      operatorBranch: isolation.requestedExecutionWorkspaceMode === "operator_branch",
+    }))) {
+    Object.assign(workspaceConfig, isolatedWorkspaceReuseConfig({
+      config: workspaceConfig, issueId, issueIdentifier: isolation.issueIdentifier,
+    }));
+  }
+  const { mergedConfig, configSnapshot } = buildHeartbeatWorkspaceConfiguration(workspaceConfig, input.policy, selectedEnvironmentId);
   const executionRunConfig =
     stripWorkspaceRuntimeFromExecutionRunConfig(mergedConfig);
   const skillActor: AuthorizationActor = { type: "agent", agentId: agent.id, companyId: agent.companyId,

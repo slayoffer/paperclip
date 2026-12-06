@@ -1,3 +1,4 @@
+import { ownerSessionState } from "@paperclipai/adapter-utils/owner-session-state";
 export { execute, ensureCodexSkillsInjected } from "./execute.js";
 export {
   resolveCodexAuthPrecedence,
@@ -98,6 +99,7 @@ export const sessionCodec: AdapterSessionCodec = {
     return {
       sessionId,
       ...remoteSessionMetadata(record),
+      ...ownerSessionState(record),
       ...(cwd ? { cwd } : {}),
       ...(workspaceId ? { workspaceId } : {}),
       ...(repoUrl ? { repoUrl } : {}),
@@ -118,6 +120,7 @@ export const sessionCodec: AdapterSessionCodec = {
     return {
       sessionId,
       ...remoteSessionMetadata(params),
+      ...ownerSessionState(params),
       ...(cwd ? { cwd } : {}),
       ...(workspaceId ? { workspaceId } : {}),
       ...(repoUrl ? { repoUrl } : {}),

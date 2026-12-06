@@ -88,6 +88,9 @@ export type PutFileInput = {
   namespace: string;
   originalFilename: string | null;
   contentType: string;
+  // Persist the exact binding before the provider can receive bytes.
+  beforePut?: (planned: PutFileResult) => Promise<void>;
+  preserveOnError?: boolean;
 } & ({ body: Buffer } | { body: Readable; byteSize: number; sha256: string; sourceFile?: string });
 
 export interface PutFileResult {
@@ -104,6 +107,7 @@ export interface PutFileResult {
 export interface StorageService {
   provider: StorageProviderId;
   readonly immutableObjectNamespace?: string;
+  bindingId?: string;
   putFile(input: PutFileInput): Promise<PutFileResult>;
   getObject(companyId: string, objectKey: string, options?: Pick<GetObjectInput, "range" | "signal">): Promise<GetObjectResult>;
   headObject(companyId: string, objectKey: string, options?: Pick<GetObjectInput, "signal">): Promise<HeadObjectResult>;

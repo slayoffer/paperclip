@@ -1,6 +1,13 @@
 import { catalogTeamInstallSchema, catalogTeamPreviewSchema, updateWorkspacePreferenceSchema, issueDocumentBatchQuerySchema } from "@paperclipai/shared";
 import { MUSE_ASSET_VERSION, museStopBoundarySchema, museDetectorCleanupAttestationSchema, createGrokInvitationSchema, configureGrokRoutineSchema, verifyGrokRoutineSchema, recoverGrokRoutineSchema, pairGrokBindingSchema, stopGrokWorkSchema, retryGrokDeliverySchema, updateFastResponseSchema } from "@paperclipai/shared";
 import { slackTestMessageSchema, slackTestMessageResultSchema, slackManagerAuthorizationSchema, slackSetupOptionsSchema, slackManagedProvisionSchema, slackManagedResultSchema, slackRegistrationSchema, slackSetupActionSchema, slackInstallAuthorizationSchema, slackRegistrationStateSchema, slackAppConfigurationSchema, slackAvatarStateSchema, slackAccountStateSchema } from "@paperclipai/shared";
+import { commonOpenApiResponses } from "./openapi-responses.js";
+import type { OpenApiPathRegistration, OpenApiResponse } from "./openapi-types.js";
+import { registerCredentialTransferPaths } from "./openapi-credential-transfers.js";
+import { registerTaskDrainPaths } from "./openapi-task-drain.js";
+import { registerRunStatsPaths } from "./openapi-run-stats.js";
+import { registerUploadCorrelationPaths } from "./openapi-upload-correlation.js";
+import { forkReadApiPaths } from "./fork-read-api.js";
 import { experimentalApiMetadata } from "./experimental-api-metadata.js";
 import { LINK_PREVIEW_BATCH_LIMIT, ATTENTION_SOURCE_KINDS } from "@paperclipai/shared";
 import { agentCaseHandoffSchema, caseWorkflowDocumentTextSchema, doneCaseHandoffSchema, createWorkflowSchema, updateWorkflowSchema, listWorkflowsSchema, readWorkflowQuerySchema } from "@paperclipai/shared";
@@ -259,7 +266,6 @@ import {
   patchInstanceGeneralSettingsSchema,
   patchInstanceExperimentalSettingsSchema,
   patchInstanceSettingsSchema,
-  startTaskDrainRequestSchema,
   // Resource memberships
   updateDocumentResourceMembershipSchema,
   updateResourceMembershipSchema,
@@ -374,23 +380,6 @@ import {
 } from "@paperclipai/shared/company-import-transfer";
 
 type JsonSchema = Record<string, unknown>;
-type OpenApiResponse = Record<string, unknown>;
-type OpenApiPathRegistration = {
-  method: string;
-  path: string;
-  request?: {
-    params?: z.ZodTypeAny;
-    query?: z.ZodTypeAny;
-    headers?: z.ZodTypeAny;
-    body?: {
-      content: Record<string, { schema: unknown }>;
-      required?: boolean;
-    };
-  };
-  responses?: Record<string, OpenApiResponse>;
-  [key: string]: unknown;
-};
-
 // Zod 4 stores each schema definition on `_def` with a lowercase `type`
 // discriminator and moves the wrapped members onto that def. This loose view
 // lets the converter read those members, because Zod 4 does not export a
@@ -728,53 +717,7 @@ const cliAuthChallengeIdParamSchema = z.string().trim()
 
 const ErrorSchema = registry.register("Error", z.object({ error: z.string() }));
 
-const responses = {
-  ok: (schema: z.ZodTypeAny = z.record(z.string(), z.unknown())) => ({
-    description: "Success",
-    content: { "application/json": { schema } },
-  }),
-  noContent: { description: "No content" },
-  badRequest: {
-    description: "Bad request",
-    content: { "application/json": { schema: ErrorSchema } },
-  },
-  unauthorized: {
-    description: "Unauthorized",
-    content: { "application/json": { schema: ErrorSchema } },
-  },
-  forbidden: {
-    description: "Forbidden",
-    content: { "application/json": { schema: ErrorSchema } },
-  },
-  notFound: {
-    description: "Not found",
-    content: { "application/json": { schema: ErrorSchema } },
-  },
-  conflict: {
-    description: "Conflict",
-    content: { "application/json": { schema: ErrorSchema } },
-  },
-  payloadTooLarge: {
-    description: "Payload too large",
-    content: { "application/json": { schema: ErrorSchema } },
-  },
-  unsupportedMediaType: {
-    description: "Unsupported media type",
-    content: { "application/json": { schema: ErrorSchema } },
-  },
-  unprocessable: {
-    description: "Unprocessable entity",
-    content: { "application/json": { schema: ErrorSchema } },
-  },
-  serverError: {
-    description: "Internal server error",
-    content: { "application/json": { schema: ErrorSchema } },
-  },
-  tooManyRequests: {
-    description: "Too many requests",
-    content: { "application/json": { schema: ErrorSchema } },
-  },
-};
+const responses = commonOpenApiResponses(ErrorSchema);
 
 const jsonBody = (schema: z.ZodTypeAny) => ({
   content: { "application/json": { schema } },
@@ -1520,6 +1463,8 @@ const BOARD_ONLY_OPERATIONS = new Set([
   "PUT /api/companies/{companyId}/observability",
   "DELETE /api/companies/{companyId}/observability",
   "POST /api/companies/{companyId}/observability/test",
+  "GET /api/companies/{companyId}/issues/{issueId}/attachment-upload-correlation",
+  "POST /api/companies/{companyId}/agents/{agentId}/permission-grants",
   ...browserUseOperations.map(([method, path]) => `${method.toUpperCase()} ${path}`),
   ...mcpAppsOperations.map(([method, path]) => `${method.toUpperCase()} ${path}`),
   ...mcpSkillsBoardOperations.map(([method, path]) => `${method.toUpperCase()} ${path}`),
@@ -4216,7 +4161,7 @@ registry.registerPath({
   tags: ["agents"],
   summary: "Wake up an agent",
   description:
-    "Board failed-run retries supply failedRunId with reason retry_failed_run. Paperclip derives the exact request and current authorization; a chat retry may return a durable queued/deferred receipt before a run exists. Caller task/comment markers and fresh-session overrides do not authorize replay.",
+    "Skipped wakes include the exact receipt reason, error text, and safe details. Budget skips include usage and limits. Dependency skips include company-scoped blocker identifiers and status. Existing HTTP 409 refusals retain their status and add recorded diagnostics under details.wakeup. Board failed-run retries supply failedRunId with reason retry_failed_run. Paperclip derives the exact request and current authorization; a chat retry may return a durable queued/deferred receipt before a run exists. Caller task/comment markers and fresh-session overrides do not authorize replay.",
   request: {
     params: z.object({ id: z.string() }),
     body: jsonBody(wakeAgentSchema),
@@ -7557,52 +7502,9 @@ registry.registerPath({
   responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden },
 });
 
-registry.registerPath({
-  method: "get",
-  path: "/api/instance/task-drain",
-  tags: ["instance"],
-  summary:
-    "Get process task-drain status, with optional bounded upgrade-readiness or idle-safety reports for instance operators",
-  description: "With idleSleepSafety=1, the exact current idle owner can retire idle native sessions before a fresh safety inspection. Busy or failed retirement prevents sleep. Native retirement is skipped for diagnostic inspection. scheduledWake=domain-deadlines-v1 requires signed Cloud authority with idleCapabilities.deadlineCatalog=domain_deadlines_v1 and returns a mandatory deadlineProof even when no wake is scheduled. Cloud must acknowledge any returned durable alarm and revalidate the report before stopping the instance.",
-  request: { query: z.object({ upgradeReadiness: z.literal("1").optional().describe("Instance operators can request a bounded aggregate report of current remote-runner recovery eligibility. This read does not hold admission or detach runners. The version 1 report also carries an additive handoff object (version, ready, recoverableRuns, restartableRuns, blockingRuns, pendingWakes, unsavedWakes) for a graceful server replacement: restartable runs have launched no agent work and are started again by restart recovery, and unsavedWakes counts wake admissions that have not committed their queued run. Only handoff.blockingRuns, handoff.unsavedWakes, draining or an incomplete census make handoff.ready false. The top-level version 1 fields keep their meaning."), ownerId: z.string().uuid().optional(), idleSleepSafety: z.literal("1").optional().describe("Instance admins can request a conservative durable-work report while admission and ingress are held. Unknown or present work must prevent automatic sleep."), scheduledWake: z.enum(["1", "2", "domain-deadlines-v1"]).optional().describe("Cloud control callers may request routine deadlines (1), routines and issue monitors (2), or the domain deadline catalog (domain-deadlines-v1). The domain catalog requires signed Cloud authority with idleCapabilities.deadlineCatalog=domain_deadlines_v1 and returns a deadlineProof even when no wake is scheduled. Cloud must acknowledge any returned durable alarm and revalidate this report before stopping the instance.") }) },
-  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden },
-});
-
-registry.registerPath({
-  method: "post",
-  path: "/api/instance/task-drain/status",
-  tags: ["instance"],
-  summary: "Read task-drain status with body-bound signed Cloud idle capabilities",
-  description: "Requires the task-drain:read-body Cloud control assertion bound to the exact raw JSON SHA256. The body alone and browser administrator access do not grant this authority. Uses the same status/idle-safety reader and owner/scheduled-wake semantics as GET; does not start or stop a drain.",
-  request: { body: jsonBody(z.object({ idleCapabilities: z.unknown().describe("Complete closed incoming-wake and deadline catalogs, validated by the existing capability parser after signature and exact raw-body binding") }).strict()),
-    query: z.object({ upgradeReadiness: z.literal("1").optional(), ownerId: z.string().uuid().optional(), idleSleepSafety: z.literal("1").optional(), scheduledWake: z.enum(["1", "2", "domain-deadlines-v1"]).optional() }) },
-  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 403: r.forbidden },
-});
-
-registry.registerPath({
-  method: "post",
-  path: "/api/instance/task-drain",
-  tags: ["instance"],
-  summary:
-    "Start a task drain, so new run admission holds until active runs finish",
-  request: { body: jsonBody(startTaskDrainRequestSchema) },
-  responses: {
-    200: r.ok(),
-    400: r.badRequest,
-    401: r.unauthorized,
-    403: r.forbidden,
-    409: r.conflict,
-  },
-});
-
-registry.registerPath({
-  method: "delete",
-  path: "/api/instance/task-drain",
-  tags: ["instance"],
-  summary: "End a task drain and restore run admission",
-  request: { query: z.object({ ownerId: z.string().uuid().optional() }) },
-  responses: { 200: r.ok(), 401: r.unauthorized, 403: r.forbidden, 409: r.conflict },
-});
+registerTaskDrainPaths(registry, r);
+registerRunStatsPaths(registry, r);
+registerUploadCorrelationPaths(registry, r);
 
 registry.registerPath({
   method: "get",
@@ -8471,6 +8373,15 @@ registry.registerPath({
 
 registry.registerPath({
   method: "get",
+  path: "/api/heartbeat-runs/{runId}/execution-evidence",
+  tags: ["runs"],
+  summary: "Reconcile complete local stop and SSH phase evidence for a run",
+  request: { params: z.object({ runId: heartbeatRunIdParamSchema }) },
+  responses: { 200: r.ok(), 400: r.badRequest, 401: r.unauthorized, 404: r.notFound },
+});
+
+registry.registerPath({
+  method: "get",
   path: "/api/heartbeat-runs/{runId}/events",
   tags: ["runs"],
   summary: "Get events for a heartbeat run",
@@ -8786,6 +8697,7 @@ registry.registerPath({
   request: { params: z.object({ id: z.string() }) },
   responses: { 200: r.ok(), 401: r.unauthorized },
 });
+for (const path of forkReadApiPaths) registry.registerPath(path);
 
 registry.registerPath({
   method: "post",
@@ -14059,6 +13971,8 @@ for (const [method, path, body] of experimentalApiPaths) {
     },
   });
 }
+
+registerCredentialTransferPaths(registry, responses);
 
 // ─── Spec builder ─────────────────────────────────────────────────────────────
 

@@ -50,6 +50,8 @@ export async function writeConnectionCredential(
     actor?: SecretActor;
     /** Only the OAuth refresh owner may retain the existing credential identity. */
     preserveOAuthIdentity?: boolean;
+    /** Synthiq fork: an automatic OAuth refresh keeps connection health. */
+    preserveConnectionHealth?: boolean;
   },
 ) {
   const vault = secretService(db);
@@ -66,8 +68,8 @@ export async function writeConnectionCredential(
       : existing.scope === "company")) {
       const secret = input.ownerUserId
         ? await vault.rotateCurrentUserSecretValue(input.companyId, input.ownerUserId, existing.id,
-          { value: input.value, preserveAiSessionEpoch: input.preserveOAuthIdentity }, input.actor)
-        : await vault.rotate(existing.id, { value: input.value, preserveAiSessionEpoch: input.preserveOAuthIdentity }, input.actor);
+          { value: input.value, preserveAiSessionEpoch: input.preserveOAuthIdentity, preserveConnectionHealth: input.preserveConnectionHealth }, input.actor)
+        : await vault.rotate(existing.id, { value: input.value, preserveAiSessionEpoch: input.preserveOAuthIdentity, preserveConnectionHealth: input.preserveConnectionHealth }, input.actor);
       return { secret, created: false, definitionId: null };
     }
     // Re-entering a credential is fresh consent. Replace a legacy company

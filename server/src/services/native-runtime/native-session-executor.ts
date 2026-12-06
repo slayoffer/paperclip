@@ -95,6 +95,7 @@ import {
 import { createRunPreparationTiming } from "../execution-preparation-timing.js";
 import { CONFIGURED_ENVIRONMENT_KEYS, configuredEnvironment, PROVIDER_CREDENTIAL_ENVIRONMENT_KEYS } from "../../vendor/paperclip-runner/index.js";
 import { parseProviderPerformanceSpans } from "../../vendor/paperclip-runner/index.js";
+import { withStopRequestEvidence } from "../run-execution-evidence.js";
 import { apiKeyBillingType } from "@paperclipai/adapter-utils/api-billing-type";
 import { agents } from "@paperclipai/db";
 import { isCloudManagedInstance } from "../cloud-instance.js";
@@ -109,6 +110,7 @@ import { nativeProviderLifecycle } from "./provider-lifecycle.js";
 import { NativePermissionDeclinedError, readCompletedNativePermissionDecline } from "./native-permission-decline.js";
 import { activeIssueInteractionCondition } from "../issue-question-context.js";
 import { resolveAcpxQualification, resolveAntigravityCandidateAdmission, resolveKimiCandidateAdmission } from "./acpx-qualification.js";
+import { createRunSecretRedactionRegistry } from "../run-secret-redaction.js";
 import { readLocalAiCredentialFile } from "../local-ai-credential-file.js";
 import { prepareGrokRunnerCredentials } from "./grok-runner-credentials.js";
 import { bindAntigravityCredentialTurn, bindAntigravityTransportRetirement, prepareAntigravityRunnerCredentials } from "./antigravity-runner-credentials.js";
@@ -384,6 +386,7 @@ import {
 } from "./native-restart-recovery.js";
 
 type ActiveNativeSession = {
+  evidenceDb: Db;
   session: NativeSession;
   cancelRequested: boolean;
   admissionAbort?: AbortController;
@@ -443,6 +446,7 @@ const nativeRunRecoveryFlushers = new Map<string, () => void>();
 // runner state and authenticating its replacement. Keep the startup owner
 // alive until onSession can detach it, or until startup itself has settled.
 type NativeSessionStartup = {
+  evidenceDb: Db;
   promise: Promise<ActiveNativeSession | null>;
   resolve: (session: ActiveNativeSession | null) => void;
   stopRequested?: boolean;
@@ -1654,6 +1658,7 @@ export async function materializeRuntimeQuestionFallback(input: {
       agentId: input.binding.agentId,
       runId: input.binding.runId,
       systemId: "native-runtime-question-handoff",
+      via: { resolvedVia: "system", resolvedViaKeyId: null },
     },
   );
   return { fallback, interaction };
@@ -2345,6 +2350,7 @@ export async function synchronizeCompletedProviderPlan(input: {
       {
         agentId: input.execution.binding.agentId,
         runId: input.execution.binding.runId,
+        via: null,
       },
     );
     confirmationId = confirmation.id;
@@ -9975,6 +9981,31 @@ async function performNativeCancellation(
   options?: { db: Db; scope?: "turn" | "run" | "issue"; replacementAccepted?: boolean; cancellationRequestId?: string;
     beforeProviderTurn?: boolean },
 ) {
+  const db = options?.db ?? nativeSessionStartups.get(runId)?.evidenceDb ?? activeNativeSessions.get(runId)?.evidenceDb;
+  if (!db) return cancelNativeSessionInternal(runId, reason, options);
+  return withStopRequestEvidence({ db, run: { id: runId }, requestedAt: new Date().toISOString(), reason },
+    () => cancelNativeSessionInternal(runId, reason, options));
+}
+
+async function cancelNativeSessionInternal(
+  runId: string,
+  reason: string,
+  options?: {
+    db: Db;
+    scope?: "turn" | "run" | "issue";
+    replacementAccepted?: boolean;
+    cancellationRequestId?: string;
+    beforeProviderTurn?: boolean;
+  },
+): Promise<
+  | boolean
+  | {
+      dispatched: boolean;
+      decision: NativeStatusDecision | null;
+      decisionId: string | null;
+      auditId: string | null;
+    }
+> {
   const runStop = (options?.scope ?? "run") === "run";
   let decision: NativeStatusDecision | null = null;
   let decisionContext: {
@@ -10691,6 +10722,7 @@ export async function executePaperclipNativeSession(input: {
     providerPackSourceAbort: new AbortController(),
     priorRestartDetach: nativeRunsDetachingForRestart.get(runId),
     providerWorkMayPrecede: Boolean(input.restartRecovery),
+    evidenceDb: input.db,
     settled: new Promise<void>(resolve => { settle = resolve; }),
     settle: () => settle(),
     promise: new Promise<ActiveNativeSession | null>(resolve => { resolveStartup = resolve; }),
@@ -12516,10 +12548,16 @@ async function executePaperclipNativeSessionAttempt(
           cwd: input.execution.workspace.cwd!,
           env: resolveNativeProviderEnvironment(input.execution.provider, input.runnerEnvironment),
           resolveCredentials: (binding) => resolveGitHubOperationCredentials(input.db, binding),
+          registerSecretValue: (value) => createRunSecretRedactionRegistry(input.db).register(input.execution.binding.companyId, input.execution.binding.runId, value),
           onLog: input.onLog,
           launcherKey: nativeGitHubLauncherKey(input.execution),
         }));
         executionContext?.assertOpen();
+        // A warm provider keeps its transport. Register its values for each new run before activation.
+        for (const key of ["PAPERCLIP_GITHUB_BROKER_TOKEN", "PAPERCLIP_GITHUB_BRIDGE_TOKEN"]) {
+          const value = githubAccess.env[key];
+          if (value) await createRunSecretRedactionRegistry(input.db).register(input.execution.binding.companyId, input.execution.binding.runId, value);
+        }
         releaseGitHubRun = githubAccess.activate(input.execution.binding);
         input = { ...input, runnerEnvironment: { ...input.runnerEnvironment, ...githubAccess.env } };
       }
@@ -12995,7 +13033,7 @@ async function executePaperclipNativeSessionAttempt(
                 }
               }
               if (session) {
-                const active: ActiveNativeSession = { session, cancelRequested: false, admissionAbort: new AbortController() };
+                const active: ActiveNativeSession = { evidenceDb: input.db, session, cancelRequested: false, admissionAbort: new AbortController() };
                 activeNativeSessions.set(input.execution.binding.runId, active);
                 const startup = nativeSessionStartups.get(input.execution.binding.runId);
                 const stopBeforeProviderTurn = startup?.stopRequested === true && startup.sessionPublished !== true

@@ -27,11 +27,13 @@ export async function createNativeGitHubAccess(input: {
   cwd: string;
   env: NodeJS.ProcessEnv;
   resolveCredentials: (binding: Binding) => Promise<unknown>;
+  registerSecretValue?: (value: string) => Promise<void>;
   onLog?: (stream: "stdout" | "stderr", chunk: string) => Promise<void>;
   launcherKey?: string;
 }, startBridge = startAdapterExecutionTargetPaperclipBridge) {
   const duplexRequested = adapterExecutionTargetEnablesSandboxDuplexBridge(input.target);
   const token = randomBytes(32).toString("hex");
+  await input.registerSecretValue?.(token);
   const location = { runId: `native-session-${randomUUID()}`, target: input.target };
   const launcherLocation = input.launcherKey === undefined ? location : {
     runId: `native-github-${createHash("sha256").update(input.launcherKey).digest("hex").slice(0, 32)}`,
@@ -126,6 +128,7 @@ export async function createNativeGitHubAccess(input: {
         hostApiUrl: url,
         enableSandboxDuplexBridge,
         duplexObservabilityRecorder: adapterExecutionTargetDuplexObservabilityRecorder(input.target),
+        registerSecretValue: input.registerSecretValue,
         onLog: input.onLog,
       });
       if (input.target?.kind === "remote" && !bridge) {

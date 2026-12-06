@@ -13,8 +13,23 @@ import { notifyChatRunMilestones } from "./chat-run-milestone-notifications.js";
 import { notifyToolReviewChange } from "./tool-review-work-notifications.js";
 import { projectGitHubInteractionErrors } from "./tool-access/github-action-error-projection.js";
 import { normalizeEscapedLineBreaks } from "@paperclipai/shared/validators/text";
+import type { ResolutionVia } from "@paperclipai/shared";
+import { interactionResolutionAttribution, SYSTEM_RESOLUTION_VIA } from "./interaction-resolution-attribution.js";
+import { isConnectionAuthorizationCardKey } from "./connection-authorization-card.js";
 import { notifyDeliveryWork, DELIVERY_QUEUES } from "./delivery-work-notifications.js";
 import { historicalQuestionCondition } from "./issue-question-context.js";
+import { resolveInteractionRevisionForService } from "./interaction-revision-service.js";
+import { checkInteractionAnswerPreconditions, isInteractionRevisionTransaction, needsInteractionRevisionLock } from "./interaction-revision.js";
+import { buildTaskCreationOrder, resolveSelectedSuggestedTasks, resolveSelectedCheckboxConfirmationOptions, resolveRequestItemVerdictSubmissions, normalizeQuestionAnswers } from "./interaction-resolution-input.js";
+export { resolveSelectedSuggestedTasks } from "./interaction-resolution-input.js";
+import {
+  isTerminalIssueStatus,
+  interactionNotFoundError,
+  interactionIssueClosedError,
+  interactionAlreadyResolvedError,
+  interactionTerminalError,
+} from "./issue-thread-interactions-state.js";
+import { createCompanyInteractionReader } from "./issue-thread-interactions-company.js";
 import {
   currentContinuationOrigins,
   deliveredContinuationCommentIds,
@@ -66,7 +81,6 @@ import {
 } from "@paperclipai/shared/telemetry";
 import type {
   AcceptIssueThreadInteraction,
-  AskUserQuestionsAnswer,
   AskUserQuestionsInteraction,
   CancelIssueThreadInteraction,
   ConnectionIntentInteraction,
@@ -85,7 +99,6 @@ import type {
   RequestConfirmationTarget,
   RequestItemVerdictsInteraction,
   RequestItemVerdictsResult,
-  RequestItemVerdictsResultItem,
   RejectIssueThreadInteraction,
   SkipIssueThreadInteraction,
   RespondIssueThreadInteraction,
@@ -182,7 +195,6 @@ import {
   assertIssueThreadInteractionResolverAudience,
   canonicalizeStoredResolverPolicy,
   issueThreadInteractionResolutionError,
-  type IssueThreadInteractionResolverRestriction,
 } from "./issue-thread-interaction-resolution.js";
 import {
   createPullRequestMergeStateResolver,
@@ -196,6 +208,7 @@ export { extractGitHubPullRequestReferences } from "./github-pull-request-merge.
 export type { GitHubPullRequestReference } from "./github-pull-request-merge.js";
 
 type InteractionActor = {
+  via?: ResolutionVia | null;
   identityContextId?: string | null;
   agentId?: string | null;
   runId?: string | null;
@@ -258,6 +271,7 @@ export type IssueThreadInteractionServiceOptions = {
 
 type DbTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 export type InteractionResolutionMutationOptions = {
+  afterRevisionResolveInTransaction?: (tx: Db, result: ResolvedInteractionResult) => Promise<void>;
   /** Confirmation accept/reject nested in an outer transaction must defer these
    * effects and flush them with the root database only after its commit. */
   deferConfirmationCommitEffects?: (effect: (committedDb: Db) => Promise<void>) => void;
@@ -416,7 +430,7 @@ type IssueWakeTarget = {
   workMode?: string;
 };
 
-type ResolvedInteractionResult = {
+export type ResolvedInteractionResult = {
   interaction: IssueThreadInteraction;
   createdIssues: IssueWakeTarget[];
   continuationIssue?: IssueWakeTarget | null;
@@ -776,8 +790,9 @@ function hydrateInteraction(
   const effectiveResolverPolicy = canonicalizeStoredPolicy(
     storedEffectiveResolverPolicy,
   );
+  const { resolutionRequest: _receipt, ...publicRow } = row;
   const base = {
-    ...row,
+    ...publicRow,
     idempotencyKey: row.idempotencyKey ?? null,
     addresseeAgentId: row.addresseeAgentId ?? null,
     addresseeUserId: row.addresseeUserId ?? null,
@@ -1094,7 +1109,6 @@ function interactionTerminalError(row: { status: string; result?: unknown }) {
     "Interaction has already been resolved",
   );
 }
-
 function shouldReturnAcceptedConfirmationToCreatorAgent(args: {
   issue: IssueResolutionContext;
   current: IssueThreadInteractionRow;
@@ -1889,272 +1903,6 @@ function isCommentAtOrAfterInteraction(args: {
   return commentCreatedAtMs >= interactionCreatedAtMs;
 }
 
-function buildTaskCreationOrder(
-  tasks: ReadonlyArray<SuggestTasksInteraction["payload"]["tasks"][number]>,
-) {
-  const taskByClientKey = new Map(
-    tasks.map((task) => [task.clientKey, task] as const),
-  );
-  const ordered: Array<SuggestTasksInteraction["payload"]["tasks"][number]> =
-    [];
-  const state = new Map<string, "visiting" | "done">();
-
-  const visit = (clientKey: string) => {
-    const currentState = state.get(clientKey);
-    if (currentState === "done") return;
-    if (currentState === "visiting") {
-      throw unprocessable("Suggested tasks contain a parentClientKey cycle");
-    }
-
-    const task = taskByClientKey.get(clientKey);
-    if (!task) {
-      throw unprocessable(`Unknown parentClientKey: ${clientKey}`);
-    }
-
-    state.set(clientKey, "visiting");
-    if (task.parentClientKey) {
-      visit(task.parentClientKey);
-    }
-    state.set(clientKey, "done");
-    ordered.push(task);
-  };
-
-  for (const task of tasks) {
-    visit(task.clientKey);
-  }
-
-  return ordered;
-}
-
-export function resolveSelectedSuggestedTasks(args: {
-  interaction: SuggestTasksInteraction;
-  selectedClientKeys?: AcceptIssueThreadInteraction["selectedClientKeys"];
-}) {
-  const taskByClientKey = new Map(
-    args.interaction.payload.tasks.map(
-      (task) => [task.clientKey, task] as const,
-    ),
-  );
-  const selectedClientKeys =
-    args.selectedClientKeys ??
-    args.interaction.payload.tasks.map((task) => task.clientKey);
-  const selectedClientKeySet = new Set<string>();
-
-  for (const clientKey of selectedClientKeys) {
-    const task = taskByClientKey.get(clientKey);
-    if (!task) {
-      throw unprocessable(`Unknown suggested task clientKey: ${clientKey}`);
-    }
-    selectedClientKeySet.add(clientKey);
-  }
-
-  if (selectedClientKeySet.size === 0) {
-    throw unprocessable("Select at least one suggested task to accept");
-  }
-
-  for (const clientKey of selectedClientKeySet) {
-    let parentClientKey =
-      taskByClientKey.get(clientKey)?.parentClientKey ?? null;
-    while (parentClientKey) {
-      if (!selectedClientKeySet.has(parentClientKey)) {
-        throw unprocessable(
-          `Suggested task ${clientKey} requires its parent ${parentClientKey} to also be selected`,
-        );
-      }
-      parentClientKey =
-        taskByClientKey.get(parentClientKey)?.parentClientKey ?? null;
-    }
-  }
-
-  return {
-    selectedTasks: args.interaction.payload.tasks.filter((task) =>
-      selectedClientKeySet.has(task.clientKey),
-    ),
-    skippedClientKeys: args.interaction.payload.tasks
-      .filter((task) => !selectedClientKeySet.has(task.clientKey))
-      .map((task) => task.clientKey),
-  };
-}
-
-function resolveSelectedCheckboxConfirmationOptions(args: {
-  interaction: RequestCheckboxConfirmationInteraction;
-  selectedOptionIds?: AcceptIssueThreadInteraction["selectedOptionIds"];
-}) {
-  const optionIds = new Set(
-    args.interaction.payload.options.map((option) => option.id),
-  );
-  const selectedOptionIds =
-    args.selectedOptionIds ??
-    args.interaction.payload.defaultSelectedOptionIds ??
-    [];
-  const selectedOptionIdSet = new Set<string>();
-
-  for (const optionId of selectedOptionIds) {
-    if (!optionIds.has(optionId)) {
-      throw unprocessable(
-        `Unknown checkbox confirmation optionId: ${optionId}`,
-      );
-    }
-    selectedOptionIdSet.add(optionId);
-  }
-
-  const selectedCount = selectedOptionIdSet.size;
-  const minSelected = args.interaction.payload.minSelected ?? 0;
-  const maxSelected = args.interaction.payload.maxSelected ?? null;
-  if (selectedCount < minSelected) {
-    throw unprocessable(
-      `Select at least ${minSelected} checkbox confirmation option(s)`,
-    );
-  }
-  if (maxSelected != null && selectedCount > maxSelected) {
-    throw unprocessable(
-      `Select no more than ${maxSelected} checkbox confirmation option(s)`,
-    );
-  }
-
-  return args.interaction.payload.options
-    .filter((option) => selectedOptionIdSet.has(option.id))
-    .map((option) => option.id);
-}
-
-function resolveRequestItemVerdictSubmissions(args: {
-  interaction: RequestItemVerdictsInteraction;
-  input: SubmitIssueThreadInteractionVerdicts;
-  actor: InteractionActor;
-  now: Date;
-}) {
-  const existingItems = args.interaction.result?.items ?? [];
-  const existingById = new Map(
-    existingItems.map((item) => [item.id, item] as const),
-  );
-  const payloadItemIds = new Set(
-    args.interaction.payload.items.map((item) => item.id),
-  );
-  const enabledVerdicts = new Set(
-    args.interaction.payload.verdicts ?? ["approve", "reject"],
-  );
-  const requireReasonOn = new Set(
-    args.interaction.payload.requireReasonOn ?? ["reject"],
-  );
-  const newlyResolvedById = new Map<string, RequestItemVerdictsResultItem>();
-  const newlyResolvedItemIds: string[] = [];
-
-  for (const submitted of args.input.verdicts) {
-    if (!payloadItemIds.has(submitted.id)) {
-      throw unprocessable(`Unknown item verdict id: ${submitted.id}`);
-    }
-    if (existingById.has(submitted.id)) {
-      continue;
-    }
-    if (!enabledVerdicts.has(submitted.verdict)) {
-      throw unprocessable(
-        `Verdict ${submitted.verdict} is not enabled for this item verdict request`,
-      );
-    }
-
-    const reason = submitted.reason?.trim() ?? "";
-    if (requireReasonOn.has(submitted.verdict) && reason.length === 0) {
-      throw unprocessable(
-        `A reason is required when verdict is ${submitted.verdict}`,
-      );
-    }
-
-    if (newlyResolvedById.has(submitted.id)) {
-      continue;
-    }
-    newlyResolvedById.set(submitted.id, {
-      id: submitted.id,
-      verdict: submitted.verdict,
-      ...(reason ? { reason } : {}),
-      ...(args.actor.userId ? { resolvedByUserId: args.actor.userId } : {}),
-      ...(args.actor.agentId ? { resolvedByAgentId: args.actor.agentId } : {}),
-      ...(args.actor.runId ? { resolvedByRunId: args.actor.runId } : {}),
-      resolvedAt: args.now,
-    });
-    newlyResolvedItemIds.push(submitted.id);
-  }
-
-  const nextById = new Map<string, RequestItemVerdictsResultItem>(
-    existingItems.map((item) => [item.id, item]),
-  );
-  for (const [id, item] of newlyResolvedById) {
-    nextById.set(id, item);
-  }
-  const items = args.interaction.payload.items
-    .map((item) => nextById.get(item.id))
-    .filter((item): item is RequestItemVerdictsResultItem => Boolean(item));
-
-  return {
-    items,
-    complete: items.length === args.interaction.payload.items.length,
-    newlyResolvedItemIds,
-  };
-}
-
-function normalizeQuestionAnswers(args: {
-  questions: AskUserQuestionsInteraction["payload"]["questions"];
-  textQuestionIds?: ReadonlySet<string>;
-  answers: RespondIssueThreadInteraction["answers"];
-}) {
-  const questionById = new Map(
-    args.questions.map((question) => [question.id, question] as const),
-  );
-  const answerByQuestionId = new Map<string, AskUserQuestionsAnswer>();
-
-  for (const answer of args.answers) {
-    const question = questionById.get(answer.questionId);
-    if (!question) {
-      throw unprocessable(`Unknown questionId: ${answer.questionId}`);
-    }
-    if (answerByQuestionId.has(answer.questionId)) {
-      throw unprocessable(
-        `Duplicate answer for questionId: ${answer.questionId}`,
-      );
-    }
-
-    const uniqueOptionIds = [...new Set(answer.optionIds)];
-    const validOptionIds = new Set(question.options.map((option) => option.id));
-    for (const optionId of uniqueOptionIds) {
-      if (!validOptionIds.has(optionId)) {
-        throw unprocessable(
-          `Unknown optionId for question ${answer.questionId}: ${optionId}`,
-        );
-      }
-    }
-
-    if (question.selectionMode === "single" && uniqueOptionIds.length > 1) {
-      throw unprocessable(
-        `Question ${answer.questionId} only allows one answer`,
-      );
-    }
-
-    // Canonical text fields may contain code or intentional whitespace. The
-    // legacy custom-answer path keeps its historical newline/trim behavior.
-    const otherText = args.textQuestionIds?.has(answer.questionId)
-      ? answer.otherText ?? ""
-      : normalizeEscapedLineBreaks(answer.otherText ?? "").trim();
-    answerByQuestionId.set(answer.questionId, {
-      questionId: answer.questionId,
-      optionIds: uniqueOptionIds,
-      ...(otherText ? { otherText } : {}),
-    });
-  }
-
-  for (const question of args.questions) {
-    const answer = answerByQuestionId.get(question.id);
-    if (
-      question.required &&
-      (!answer || (answer.optionIds.length === 0 && !answer.otherText?.trim()))
-    ) {
-      throw unprocessable(`Question ${question.id} requires an answer`);
-    }
-  }
-
-  return args.questions
-    .map((question) => answerByQuestionId.get(question.id))
-    .filter((answer): answer is AskUserQuestionsAnswer => Boolean(answer));
-}
-
 async function getIssueDocumentTargetSnapshot(
   db: Db | any,
   args: {
@@ -2324,6 +2072,7 @@ async function expireStaleRequestConfirmationTarget(
     companyId: args.row.companyId,
     issueId: args.row.issueId,
     target,
+    lockForUpdate: isInteractionRevisionTransaction(db),
   }) : null;
   const isCurrent = target.type === "issue_attachment"
     ? await getIssueAttachmentTargetSnapshot(db, { companyId: args.row.companyId, issueId: args.row.issueId, target })
@@ -2356,9 +2105,8 @@ async function expireStaleRequestConfirmationTarget(
         result: {
           ...buildStaleTargetResult(args.row, target),
         },
-        resolvedByAgentId: args.actor.agentId ?? null,
+        ...interactionResolutionAttribution(args.actor),
         resolvedByRunId: args.actor.runId ?? null,
-        resolvedByUserId: args.actor.userId ?? null,
         resolvedAt: now,
         updatedAt: now,
       })
@@ -2446,6 +2194,24 @@ export function issueThreadInteractionService(
   db: Db,
   opts: IssueThreadInteractionServiceOptions = {},
 ) {
+  async function resolveRevision<T>(
+    issue: { id: string; companyId: string }, interactionId: string,
+    input: { expectedRevision?: string; idempotencyKey?: string }, operation: string,
+    actor: InteractionActor, mutationOptions: InteractionResolutionMutationOptions,
+    resolve: (service: ReturnType<typeof issueThreadInteractionService>, fresh: typeof issues.$inferSelect,
+      options: InteractionResolutionMutationOptions) => Promise<T>,
+    replay: (interaction: IssueThreadInteraction) => T,
+    interaction: (result: T) => IssueThreadInteraction,
+  ): Promise<T> {
+    return resolveInteractionRevisionForService({
+      db, issue, interactionId, input, operation, actor, mutationOptions, resolve, replay, interaction,
+      createService: (tx) => issueThreadInteractionService(tx, opts),
+      beforeLock: (tx) => assertInteractionRunWriteAllowed(tx, issue, actor),
+      authorize: (row) => assertInteractionResolutionAllowed(row, actor),
+      hydrate: hydrateInteraction,
+    });
+  }
+
   const pullRequestStateCache = new Map<
     string,
     { state: PullRequestMergeState; checkedAt: number }
@@ -2708,6 +2474,7 @@ export function issueThreadInteractionService(
 
     const now = new Date();
     const postCommitActivityPublications: ActivityPublication[] = [];
+    const postCommitActions: IssuePostCommitAction[] = [];
     const result = await db.transaction(async (tx) => {
       await assertInteractionRunWriteAllowed(tx as unknown as Db, args.issue, args.actor, [JSON.stringify(args.input)]);
       await notifyChatConfirmationResolution(tx, args.current);
@@ -2772,6 +2539,7 @@ export function issueThreadInteractionService(
           (issueContext.hiddenAt || getMergeConfirmationPullRequestReferences(lockedCurrent).length === 0)) {
         throw conflict("Merge confirmation is no longer actionable");
       }
+      checkInteractionAnswerPreconditions(lockedCurrent, args.input, null);
       await assertRequestConfirmationResolutionAllowedUnderLock(
         tx as unknown as Db,
         issueContext,
@@ -2804,9 +2572,8 @@ export function issueThreadInteractionService(
             outcome: "accepted",
             ...(selectedOptionIds ? { selectedOptionIds } : {}),
           },
-          resolvedByAgentId: args.actor.agentId ?? null,
+          ...interactionResolutionAttribution(args.actor),
           resolvedByRunId: args.actor.runId ?? null,
-          resolvedByUserId: args.actor.userId ?? null,
           resolvedAt: now,
           updatedAt: now,
         })
@@ -2885,6 +2652,7 @@ export function issueThreadInteractionService(
           },
           tx,
           postCommitActivityPublications,
+          postCommitActions,
         );
         if (completedIssue) {
           continuationIssue = {
@@ -2915,6 +2683,7 @@ export function issueThreadInteractionService(
           },
           tx,
           postCommitActivityPublications,
+          postCommitActions,
         );
 
         if (returnedIssue) {
@@ -2991,6 +2760,7 @@ export function issueThreadInteractionService(
     });
     const publish = async (committedDb: Db) => {
       for (const publication of postCommitActivityPublications) publishActivity(publication);
+      await executeIssuePostCommitActions(committedDb, postCommitActions);
       await emitInteractionResolvedTelemetry(committedDb, result.interaction);
     };
     if (args.mutationOptions?.deferConfirmationCommitEffects) args.mutationOptions.deferConfirmationCommitEffects(publish);
@@ -3081,6 +2851,7 @@ export function issueThreadInteractionService(
           "Interaction has already been resolved",
         );
       }
+      checkInteractionAnswerPreconditions(lockedCurrent, args.input, null);
       await assertRequestConfirmationResolutionAllowedUnderLock(
         tx as unknown as Db,
         issueContext,
@@ -3114,9 +2885,8 @@ export function issueThreadInteractionService(
                 }
               : {}),
           },
-          resolvedByAgentId: args.actor.agentId ?? null,
+          ...interactionResolutionAttribution(args.actor),
           resolvedByRunId: args.actor.runId ?? null,
-          resolvedByUserId: args.actor.userId ?? null,
           resolvedAt: now,
           updatedAt: now,
         })
@@ -3359,6 +3129,7 @@ export function issueThreadInteractionService(
                 outcome: "superseded",
                 supersededByInteractionId: row.id,
               },
+              ...SYSTEM_RESOLUTION_VIA,
               resolvedAt: now(),
               updatedAt: now(),
             })
@@ -3456,6 +3227,8 @@ export function issueThreadInteractionService(
           status,
           result,
           resolvedByUserId: actor.userId,
+          resolvedVia: actor.via?.resolvedVia ?? null,
+          resolvedViaKeyId: actor.via?.resolvedViaKeyId ?? null,
           resolvedAt,
           updatedAt: resolvedAt,
         })
@@ -4473,6 +4246,7 @@ export function issueThreadInteractionService(
             mutationOptions,
             actor: {
               systemId: "system:pr-merged",
+              via: SYSTEM_RESOLUTION_VIA,
               resolutionDetails: {
                 source: "merged_pull_request_sweep",
                 pullRequests: candidate.references.map(
@@ -4555,6 +4329,10 @@ export function issueThreadInteractionService(
         woken,
       };
     },
+    listForCompany: createCompanyInteractionReader(db, {
+      hydrateInteraction, isTerminalIssueStatus, buildAdministrativeOutcomeResult, withAcceptanceReadiness,
+    }),
+
     listForIssue: async (
       issueId: string,
       known?: { status: string; companyId: string; executionWorkspaceId: string | null },
@@ -4785,9 +4563,8 @@ export function issueThreadInteractionService(
                 "addressee_deleted",
                 "Cancelled because the addressed agent was deleted",
               ),
-              resolvedByAgentId: null,
+              ...interactionResolutionAttribution({ via: SYSTEM_RESOLUTION_VIA }),
               resolvedByRunId: null,
-              resolvedByUserId: null,
               resolvedAt: now,
               updatedAt: now,
             })
@@ -4869,8 +4646,7 @@ export function issueThreadInteractionService(
               result: buildSupersededByNewerRequestResult(
                 replacementInteractionId,
               ),
-              resolvedByAgentId: null,
-              resolvedByUserId: null,
+              ...interactionResolutionAttribution({ via: SYSTEM_RESOLUTION_VIA }),
               resolvedAt: now,
               updatedAt: now,
             })
@@ -4885,7 +4661,7 @@ export function issueThreadInteractionService(
           await resolveLinkedToolActionRequests(tx, updatedRow, {
             status: "expired",
             fromStatuses: ["pending", "approved"],
-            actor: {},
+            actor: { via: SYSTEM_RESOLUTION_VIA },
             now,
           });
           await enqueueTerminalIssueInteractionChatPublications(
@@ -4927,6 +4703,9 @@ export function issueThreadInteractionService(
         data.resolverPolicy = "human_only";
         data.continuationPolicy = "wake_assignee";
         if (data.kind === "request_confirmation" || data.kind === "request_item_verdicts") data.payload.supersedeOnUserComment = false;
+      }
+      if (data.idempotencyKey && isConnectionAuthorizationCardKey(data.idempotencyKey)) {
+        throw unprocessable("This interaction idempotency key is reserved for connection authorization");
       }
       // Chat ownership is server-owned and immutable. Ordinary human questions
       // must not depend on a model copying an opaque user identity correctly.
@@ -5401,8 +5180,7 @@ export function issueThreadInteractionService(
             .set({
               status: "expired",
               result: supersededResult,
-              resolvedByAgentId: actor.agentId,
-              resolvedByUserId: actor.userId ?? null,
+              ...interactionResolutionAttribution(actor),
               resolvedAt: now,
               updatedAt: now,
             })
@@ -5497,6 +5275,12 @@ export function issueThreadInteractionService(
       mutationOptions: InteractionResolutionMutationOptions = {},
     ): Promise<ResolvedInteractionResult> => {
       const data = acceptIssueThreadInteractionSchema.parse(input);
+      if (needsInteractionRevisionLock(db, data)) return resolveRevision<ResolvedInteractionResult>(
+        issue, interactionId, data, "accept", actor, mutationOptions,
+        (service, fresh, options) => service.acceptInteraction(fresh, interactionId, data, actor, options),
+        (interaction) => ({ interaction, createdIssues: [], continuationIssue: null }),
+        (result) => result.interaction,
+      );
       const current = await getPendingInteractionForResolution({
         issue,
         interactionId,
@@ -5682,9 +5466,8 @@ export function issueThreadInteractionService(
           .update(issueThreadInteractions)
           .set({
             status: "accepted",
-            resolvedByAgentId: actor.agentId ?? null,
+            ...interactionResolutionAttribution(actor),
             resolvedByRunId: actor.runId ?? null,
-            resolvedByUserId: actor.userId ?? null,
             resolvedAt,
             updatedAt: resolvedAt,
           })
@@ -5790,6 +5573,8 @@ export function issueThreadInteractionService(
         current.result = updated.result;
         current.resolvedByAgentId = updated.resolvedByAgentId;
         current.resolvedByUserId = updated.resolvedByUserId;
+        current.resolvedVia = updated.resolvedVia;
+        current.resolvedViaKeyId = updated.resolvedViaKeyId;
         current.resolvedAt = updated.resolvedAt;
         current.updatedAt = updated.updatedAt;
       });
@@ -5810,8 +5595,13 @@ export function issueThreadInteractionService(
       input: RejectIssueThreadInteraction,
       actor: InteractionActor,
       mutationOptions: InteractionResolutionMutationOptions = {},
-    ) => {
+    ): Promise<IssueThreadInteraction> => {
       const data = rejectIssueThreadInteractionSchema.parse(input);
+      if (needsInteractionRevisionLock(db, data)) return resolveRevision<IssueThreadInteraction>(
+        issue, interactionId, data, "reject", actor, mutationOptions,
+        (service, fresh, options) => service.rejectInteraction(fresh, interactionId, data, actor, options),
+        (interaction) => interaction, (interaction) => interaction,
+      );
       const current = await getPendingInteractionForResolution({
         issue,
         interactionId,
@@ -5957,9 +5747,8 @@ export function issueThreadInteractionService(
           .set({
             status: complete ? "answered" : "pending",
             result,
-            resolvedByAgentId: complete ? (actor.agentId ?? null) : null,
+            ...interactionResolutionAttribution(complete ? actor : { via: null }),
             resolvedByRunId: complete ? (actor.runId ?? null) : null,
-            resolvedByUserId: complete ? (actor.userId ?? null) : null,
             resolvedAt: complete ? now : null,
             updatedAt: now,
           })
@@ -6026,9 +5815,8 @@ export function issueThreadInteractionService(
             version: 1,
             rejectionReason: input.reason?.trim() || null,
           },
-          resolvedByAgentId: actor.agentId ?? null,
+          ...interactionResolutionAttribution(actor),
           resolvedByRunId: actor.runId ?? null,
-          resolvedByUserId: actor.userId ?? null,
           resolvedAt: new Date(),
           updatedAt: new Date(),
         })
@@ -6121,8 +5909,7 @@ export function issueThreadInteractionService(
             .set({
               status: "expired",
               result: buildSupersededByCommentResult(row, comment.id),
-              resolvedByAgentId: actor.agentId ?? null,
-              resolvedByUserId: actor.userId ?? null,
+              ...interactionResolutionAttribution({ ...actor, via: null }),
               resolvedAt: now,
               updatedAt: now,
             })
@@ -6254,8 +6041,7 @@ export function issueThreadInteractionService(
                   sampleQuestionRow,
                   comment.id,
                 ),
-                resolvedByAgentId: null,
-                resolvedByUserId: comment.authorUserId,
+                ...interactionResolutionAttribution({ userId: comment.authorUserId, via: null }),
                 resolvedAt: now,
                 updatedAt: now,
               })
@@ -6296,8 +6082,7 @@ export function issueThreadInteractionService(
                   sampleConfirmationRow,
                   comment.id,
                 ),
-                resolvedByAgentId: null,
-                resolvedByUserId: comment.authorUserId,
+                ...interactionResolutionAttribution({ userId: comment.authorUserId, via: null }),
                 resolvedAt: now,
                 updatedAt: now,
               })
@@ -6328,8 +6113,7 @@ export function issueThreadInteractionService(
             .set({
               status: "expired",
               result: buildSupersededByCommentResult(row, comment.id),
-              resolvedByAgentId: null,
-              resolvedByUserId: comment.authorUserId,
+              ...interactionResolutionAttribution({ userId: comment.authorUserId, via: null }),
               resolvedAt: now,
               updatedAt: now,
             })
@@ -6358,8 +6142,7 @@ export function issueThreadInteractionService(
               .set({
                 status: "expired",
                 result: buildSupersededByCommentResult(row, comment.id),
-                resolvedByAgentId: null,
-                resolvedByUserId: comment.authorUserId,
+                ...interactionResolutionAttribution({ userId: comment.authorUserId, via: null }),
                 resolvedAt: now,
                 updatedAt: now,
               })
@@ -6449,8 +6232,7 @@ export function issueThreadInteractionService(
                   }
                 : interaction.payload,
               result: buildStaleTargetResult(row, target),
-              resolvedByAgentId: actor.agentId ?? null,
-              resolvedByUserId: actor.userId ?? null,
+              ...interactionResolutionAttribution(actor),
               resolvedAt: now,
               updatedAt: now,
             })
@@ -6512,6 +6294,7 @@ export function issueThreadInteractionService(
                 outcome: "expired",
                 reason: `The task was reassigned before the connection request was answered, so ${subject} is still not connected. Reconnect it or choose an available connection.`,
               },
+              ...SYSTEM_RESOLUTION_VIA,
               resolvedAt: now(),
               updatedAt: now(),
             })
@@ -6530,7 +6313,7 @@ export function issueThreadInteractionService(
     },
     expirePendingInteractionsForTerminalIssue: async (
       issue: { id: string; companyId: string; status: string },
-      actor: InteractionActor = {},
+      actor: InteractionActor,
     ) => {
       if (!isTerminalIssueStatus(issue.status)) return [];
       const rows = await db
@@ -6595,8 +6378,7 @@ export function issueThreadInteractionService(
               .set({
                 status: "expired",
                 result: buildAdministrativeOutcomeResult(row, "issue_closed"),
-                resolvedByAgentId: actor.agentId ?? null,
-                resolvedByUserId: actor.userId ?? null,
+                ...interactionResolutionAttribution(actor),
                 resolvedAt: now,
                 updatedAt: now,
               })
@@ -6726,9 +6508,8 @@ export function issueThreadInteractionService(
               "withdrawn",
               reason,
             ),
-            resolvedByAgentId: actor.agentId ?? null,
+            ...interactionResolutionAttribution(actor),
             resolvedByRunId: actor.runId ?? null,
-            resolvedByUserId: actor.userId ?? null,
             resolvedAt: now,
             updatedAt: now,
           })
@@ -6761,7 +6542,12 @@ export function issueThreadInteractionService(
       input: RespondIssueThreadInteraction,
       actor: InteractionActor,
       mutationOptions: InteractionResolutionMutationOptions = {},
-    ) => {
+    ): Promise<IssueThreadInteraction> => {
+      if (needsInteractionRevisionLock(db, input)) return resolveRevision<IssueThreadInteraction>(
+        issue, interactionId, input, "respond", actor, mutationOptions,
+        (service, fresh, options) => service.answerQuestions(fresh, interactionId, input, actor, options),
+        (interaction) => interaction, (interaction) => interaction,
+      );
       const current = await db
         .select()
         .from(issueThreadInteractions)
@@ -6836,9 +6622,8 @@ export function issueThreadInteractionService(
               answers: normalizedAnswers,
               summaryMarkdown: input.summaryMarkdown ?? null,
             },
-            resolvedByAgentId: actor.agentId ?? null,
+            ...interactionResolutionAttribution(actor),
             resolvedByRunId: actor.runId ?? null,
-            resolvedByUserId: actor.userId ?? null,
             resolvedAt,
             updatedAt: resolvedAt,
           })
@@ -6846,11 +6631,19 @@ export function issueThreadInteractionService(
             and(
               eq(issueThreadInteractions.id, interactionId),
               eq(issueThreadInteractions.status, "pending"),
+              isInteractionRevisionTransaction(db) ? eq(issueThreadInteractions.revision, current.revision) : undefined,
             ),
           )
           .returning();
 
-        if (!row) throw interactionAlreadyResolvedError();
+        if (!row) {
+          if (isInteractionRevisionTransaction(db)) {
+            const [latest] = await tx.select().from(issueThreadInteractions)
+              .where(eq(issueThreadInteractions.id, interactionId));
+            if (latest) checkInteractionAnswerPreconditions(latest, { expectedRevision: current.revision }, null);
+          }
+          throw interactionAlreadyResolvedError();
+        }
         const answered = hydrateInteraction(row) as AskUserQuestionsInteraction;
         // This answer updates conversation history only. It must not resume
         // the completed source run or enqueue new work for the closed task.
@@ -6875,7 +6668,9 @@ export function issueThreadInteractionService(
 
       await touchIssue(db, issue.id, issue.companyId);
       const answered = hydrateInteraction(updated);
-      await emitInteractionResolvedTelemetry(db, answered);
+      if (mutationOptions.deferConfirmationCommitEffects) {
+        mutationOptions.deferConfirmationCommitEffects((committedDb) => emitInteractionResolvedTelemetry(committedDb, answered));
+      } else await emitInteractionResolvedTelemetry(db, answered);
       return answered;
     },
 
@@ -6990,9 +6785,8 @@ export function issueThreadInteractionService(
           .set({
             status: "cancelled",
             result: buildSkippedOutcomeResult(current, reason),
-            resolvedByAgentId: actor.agentId ?? null,
+            ...interactionResolutionAttribution(actor),
             resolvedByRunId: actor.runId ?? null,
-            resolvedByUserId: actor.userId ?? null,
             resolvedAt: now,
             updatedAt: now,
           })
@@ -7064,9 +6858,8 @@ export function issueThreadInteractionService(
               cancellationReason: reason,
               summaryMarkdown: null,
             },
-            resolvedByAgentId: actor.agentId ?? null,
+            ...interactionResolutionAttribution(actor),
             resolvedByRunId: actor.runId ?? null,
-            resolvedByUserId: actor.userId ?? null,
             resolvedAt,
             updatedAt: resolvedAt,
           })

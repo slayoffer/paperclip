@@ -3,6 +3,7 @@ import { isAgentAwaitingSetup } from "../modules/agent-lifecycle/index.js";
 import { readAiConnectionConfigurationFailure } from "./ai-connection-configuration-failure.js";
 import { assertAgentConnectionInstallAccess, connectionManagementService } from "./connection-management.js";
 import { CHAT_HUMAN_CREDENTIAL_FIELDS, chatCredentialEntryGenerations } from "./chat-channels/credentials.js";
+import { checkUncheckedIntentConnection } from "./connection-intent-source.js";
 import { updateAgentConfigurationInTransaction } from "./agent-configuration-transaction.js";
 import { emailChannelService } from "./email-channels.js";
 import { emailConnectionService } from "./email-connections.js";
@@ -1205,6 +1206,7 @@ export function connectionIntentService(db: Db) {
     userId: string,
     options: {
       canManageOrganizationGrant?: boolean;
+      via?: import("@paperclipai/shared").ResolutionVia | null;
       bypassCurrentMembershipCheck?: boolean;
       validatedAdoption?: { agentUpdatedAt: Date; binding: AiConnectionBinding };
       /** Only the verified OAuth callback applies a saved draft audience. */
@@ -1217,12 +1219,9 @@ export function connectionIntentService(db: Db) {
       throw conflict("Connection intent is already resolved");
     }
     if (loaded.interaction.addresseeUserId !== userId) throw forbidden("Only the addressed user can connect this service");
-    await assertCurrentUserWriteAccess(
-      loaded.issue.companyId,
-      userId,
-      options.bypassCurrentMembershipCheck,
-    );
+    await assertCurrentUserWriteAccess(loaded.issue.companyId, userId, options.bypassCurrentMembershipCheck);
     const payload = connectionIntentPayloadSchema.parse(loaded.interaction.payload);
+    await checkUncheckedIntentConnection(access, loaded.issue, payload, connectionId, userId, options.canManageOrganizationGrant);
     return db.transaction(async (tx) => {
       const [task] = await tx.select().from(issues).where(and(eq(issues.id, loaded.issue.id), eq(issues.companyId, loaded.issue.companyId))).for("update");
       if (!task || task.assigneeAgentId !== payload.requestingAgentId || ["done", "cancelled"].includes(task.status)) throw conflict("Connection request no longer belongs to an active task");
@@ -1274,7 +1273,7 @@ export function connectionIntentService(db: Db) {
       ) !== intentCatalogSlug(payload)) {
         throw notFound("Connection does not match this intent");
       }
-      if (selectedConnection.status !== "active" || !selectedConnection.enabled || isToolConnectionAttentionHealth(selectedConnection.healthStatus)) {
+      if (selectedConnection.status !== "active" || !selectedConnection.enabled || selectedConnection.healthStatus === "unchecked" || isToolConnectionAttentionHealth(selectedConnection.healthStatus)) {
         throw conflict("Finish and test this connection before using it for the task");
       }
 
@@ -1291,7 +1290,7 @@ export function connectionIntentService(db: Db) {
         return txInteractions.resolveConnectionIntent(loaded.issue, interactionId, {
           version: 1, outcome: "connected", connectionId: selectedConnection.id,
           instruction: "Your AgentMail inbox is ready. Use agentmail_inboxes to read its verified address and continue the user's request.",
-        }, { userId });
+        }, { userId, via: options.via ?? null });
       }
       if (selectedConnection.connectionPurpose === "channel") throw conflict("An email inbox cannot satisfy a tool connection request");
       if (payload.purpose === "ai" && selectedConnection.connectionPurpose !== "ai") throw conflict("Select an AI account for this authentication request");
@@ -1331,7 +1330,7 @@ export function connectionIntentService(db: Db) {
         }
         const selected = await service.select({ companyId: loaded.issue.companyId, agentId: payload.requestingAgentId, userId, adapterType: managed.agent.adapterType, model: managed.adapterConfig.model, runnerProvider: managed.adapterConfig.provider, acpxAgent: managed.adapterConfig.acpxAgent, binding: managed.binding });
         if (selected.connection.id !== selectedConnection.id) throw conflict("This is not the account selected for the agent");
-        return txInteractions.resolveConnectionIntent(loaded.issue, interactionId, { version: 1, outcome: "connected", connectionId: selected.connection.id }, { userId });
+        return txInteractions.resolveConnectionIntent(loaded.issue, interactionId, { version: 1, outcome: "connected", connectionId: selected.connection.id }, { userId, via: options.via ?? null });
       }
 
       let { grants } = await txAccess.listConnectionGrants(
@@ -1422,7 +1421,7 @@ export function connectionIntentService(db: Db) {
         { version: 1, outcome: "connected", connectionId: selectedConnection.id,
           ...(isRemoteMcpConnectorId(payload.serviceSlug) ? { instruction: aggregatorContinuationInstruction(payload.serviceSlug, payload.upstreamService?.name ?? "The requested app") } : {}),
         },
-        { userId },
+        { userId, via: options.via ?? null },
       );
     });
   }
@@ -1435,11 +1434,7 @@ export function connectionIntentService(db: Db) {
   ) {
     const loaded = await loadIntent(interactionId);
     if (loaded.interaction.addresseeUserId !== userId) throw forbidden("Only the addressed user can decline this request");
-    await assertCurrentUserWriteAccess(
-      loaded.issue.companyId,
-      userId,
-      options.bypassCurrentMembershipCheck,
-    );
+    await assertCurrentUserWriteAccess(loaded.issue.companyId, userId, options.bypassCurrentMembershipCheck);
     return interactions.resolveConnectionIntent(
       loaded.issue,
       interactionId,

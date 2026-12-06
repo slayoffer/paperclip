@@ -75,6 +75,17 @@ export async function explicitOperatorRunIdentity(
   return { actorId, cause: "queued_comment_interrupt" };
 }
 
+const runIdentityColumns = {
+  id: heartbeatRuns.id, companyId: heartbeatRuns.companyId, agentId: heartbeatRuns.agentId,
+  status: heartbeatRuns.status, activeIdentityContextId: heartbeatRuns.activeIdentityContextId,
+  responsibleUserId: heartbeatRuns.responsibleUserId, wakeupRequestId: heartbeatRuns.wakeupRequestId,
+  invocationSource: heartbeatRuns.invocationSource,
+  nativeIssueId: heartbeatRuns.nativeIssueId, issueId: heartbeatRuns.issueId,
+  runtimeMode: heartbeatRuns.runtimeMode,
+  runnerProfileJson: heartbeatRuns.runnerProfileJson,
+  contextSnapshot: heartbeatRuns.contextSnapshot,
+};
+
 export type RunIdentityContext = typeof runIdentityContexts.$inferSelect;
 
 /** Only the recipient's completed connection action authorizes a handoff. */
@@ -233,7 +244,7 @@ export async function initializeRunIdentity(
   return db.transaction(async (tx) => {
     await lockIdentityTask(tx, input.companyId, input.runId);
     const [run] = await tx
-      .select()
+      .select(runIdentityColumns)
       .from(heartbeatRuns)
       .where(
         and(
@@ -292,7 +303,7 @@ export async function initializeRunIdentity(
     const parentRunId = retryRunId ?? input.parentRunId;
     const [parent] = parentRunId
       ? await tx
-          .select()
+          .select({ activeIdentityContextId: heartbeatRuns.activeIdentityContextId })
           .from(heartbeatRuns)
           .where(
             and(
@@ -402,7 +413,7 @@ export async function prepareSteeredIdentity(
   },
 ) {
   const [run] = await executor
-    .select()
+    .select(runIdentityColumns)
     .from(heartbeatRuns)
     .where(
       and(
@@ -454,7 +465,7 @@ export async function reserveSteeredIdentity(
   return db.transaction(async (tx) => {
     await lockIdentityTask(tx, input.companyId, input.runId);
     const [run] = await tx
-      .select()
+      .select(runIdentityColumns)
       .from(heartbeatRuns)
       .where(
         and(
@@ -593,14 +604,16 @@ export type RunIdentityCapture<Scope extends RunIdentityReadScope | undefined = 
 
 export async function captureRunIdentity<Scope extends RunIdentityReadScope | undefined = undefined>(
   db: Db,
-  input: { companyId: string; runId: string; agentId: string },
+  input: { companyId: string; runId: string; agentId: string; includeContext?: boolean },
   options?: { readScope: Scope },
 ): Promise<RunIdentityCapture<Scope>> {
   // Lock acquisition serializes with steering delivery and its durable acknowledgement.
   return db.transaction(async (tx) => {
     await lockIdentityTask(tx, input.companyId, input.runId);
     const [run] = await tx
-      .select(options?.readScope === "identity" ? runIdentityFields :
+      .select(input.includeContext === false
+        ? { ...runIdentityFields, contextSnapshot: sql<Record<string, unknown> | null>`null` }
+        : options?.readScope === "identity" ? runIdentityFields :
         options?.readScope === "task_authorization" ? runIdentityTaskFields :
         options?.readScope === "token_broker" ? runIdentityBrokerFields :
         options?.readScope === "project_execution" ? runIdentityProjectFields :
@@ -613,8 +626,7 @@ export async function captureRunIdentity<Scope extends RunIdentityReadScope | un
         runnerProfileJson: sql<Record<string, unknown> | null>`null`,
         resultJson: sql<Record<string, unknown> | null>`null`,
         stdoutExcerpt: sql<string | null>`null`, stderrExcerpt: sql<string | null>`null`,
-      } : getTableColumns(heartbeatRuns))
-      .from(heartbeatRuns)
+      } : getTableColumns(heartbeatRuns))      .from(heartbeatRuns)
       .where(
         and(
           eq(heartbeatRuns.id, input.runId),
@@ -724,7 +736,7 @@ export async function reconcileSteeredIdentity(
   await db.transaction(async (tx) => {
     await lockIdentityTask(tx, context.companyId, context.runId);
     const [run] = await tx
-      .select()
+      .select(runIdentityColumns)
       .from(heartbeatRuns)
       .where(
         and(

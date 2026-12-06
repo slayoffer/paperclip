@@ -1,6 +1,7 @@
 import { logger } from "../middleware/logger.js";
 import { managedSkillContent } from "../services/managed-skill-content.js";
 import type { SkillContentPublication } from "../services/managed-skill-content.js";
+import { interactionIssueUpdateActor } from "./interaction-resolution-actor.js";
 import { projectSkillSetupIdentity } from "../services/project-skill-source-bindings.js";
 import { adoptProjectSkillRepository, projectSkillRepositories, skillSourceSyncService } from "../services/skill-source-sync.js";
 import { skillAccessRequestContext, skillAccessService } from "../services/skill-access.js";
@@ -841,8 +842,7 @@ export function companySkillRoutes(db: Db, options: { pluginWorkerManager?: Plug
           await issues.update(issueId, {
             status: "cancelled",
             hiddenAt: new Date(),
-            actorAgentId: actor.agentId ?? null,
-            actorUserId: actor.actorType === "user" ? actor.actorId : null,
+            ...interactionIssueUpdateActor(req),
           });
           await logActivity(db, {
             companyId,
@@ -898,8 +898,7 @@ export function companySkillRoutes(db: Db, options: { pluginWorkerManager?: Plug
         if (issue.status !== "done" && issue.status !== "cancelled") {
           await issues.update(issueId, {
             status: "cancelled",
-            actorAgentId: actor.agentId ?? null,
-            actorUserId: actor.actorType === "user" ? actor.actorId : null,
+            ...interactionIssueUpdateActor(req),
           });
         }
       },
@@ -937,8 +936,7 @@ export function companySkillRoutes(db: Db, options: { pluginWorkerManager?: Plug
         if (!issue || issue.companyId !== companyId) return;
         await issues.update(issueId, {
           hiddenAt: new Date(),
-          actorAgentId: actor.agentId ?? null,
-          actorUserId: actor.actorType === "user" ? actor.actorId : null,
+          ...interactionIssueUpdateActor(req),
         });
       },
     });

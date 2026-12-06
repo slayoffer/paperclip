@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { caseHandoffs, heartbeatRuns, type Db } from "@paperclipai/db";
 import { forbidden } from "./errors.js";
 
@@ -7,10 +7,11 @@ import { forbidden } from "./errors.js";
  * be alive in an unreachable sandbox, and only the new run acts on the task. */
 export function agentRunWritesRevoked(run: {
   status: string;
+  writesRevoked?: boolean | null;
   resultJson?: Record<string, unknown> | null;
 } | null | undefined): boolean {
   const cancellation = run?.resultJson?.executionCancellation;
-  return run?.status === "cancelled" || agentRunSupersededByFreshContinuation(run) || Boolean(cancellation && typeof cancellation === "object"
+  return run?.writesRevoked === true || run?.status === "cancelled" || agentRunSupersededByFreshContinuation(run) || Boolean(cancellation && typeof cancellation === "object"
     && "state" in cancellation && cancellation.state === "requested");
 }
 
@@ -28,9 +29,11 @@ export async function assertAgentRunWriteAllowed(tx: Db, companyId: string, acto
   stopId?: string | null;
 }) {
   if (!actor.agentId || !actor.runId) return;
-  const [run] = await tx.select({ status: heartbeatRuns.status, resultJson: heartbeatRuns.resultJson,
+  const [run] = await tx.select({ status: heartbeatRuns.status, writesRevoked: heartbeatRuns.writesRevoked,
+    resultJson: heartbeatRuns.resultJson,
     runtimeMode: heartbeatRuns.runtimeMode, companyId: heartbeatRuns.companyId,
-    contextSnapshot: heartbeatRuns.contextSnapshot })
+    contextSnapshot: sql<Record<string, unknown>>`jsonb_build_object('issueId', ${heartbeatRuns.contextSnapshot}->'issueId')`,
+  })
     .from(heartbeatRuns).where(and(eq(heartbeatRuns.id, actor.runId),
       eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.agentId, actor.agentId)))
     .for("share");

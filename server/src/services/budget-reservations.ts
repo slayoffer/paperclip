@@ -1,3 +1,4 @@
+import { legacyControllerBootId } from "./legacy-controller-lease.js";
 import { and, eq, sql } from "drizzle-orm";
 import { agents, budgetReservations, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
 import { centsToUnits, unitsToCents } from "@paperclipai/shared";
@@ -88,7 +89,7 @@ export async function recheckRunBudgetReservationInTransaction(
  * on each such commit and could exhaust every retry. Exposure is one statement
  * (hold-to-ledger atomic), and the per-run unique index plus the run lock
  * fence a duplicate reservation. */
-export async function reserveRunBudget(db: Db, companyId: string, runId: string, projectId: string | null, ledgerScope: Record<string, unknown> = {}, recoveryLeaseOwner?: string) {
+export async function reserveRunBudget(db: Db, companyId: string, runId: string, projectId: string | null, ledgerScope: Record<string, unknown> = {}, recoveryLeaseOwner?: string, legacyRestartSessionId?: string | null) {
   const result = await withBudgetSpan("budget.admission.reserve", () => withOperationAccountingTransaction(db, companyId, async (tx, publications) => {
     await lockBudgetAdmissionControls(tx, companyId, projectId);
     const [hint] = await tx.select({ agentId: heartbeatRuns.agentId }).from(heartbeatRuns)
@@ -116,8 +117,16 @@ export async function reserveRunBudget(db: Db, companyId: string, runId: string,
         if (!await extendOwnNativeRecoveryClaimInTransaction(tx, { companyId, runId, leaseOwner: recoveryLeaseOwner! }))
           throw conflict("Native recovery no longer owns provider dispatch");
       };
-      if (owner) {
-        if (stopRecovery) {
+      // A legacy restart of this run reuses the hold from its first dispatch.
+      // The current controller must own the claim for the same provider session.
+      const restart = run.resultJson?.restartRecovery as Record<string, unknown> | undefined;
+      const legacyRestartOwner = Boolean(legacyRestartSessionId) && run.runtimeMode === "legacy"
+        && run.status === "running" && existing.state === "held" && existing.projectId === projectId
+        && run.controllerBootId === legacyControllerBootId
+        && restart?.outcome === "resuming" && restart.sessionId === legacyRestartSessionId
+        && restart.dispatchStarted !== true;
+      if (owner || legacyRestartOwner) {
+        if (owner && stopRecovery) {
           await keepRecoveryClaim();
           return { ...existing, reused: true };
         }
@@ -130,7 +139,13 @@ export async function reserveRunBudget(db: Db, companyId: string, runId: string,
           .where(and(eq(agents.companyId, companyId), eq(agents.id, run.agentId)));
         if (!agent || agent.lifecycleState !== "ready" || ["paused", "terminated", "pending_approval"].includes(agent.status))
           return { admissionBlockReason: "Agent is paused and cannot start new work" };
-        await keepRecoveryClaim();
+        if (legacyRestartOwner) {
+          // Consume this claim under the run lock. A later restart writes a new claim.
+          await tx.update(heartbeatRuns).set({
+            resultJson: sql`jsonb_set(${heartbeatRuns.resultJson}, '{restartRecovery,dispatchStarted}', 'true'::jsonb)`,
+          }).where(eq(heartbeatRuns.id, runId));
+        }
+        if (owner) await keepRecoveryClaim();
         return { ...existing, reused: true };
       }
       throw conflict("Provider dispatch has already reserved this run");

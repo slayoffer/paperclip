@@ -1,5 +1,6 @@
 import type { heartbeatRuns } from "@paperclipai/db";
 import { sql, type SQLWrapper } from "drizzle-orm";
+import { SSH_TRANSPORT_WAIT } from "./execution-recovery-attempt.js";
 
 type Run = Pick<typeof heartbeatRuns.$inferSelect, "status" | "startedAt" | "finishedAt" | "runtimeMode" | "errorCode" | "error" | "resultJson">;
 const SOURCES = ["operator", "queued_message", "shutdown", "provider", "transport", "control_plane", "controller_lease", "unknown"] as const;
@@ -10,6 +11,8 @@ export interface RunCancellation {
   initiator: { type: "user" | "agent" | "system" | "provider"; id?: string };
   reason: string;
   recordedAt: string;
+  /** Null means the request boundary is unknown. recordedAt is never a substitute. */
+  requestedAt?: string | null;
 }
 
 /** Server-owned local evidence. Sentry receives only the closed labels below. */
@@ -24,20 +27,21 @@ export function readRunCancellation(result: Run["resultJson"] | undefined): RunC
   return { source: entry.source as CancellationSource, expected: entry.expected,
     initiator: { type: initiator.type as RunCancellation["initiator"]["type"],
       ...(typeof initiator.id === "string" ? { id: initiator.id } : {}) },
-    reason: entry.reason.slice(0, 512), recordedAt: entry.recordedAt };
+    reason: entry.reason.slice(0, 512), recordedAt: entry.recordedAt,
+    ...(Object.hasOwn(entry, "requestedAt") ? { requestedAt: typeof entry.requestedAt === "string" ? entry.requestedAt : null } : {}) };
 }
 
-export function requestedRunCancellation(result: Run["resultJson"], reason: string): RunCancellation {
+export function requestedRunCancellation(result: Run["resultJson"], reason: string, requestedAt = new Date().toISOString()): RunCancellation {
   const queued = typeof result?.queuedCommentInterruptQueueId === "string";
   const actorType = result?.cancelledByActorType ?? result?.interruptedByActorType;
   const user = actorType === "user" || actorType === "board" || typeof result?.cancelledByUserId === "string";
   const agent = actorType === "agent";
   const actorId = result?.cancelledByUserId ?? result?.cancelledByAgentId ?? result?.interruptedByActorId;
   const source: CancellationSource = queued ? "queued_message" : user ? "operator" : "control_plane";
-  return { source, expected: true, initiator: {
+  return { source, expected: true, requestedAt, initiator: {
     type: user ? "user" : agent ? "agent" : "system",
     ...(typeof actorId === "string" ? { id: actorId } : {}),
-  }, reason: reason.slice(0, 512), recordedAt: new Date().toISOString() };
+  }, reason: reason.slice(0, 512), recordedAt: requestedAt };
 }
 
 const LEGACY_CONTROLLER_LEASE_LOSS_CAUSES = ["renewal_rejected", "renewal_deadline", "renewal_error"] as const;
@@ -123,6 +127,7 @@ export function cancellationResultJson(run: Run, status: string, patch?: Run["re
         recordedAt: new Date().toISOString() };
     }
   }
+  if (!previous && !readRunCancellation(patch)) cancellation = { ...cancellation, requestedAt: null };
   return { ...result, cancellation };
 }
 
@@ -181,6 +186,15 @@ export function userStopBoundaryAt(run: Pick<Run, "status" | "finishedAt" | "res
   if (!cancellation) return run.finishedAt;
   const requestedAt = new Date(cancellation.recordedAt);
   return Number.isFinite(requestedAt.getTime()) && requestedAt < run.finishedAt ? requestedAt : run.finishedAt;
+}
+
+export function isSshSetupWait(run: Run): boolean {
+  const cancellation = readRunCancellation(run.resultJson);
+  const recovery = run.resultJson?.executionRecovery as Record<string, unknown> | undefined;
+  return run.status === "cancelled" && run.errorCode === SSH_TRANSPORT_WAIT &&
+    cancellation?.source === "control_plane" && cancellation.expected &&
+    cancellation.initiator.type === "system" && recovery?.kind === SSH_TRANSPORT_WAIT &&
+    recovery.providerWorkStarted === false;
 }
 
 export function isUnexpectedRunCancellation(run: Run): boolean {

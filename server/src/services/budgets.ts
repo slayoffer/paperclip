@@ -255,6 +255,8 @@ function shouldResolveSoftIncident(policy: PolicyRow, observed: ObservedSpend) {
  * opens a hard-stop incident, pauses a scope, or stops running work. */
 function hardStopReached(policy: PolicyRow, observed: Awaited<ReturnType<typeof computeObservedSpend>>) {
   if (!policy.isActive || !policy.hardStopEnabled || policy.amount <= 0) return false;
+  // An open receipt is not observed spend. Preserve native recovery admission
+  // and unpriced browser usage gates without pausing on pending receipts alone.
   return compareCents(observed.totalExact, policy.amount) >= 0 || unpricedUsageBlocks(policy, observed);
 }
 

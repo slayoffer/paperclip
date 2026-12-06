@@ -1,5 +1,7 @@
 import { notifyStatusCardEvaluation } from "./status-card-notifications.js";
 import { issueDisplayStatusSql } from "./issue-display-status.js";
+import { statusCardCancellationActor, type StatusCardActor } from "./status-card-resolution-actor.js";
+import { SYSTEM_RESOLUTION_VIA } from "./interaction-resolution-attribution.js";
 import { createHash } from "node:crypto";
 import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import {
@@ -47,7 +49,6 @@ import {
   type StatusCardFingerprint,
 } from "./status-card-update-engine.js";
 
-type StatusCardActor = { agentId: string | null; userId: string | null };
 type StatusCardWriter = { agentId: string | null; runId: string | null };
 type StatusCardRow = typeof statusCards.$inferSelect;
 type StatusCardReadOptions = { issueReadCondition?: SQL<boolean> };
@@ -366,7 +367,7 @@ export function statusCardService(
     if (archiveChanged && input.archived && card.generatingIssueId) {
       const generationIssue = await db.select().from(issues).where(eq(issues.id, card.generatingIssueId)).then((rows) => rows[0] ?? null);
       if (generationIssue && !TERMINAL_ISSUE_STATUSES.has(generationIssue.status)) {
-        await issuesSvc().update(generationIssue.id, { status: "cancelled" });
+        await issuesSvc().update(generationIssue.id, { status: "cancelled", ...statusCardCancellationActor(actor) });
       }
     }
     return next;
@@ -461,10 +462,11 @@ export function statusCardService(
     // covers idempotency-key hits that resolve to a terminal task (done/cancelled)
     // as well as a `blocked` one that a manual re-kick is reviving.
     const reopened = deduplicated && (TERMINAL_ISSUE_STATUSES.has(created.status) || created.status === "blocked")
-      ? await issuesSvc().update(created.id, { status: "todo", assigneeAgentId: summarizerAgentId })
+      ? await issuesSvc().update(created.id, { status: "todo", assigneeAgentId: summarizerAgentId, actorResolvedVia: SYSTEM_RESOLUTION_VIA })
       : created;
     const generationIssue = await issuesSvc().update(reopened!.id, {
       description: compileDescription(card, reopened!.id, hash),
+      actorResolvedVia: SYSTEM_RESOLUTION_VIA,
     });
     const [nextCard] = await mutate(card.companyId, tx => tx
       .update(statusCards)
@@ -827,10 +829,11 @@ export function statusCardService(
       onDeduplicated: (reason) => { deduplicated = reason === "idempotency_key"; },
     });
     const reopened = deduplicated && TERMINAL_ISSUE_STATUSES.has(created.status)
-      ? await issuesSvc().update(created.id, { status: "todo", assigneeAgentId: summarizerAgentId })
+      ? await issuesSvc().update(created.id, { status: "todo", assigneeAgentId: summarizerAgentId, actorResolvedVia: SYSTEM_RESOLUTION_VIA })
       : created;
     const generationIssue = await issuesSvc().update(reopened!.id, {
       description: updateDescription({ card, generationIssueId: reopened!.id, fingerprint, changes, kind, trigger, previousSummary, snapshot }),
+      actorResolvedVia: SYSTEM_RESOLUTION_VIA,
     });
     const priorGenerationPredicate = card.generatingIssueId
       ? eq(statusCards.generatingIssueId, card.generatingIssueId)
@@ -849,6 +852,9 @@ export function statusCardService(
       const winner = await getById(card.id);
       if (!winner?.generatingIssueId) {
         const admitted = await cancelUnclaimedRefreshTask(card, generationIssue!.id);
+        if (!TERMINAL_ISSUE_STATUSES.has(generationIssue!.status)) {
+          await issuesSvc().update(generationIssue!.id, { status: "cancelled", ...statusCardCancellationActor(input.actor) });
+        }
         if (winner && !winner.archivedAt) {
           if (admitted) return { card: winner, generatingIssue: null, alreadyGenerating: false, enqueued: false, kind, changes };
           return undefined;
@@ -857,6 +863,9 @@ export function statusCardService(
       }
       if (generationIssue!.id !== winner.generatingIssueId) {
         await cancelUnclaimedRefreshTask(card, generationIssue!.id);
+        if (!TERMINAL_ISSUE_STATUSES.has(generationIssue!.status)) {
+          await issuesSvc().update(generationIssue!.id, { status: "cancelled", ...statusCardCancellationActor(input.actor) });
+        }
       }
       const winnerIssue = await db.select().from(issues).where(eq(issues.id, winner.generatingIssueId)).then((rows) => rows[0] ?? null);
       return { card: winner, generatingIssue: winnerIssue, alreadyGenerating: true, enqueued: false, kind, changes };

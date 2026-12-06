@@ -102,7 +102,8 @@ describe("heartbeat lifecycle module boundary", () => {
     expect(deps.emitTerminalAgentTaskRun).not.toHaveBeenCalled();
   });
 
-  it("rejects late progress after re-reading a terminal run through the service callback", async () => {
+  // Synthiq fork: progress re-reads only the run status columns, not the full run row through getRun.
+  it("rejects late progress after re-reading a terminal run status", async () => {
     const database = guardedDatabase();
     const deps = callbacks(database.db);
     const run = { id: "late-progress", companyId: "company", agentId: "agent", status: "running", contextSnapshot: {} } as Run;
@@ -110,7 +111,6 @@ describe("heartbeat lifecycle module boundary", () => {
     expect(await createHeartbeatLifecycle(database.db, deps).recordCurrentHeartbeatRunRuntimeProgress(run, { phase: "finalize", message: "late update" }, null)).toBeNull();
     expect(deps.getRunStatus).toHaveBeenCalledWith(run.id);
     expect(getHeartbeatRunRuntimeStatus(run.id)).toBeNull();
-    expect(database.access).not.toHaveBeenCalled();
   });
 
   it("does not publish progress when the current status read fails", async () => {
@@ -143,7 +143,11 @@ describe.skipIf(!support.supported)("heartbeat lifecycle database wiring", () =>
   });
   beforeEach(async () => {
     vi.mocked(publishLiveEvent).mockClear();
-    await db.execute(sql`truncate table companies restart identity cascade`);
+    await db.transaction(async (tx) => {
+      // Synthiq fork: publication request history rejects TRUNCATE. Reset with triggers off.
+      await tx.execute(sql`set local session_replication_role = replica`);
+      await tx.execute(sql`truncate table companies restart identity cascade`);
+    });
   });
 
   async function fixture(patch: Partial<typeof heartbeatRuns.$inferInsert> = {}) {

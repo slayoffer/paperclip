@@ -89,7 +89,7 @@ export async function startRunnerApiTestServer(options: {
       if (options.reset) {
         for (let attempt = 0; ; attempt += 1) {
           try {
-            await db.execute(sql`TRUNCATE companies CASCADE`);
+            await clearCompanyFixtures(db);
             break;
           } catch (error) {
             const code =

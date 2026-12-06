@@ -31,6 +31,7 @@ import { createHeartbeatTimerPolicy, parseHeartbeatPolicy } from "./heartbeat/ti
 import { isAgentAwaitingSetup } from "../modules/agent-lifecycle/index.js";
 import { HttpError } from "../errors.js";
 import { ONBOARDING_CHAT_GREETING_REASON } from "./onboarding-chat-prompt.js";
+import { expireConversationQuestions } from "./conversation-reset-resolution.js";
 
 import { isConversation, isWaitingConversation, type ConversationIdentity } from "../lib/conversation-wake-policy.js";
 export { isConversation, isWaitingConversation, isConversationExecutionWake, type ConversationIdentity } from "../lib/conversation-wake-policy.js";
@@ -223,13 +224,7 @@ export async function prepareConversationTurn(
         .where(eq(issueComments.id, comment.id));
       // Questions from the previous session must not keep occupying the
       // composer or wake the old topic, even if they survive normal comments.
-      const expiredQuestions = await tx.update(issueThreadInteractions).set({
-        status: "expired", resolvedAt: new Date(), updatedAt: new Date(),
-        resolvedByUserId: comment.authorUserId,
-        result: { version: 1, outcome: "withdrawn", reason: "New conversation session", answers: [], summaryMarkdown: null },
-      }).where(and(eq(issueThreadInteractions.companyId, issue.companyId),
-        eq(issueThreadInteractions.issueId, issue.id), eq(issueThreadInteractions.status, "pending"),
-        eq(issueThreadInteractions.kind, "ask_user_questions"))).returning({ id: issueThreadInteractions.id });
+      const expiredQuestions = await expireConversationQuestions(tx as unknown as Db, issue, comment);
       publication = (
         await persistActivity(tx as unknown as Db, {
           companyId: issue.companyId,

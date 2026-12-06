@@ -1,7 +1,7 @@
 import express from "express";
-import { probeReviewApproval } from "../../../tests/runner-e2e/chat-catalog-domains/external-app-review-probe.js";
+import { resolveMockInteraction, createMockIssue, createLoopbackServer, closeRouteServers } from "./helpers/interaction-route-resolution.js";
 import request from "supertest";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskWatchdogMutationScope } from "../services/task-watchdog-scope.js";
 
 const ASSIGNEE_AGENT_ID = "11111111-1111-4111-8111-111111111111";
@@ -33,6 +33,7 @@ const mockDocumentService = vi.hoisted(() => ({ getIssueDocumentRevision: vi.fn(
 const mockProjectService = vi.hoisted(() => ({ getById: vi.fn() }));
 
 const mockInteractionService = vi.hoisted(() => ({
+  getById: vi.fn(),
   listForIssue: vi.fn(),
   getForIssue: vi.fn(),
   create: vi.fn(),
@@ -90,7 +91,7 @@ const mockAccessDecide = vi.hoisted(() => vi.fn(async (input: { action?: string;
   explanation: "Allowed by test grant.",
 })));
 
-const mockLogActivity = vi.hoisted(() => vi.fn(async () => undefined));
+const mockLogActivity = vi.hoisted(() => vi.fn(async (_db: unknown, _input: unknown) => undefined));
 const mockReviewTransition = vi.hoisted(() => ({
   value: null as null | { actorType: string; actorId: string; details: Record<string, unknown> },
 }));
@@ -175,6 +176,13 @@ function registerModuleMocks() {
   vi.doMock("../services/conversation-decision-receipts.js", () => ({
     conversationDecisionReceiptsService: () => mockDecisionReceipts,
   }));
+  vi.doMock("../services/activity-log.js", async (importOriginal) => ({
+    ...await importOriginal<typeof import("../services/activity-log.js")>(),
+    logActivity: (db: unknown, input: unknown) => mockLogActivity(db, input),
+  }));
+  vi.doMock("../services/interaction-resolution-outbox.js", () => ({
+    interactionResolutionOutboxService: () => ({ deliver: vi.fn(async () => undefined) }),
+  }));
   vi.doMock("../services/question-response-delivery.js", () => ({
     questionResponseDeliveryService: () => mockQuestionResponseDeliveries,
   }));
@@ -254,27 +262,9 @@ function registerModuleMocks() {
   }));
 }
 
-function createIssue(overrides: Record<string, unknown> = {}) {
-  return {
-    id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-    companyId: "company-1",
-    status: "in_progress",
-    workMode: "standard",
-    priority: "medium",
-    projectId: null,
-    goalId: null,
-    parentId: null,
-    assigneeAgentId: ASSIGNEE_AGENT_ID,
-    assigneeUserId: null,
-    createdByUserId: "local-board",
-    identifier: "PAP-1714",
-    title: "Persist interactions",
-    executionPolicy: null,
-    executionState: null,
-    hiddenAt: null,
-    ...overrides,
-  };
-}
+afterEach(closeRouteServers);
+
+const createIssue = (overrides: Record<string, unknown> = {}) => createMockIssue(ASSIGNEE_AGENT_ID, overrides);
 
 async function loadAppModules() {
   const routes = await import("../routes/issues.js");
@@ -306,22 +296,9 @@ async function createApp(actor: Record<string, unknown> = {
   });
   app.use("/api", issueRoutes(mockDb as any, {} as any, routeOptions));
   app.use(errorHandler);
-  return app;
+  return createLoopbackServer(app);
 }
 
-async function resolveMockInteraction(
-  args: unknown[],
-  interaction: Record<string, unknown>,
-) {
-  const mutationOptions = args[4] as {
-    afterResolveInTransaction?: (
-      tx: Record<string, unknown>,
-      resolved: Record<string, unknown>,
-    ) => Promise<void>;
-  } | undefined;
-  await mutationOptions?.afterResolveInTransaction?.({}, interaction);
-  return interaction;
-}
 
 describe("issue thread interaction routes", () => {
   beforeAll(async () => {
@@ -801,7 +778,7 @@ describe("issue thread interaction routes", () => {
     const result = await request(await createApp()).post(path).send({});
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({ status: "pending", dismissedAt: "2026-10-22T12:00:00Z" });
-    expect(mockInteractionService.dismissInteraction).toHaveBeenCalledWith(expect.objectContaining({ companyId: "company-1" }), "request-1", { userId: "local-board" }, expect.any(Function));
+    expect(mockInteractionService.dismissInteraction).toHaveBeenCalledWith(expect.objectContaining({ companyId: "company-1" }), "request-1", { userId: "local-board", via: null }, expect.any(Function));
     expect(mockLogActivity).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "issue.thread_interaction_dismissed" }));
     expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
     mockInteractionService.dismissInteraction.mockClear();
@@ -1021,7 +998,7 @@ describe("issue thread interaction routes", () => {
       expect.objectContaining({ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }),
       "interaction-1",
       { selectedClientKeys: ["task-1"] },
-      expect.objectContaining({ userId: "local-board" }),
+      expect.objectContaining({ userId: "local-board" }), {},
     );
     expect(mockHeartbeatService.wakeup).toHaveBeenCalledTimes(2);
     expect(mockHeartbeatService.wakeup).toHaveBeenNthCalledWith(
@@ -1076,6 +1053,23 @@ describe("issue thread interaction routes", () => {
     );
   });
 
+  it.each([
+    { questionId: "scope", text: "Selected files" },
+    { questionId: "scope", optionIds: ["paperclip_custom_answer"], otherText: "Selected files" },
+  ])("normalizes API text and custom answers before persistence: %j", async (answer) => {
+    const app = await createApp();
+    const response = await request(app)
+      .post(`/api/issues/${ISSUE_ID}/interactions/interaction-2/respond`)
+      .send({ answers: [answer] });
+    expect(response.status).toBe(200);
+    expect(mockInteractionService.answerQuestions).toHaveBeenCalledWith(
+      expect.anything(), "interaction-2", {
+        answers: [{ questionId: "scope", optionIds: answer.optionIds ?? [], otherText: "Selected files" }],
+      }, expect.anything(), {},
+    );
+    expect(mockQuestionResponseDeliveries.deliver).toHaveBeenCalledWith("interaction-2");
+  });
+
   it.each(["paperclip-id:chat-owner", "chat-owner", "paperclip-id:another-user"])("keeps chat response delivery limited to the exact owner: %s", async (userId) => {
     const issue = createIssue({ conversationAgentId: ASSIGNEE_AGENT_ID, conversationUserId: "paperclip-id:chat-owner" });
     mockIssueService.getById.mockResolvedValue(issue);
@@ -1090,7 +1084,7 @@ describe("issue thread interaction routes", () => {
       .send({ answers: [{ questionId: "scope", optionIds: ["phase-1"] }] });
     if (userId === "paperclip-id:chat-owner") {
       expect(response.status).toBe(200);
-      expect(mockInteractionService.answerQuestions).toHaveBeenCalledWith(expect.anything(), "interaction-2", expect.anything(), expect.objectContaining({ userId }));
+      expect(mockInteractionService.answerQuestions).toHaveBeenCalledWith(expect.anything(), "interaction-2", expect.anything(), expect.objectContaining({ userId }), {});
       expect(mockQuestionResponseDeliveries.deliver).toHaveBeenCalledWith("interaction-2");
     } else {
       expect(response.status).toBe(403);
@@ -1520,7 +1514,7 @@ describe("issue thread interaction routes", () => {
       issueId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       interactionId: "interaction-tool-action",
       actionRequestId: "action-request-1",
-      actor: { agentId: null, userId: "local-board" },
+      actor: { agentId: null, userId: "local-board", via: null },
     });
     const expectedToolAction = {
       toolName: "google_sheets_add_row",
@@ -1732,11 +1726,9 @@ describe("issue thread interaction routes", () => {
 
     expect(res.status).toBe(200);
     expect(approveSecretProposal).toHaveBeenCalledWith({
-      companyId: "company-1",
-      issueId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      interactionId: "interaction-secret-proposal",
-      proposalId,
-      actor: { agentId: null, userId: "local-board" },
+      companyId: "company-1", issueId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      interactionId: "interaction-secret-proposal", proposalId,
+      actor: { agentId: null, userId: "local-board", via: null },
     });
     expect(mockInteractionService.recordSecretProposalExecutionResult).toHaveBeenCalledWith(
       expect.objectContaining({ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }),
@@ -1916,7 +1908,7 @@ describe("issue thread interaction routes", () => {
       expect.objectContaining({ id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" }),
       "interaction-checkbox",
       { selectedOptionIds: ["file-b"] },
-      expect.objectContaining({ userId: "local-board" }),
+      expect.objectContaining({ userId: "local-board" }), {},
     );
     expect(mockHeartbeatService.wakeup).toHaveBeenCalledTimes(1);
     expect(mockHeartbeatService.wakeup).toHaveBeenCalledWith(
@@ -2642,10 +2634,7 @@ describe("issue thread interaction routes", () => {
         idempotencyKey: "interaction:task-1",
         sourceRunId: RUN_1,
       }),
-      {
-        agentId: CREATED_AGENT_ID,
-        userId: null,
-      },
+      { agentId: CREATED_AGENT_ID, userId: null, via: null },
     );
   });
 
@@ -2667,7 +2656,7 @@ describe("issue thread interaction routes", () => {
       expect.anything(),
       "interaction-2",
       expect.anything(),
-      expect.objectContaining({ agentId: ASSIGNEE_AGENT_ID, runId: RUN_2, userId: null }),
+      expect.objectContaining({ agentId: ASSIGNEE_AGENT_ID, runId: RUN_2, userId: null }), {},
     );
     expect(mockQuestionResponseDeliveries.deliver).toHaveBeenCalledWith("interaction-2");
     expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
@@ -2729,16 +2718,10 @@ describe("issue thread interaction routes", () => {
 
     expect(res.status).toBe(200);
     expect(mockInteractionService.acceptInteraction).toHaveBeenCalledWith(
-      expect.anything(),
-      "interaction-agent-review",
-      {},
-      {
-        agentId: ASSIGNEE_AGENT_ID,
-        runId: RUN_2,
-        userId: null,
-        resolverPolicyRestriction: "anyone",
-        suggestedTaskEffectsAuthorized: true,
-      },
+      expect.anything(), "interaction-agent-review", {}, {
+        agentId: ASSIGNEE_AGENT_ID, runId: RUN_2, userId: null, via: null,
+        resolverPolicyRestriction: "anyone", suggestedTaskEffectsAuthorized: true,
+      }, {},
     );
     expect(mockLogActivity).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       actorType: "agent",
@@ -2788,7 +2771,7 @@ describe("issue thread interaction routes", () => {
       expect.objectContaining({
         agentId: ASSIGNEE_AGENT_ID,
         resolverPolicyRestriction: "anyone",
-      }),
+      }), {},
     );
   });
 
@@ -3285,6 +3268,7 @@ describe("issue thread interaction routes", () => {
       `interaction-${kind}`,
       body,
       expect.objectContaining({ agentId: CREATED_AGENT_ID, runId: RUN_9 }),
+      ...(service === "submitItemVerdicts" ? [] : [{}]),
     );
   });
 
@@ -3834,4 +3818,30 @@ describe("issue thread interaction routes", () => {
       ]);
     },
   );
+});
+
+describe("interaction location route", () => {
+  const INTERACTION_ID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+
+  it("returns the fixed v1 location for a readable card", async () => {
+    mockInteractionService.getById.mockResolvedValueOnce({ id: INTERACTION_ID, companyId: "company-1", issueId: ISSUE_ID, status: "pending" });
+    mockIssueService.getById.mockResolvedValue(createIssue({ status: "in_review", assigneeAgentId: ASSIGNEE_AGENT_ID }));
+    const res = await request(await createApp()).get(`/api/companies/company-1/interaction-locations/${INTERACTION_ID}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ version: 1, companyId: "company-1", interactionId: INTERACTION_ID, issueId: ISSUE_ID });
+  });
+
+  it("answers 404 for an unknown or malformed id and for another company's card", async () => {
+    mockInteractionService.getById.mockResolvedValueOnce(null);
+    await request(await createApp()).get(`/api/companies/company-1/interaction-locations/${INTERACTION_ID}`).expect(404);
+    await request(await createApp()).get("/api/companies/company-1/interaction-locations/not-a-uuid").expect(404);
+    mockInteractionService.getById.mockResolvedValueOnce({ id: INTERACTION_ID, companyId: "company-2", issueId: ISSUE_ID, status: "pending" });
+    await request(await createApp()).get(`/api/companies/company-1/interaction-locations/${INTERACTION_ID}`).expect(404);
+  });
+
+  it("refuses a board actor without access to the company", async () => {
+    const res = await request(await createApp({ type: "board", userId: "u", companyIds: ["company-9"], source: "session", isInstanceAdmin: false }))
+      .get(`/api/companies/company-1/interaction-locations/${INTERACTION_ID}`);
+    expect(res.status).toBe(403);
+  });
 });

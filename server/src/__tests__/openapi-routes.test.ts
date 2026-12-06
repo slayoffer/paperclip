@@ -1,4 +1,5 @@
-import express from "express";
+import { createOpenApiTestApp } from "./helpers/openapi-app.js";
+import { apiPrefixes } from "./openapi-route-prefixes.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,113 +14,7 @@ import { mcpDiscoveryDocuments } from "../services/public-mcp/discovery.js";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROUTES_DIR = path.resolve(__dirname, "../routes");
 
-const apiPrefixes: Record<string, string> = {
-  "cases.ts": "/api",
-  "case-handoffs.ts": "/api",
-  "workflows.ts": "/api",
-  "smoke-lab.ts": "/api",
-  "access.ts": "/api",
-  "activity.ts": "/api",
-  "adapters.ts": "/api",
-  "agents.ts": "/api",
-  "agent-project-access.ts": "/api",
-  "agent-permission-grants.ts": "/api",
-  "agent-interaction-permissions.ts": "/api",
-  "agent-commentary.ts": "/api",
-  "agent-chat-messages.ts": "/api",
-  "agent-avatars.ts": "/api",
-  "agent-profile-avatar.ts": "/api",
-  "announcements.ts": "/api",
-  "ai-connections.ts": "/api",
-  "decision-models.ts": "/api",
-  "agent-observability.ts": "/api",
-  "fast-responses.ts": "/api",
-  "prompt-injection-prevention.ts": "/api",
-  "attention.ts": "/api",
-  "approvals.ts": "/api",
-  "assets.ts": "/api",
-  "auth.ts": "/api/auth",
-  "board-chat.ts": "/api",
-  "browser-use.ts": "/api",
-  "mcp-apps.ts": "/api",
-  "mcp-skills.ts": "/api",
-  "built-in-agents.ts": "/api",
-  "chat-channels.ts": "/api",
-  "slack-tools.ts": "/api",
-  "email.ts": "/api",
-  "cloud.ts": "/api/cloud",
-  "customer-success.ts": "/api/customer-success/v1",
-  "companies.ts": "/api/companies",
-  "company-skills.ts": "/api",
-  "company-skill-policy.ts": "/api",
-  "connection-intents.ts": "/api",
-  "connection-event-wake.ts": "/",
-  "ephemeral-enrollment.ts": "/api",
-  "costs.ts": "/api",
-  "dashboard.ts": "/api",
-  "dot-runner.ts": "/api",
-  "muse.ts": "/api",
-  "muse-qualification.ts": "/api",
-  "grok-bot.ts": "/api",
-  "decision-queues.ts": "/api",
-  "decisions.ts": "/api",
-  "decision-training.ts": "/api",
-  "environments.ts": "/api",
-  "execution-workspaces.ts": "/api",
-  "task-workspaces.ts": "/api",
-  "file-resources.ts": "/api",
-  "folders.ts": "/api",
-  "goals.ts": "/api",
-  "health.ts": "/api/health",
-  "ready.ts": "/api/ready",
-  "liveness.ts": "/api/liveness",
-  "inbox-agent-policy.ts": "/api",
-  "inbox-dismissals.ts": "/api",
-  "instance-database-backups.ts": "/api",
-  "instance-server-metrics.ts": "/api",
-  "instance-settings.ts": "/api",
-  "issues.ts": "/api",
-  "issue-document-batch.ts": "/api",
-  "issue-tree-control.ts": "/api",
-  "llms.ts": "/api",
-  "link-previews.ts": "/api",
-  "managed-agent-profiles.ts": "/api",
-  "onboarding-seed.ts": "/api",
-  "onboarding-chat.ts": "/api",
-  "openapi.ts": "/api",
-  "plugin-ui-static.ts": "/api",
-  "plugins.ts": "/api",
-  "projects.ts": "/api",
-  "primary-agent.ts": "/api",
-  "public-mcp.ts": "/api",
-  "project-tools.ts": "/api",
-  "resource-memberships.ts": "/api",
-  "remote-agent-profiles.ts": "/api",
-  "routines.ts": "/api",
-  "routine-suggestions.ts": "/api",
-  "secrets.ts": "/api",
-  "sidebar-badges.ts": "/api",
-  "sidebar-preferences.ts": "/api",
-  "summary-slots.ts": "/api",
-  "status-cards.ts": "/api",
-  "tailscale-connections.ts": "/api",
-  "responsibilities.ts": "/api",
-  "responsibility-areas.ts": "/api",
-  "responsibility-bars.ts": "/api",
-  "responsibility-dashboard.ts": "/api",
-  "responsibility-summaries.ts": "/api",
-  "responsibility-automation.ts": "/api",
-  "responsibility-status-reports.ts": "/api",
-  "responsibility-metrics.ts": "/api",
-  "responsibility-runs.ts": "/api",
-  "teams-catalog.ts": "/api",
-  "tool-access.ts": "/api",
-  "voice-sessions.ts": "/api",
-  "tool-gateway.ts": "/api",
-  "user-profiles.ts": "/api",
-  "workspace-preferences.ts": "/api",
-  "workload-identity.ts": "/api",
-};
+
 
 const ROUTE_LITERAL_PATTERN =
   /router\.(get|head|post|put|patch|delete)\(\s*["'`]([^"'`]+)["'`]/g;
@@ -186,13 +81,6 @@ const explicitOpenApiOperationCoverageExclusions = new Set([
 // now have request handlers, so the set is empty. A new contract-first route
 // belongs here only until its handler lands.
 const specOnlyContractFirstRoutes = new Set<string>([]);
-
-function createApp() {
-  const app = express();
-  app.use("/api", openApiRoutes());
-  app.use(errorHandler);
-  return app;
-}
 
 // Route files may compose paths from shared path constants inside template
 // literals; substitute the constants' values before normalizing.
@@ -764,7 +652,7 @@ describe("openapi routes", () => {
   });
 
   it("documents exact failed-run selection and durable accepted retry responses", async () => {
-    const res = await request(createApp()).get("/api/openapi.json");
+    const res = await request(await createOpenApiTestApp()).get("/api/openapi.json");
     const wake = res.body.paths["/api/agents/{id}/wakeup"].post;
     expect(
       wake.requestBody.content["application/json"].schema.properties
@@ -775,7 +663,7 @@ describe("openapi routes", () => {
     expect(wake.description).toContain("durable queued/deferred receipt");
   });
   it("advertises the guarded prepared-task promotion contract to API clients", async () => {
-    const res = await request(createApp()).get("/api/openapi.json");
+    const res = await request(await createOpenApiTestApp()).get("/api/openapi.json");
     const patch = res.body.paths["/api/issues/{id}"].patch;
     expect(patch.requestBody.content["application/json"].schema.properties.expectedStatusVersion)
       .toMatchObject({ type: "integer", minimum: 0 });
@@ -783,7 +671,7 @@ describe("openapi routes", () => {
     expect(patch.description).toContain("send exactly status=todo and expectedStatusVersion");
   });
   it("serves the generated OpenAPI document", async () => {
-    const res = await request(createApp()).get("/api/openapi.json");
+    const res = await request(await createOpenApiTestApp()).get("/api/openapi.json");
 
     expect(res.status).toBe(200);
     expect(res.body.openapi).toBe("3.0.0");
@@ -1715,7 +1603,7 @@ describe("openapi routes", () => {
 
 describe("heartbeat run ID OpenAPI contract", () => {
   it("publishes the runtime UUID constraint and 400 response on all agent-router run endpoints", async () => {
-    const response = await request(createApp()).get("/api/openapi.json");
+    const response = await request(await createOpenApiTestApp()).get("/api/openapi.json");
     expect(response.status).toBe(200);
     const paths = response.body.paths;
     let checked = 0;
@@ -1739,7 +1627,7 @@ describe("heartbeat run ID OpenAPI contract", () => {
         checked++;
       }
     }
-    expect(checked).toBe(12);
+    expect(checked).toBe(13);
   });
 });
 

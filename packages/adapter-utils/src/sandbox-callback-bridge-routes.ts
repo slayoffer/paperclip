@@ -19,6 +19,8 @@ export const DEFAULT_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST: readonly SandboxCa
   { method: "GET", path: /^\/api\/agents\/[^/]+$/ },
   { method: "GET", path: /^\/api\/agents\/[^/]+\/skills$/ },
   { method: "POST", path: /^\/api\/agents\/[^/]+\/skills\/sync$/ },
+  // MCP skill file read; upstream 1202 added this to its inline allowlist.
+  { method: "GET", path: /^\/api\/agents\/me\/mcp-skills\/[^/]+\/files$/ },
   { method: "PATCH", path: /^\/api\/agents\/[^/]+\/instructions-path$/ },
 
   // Read-only schema discovery for validated control-plane requests.

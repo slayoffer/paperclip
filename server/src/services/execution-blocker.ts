@@ -3,7 +3,7 @@ import { canonicalExecutionUuid } from "./execution-identity.js";
 import { preDispatchExecutionWaitRecoveryActionPredicate } from "./pre-dispatch-execution-wait.js";
 import { legacyShutdownBeforeDispatchCondition } from "./legacy-shutdown-before-dispatch.js";
 import { and, desc, eq, gt, inArray, not, or, sql, type SQL } from "drizzle-orm";
-import { conversationRecoveryActionPredicate, getConversationOwnershipBlocker } from "./conversation-continuation.js";
+import { conversationRecoveryActionPredicate, getConversationOwnershipBlocker, getConversationOwnershipBlockerForRead } from "./conversation-continuation.js";
 import { z } from "zod";
 import { agentWakeupRequests, chatConversations, chatEndpoints, environmentLeases, heartbeatRunEvents, heartbeatRuns, issueComments, issues, issueRecoveryActions, nativeRunFinalizations, nativeRunResults, toolConnections, workspaceOperations, type Db } from "@paperclipai/db";
 import { canContinueCancelledRun, readRunCancellation } from "./run-cancellation.js";
@@ -340,6 +340,8 @@ export async function getExecutionBlocker(db: Db, companyId: string, issueId: st
   /** The native run being dispatched; its own scheduled resume does not block it. */
   resumingNativeRunId?: string | null;
   recoveryHoldOnly?: boolean;
+  /** A read-only projection may serve the cached conversation ownership answer. */
+  readProjection?: boolean;
 }): Promise<ExecutionBlocker | null> {
   const lockedIssue = options?.lockedIssue;
   const conversation = lockedIssue?.id === issueId && lockedIssue.companyId === companyId
@@ -371,8 +373,10 @@ export async function getExecutionBlocker(db: Db, companyId: string, issueId: st
       eq(issueComments.id, conversation.conversationBoundaryCommentId),
     )).limit(1) : [];
 
-  const ownership = options?.recoveryHoldOnly ? null : await getExecutionOwnershipBlocker(db, companyId, issueId);
-  if (ownership) return ownership;
+  const ownership = options?.recoveryHoldOnly ? null : await (options?.readProjection
+    ? getConversationOwnershipBlockerForRead(db, companyId, issueId)
+    : getExecutionOwnershipBlocker(db, companyId, issueId));
+  if (ownership) return { ...ownership, recoveryActionId: null };
   const [action] = restoreHold ? [restoreHold] : await db.select().from(issueRecoveryActions).where(and(
     eq(issueRecoveryActions.companyId, companyId),
     eq(issueRecoveryActions.sourceIssueId, issueId),

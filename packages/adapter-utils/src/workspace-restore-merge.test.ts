@@ -1,7 +1,4 @@
-import { createHash } from "node:crypto";
-import { promises as fsPromises } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
-import net from "node:net";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -12,8 +9,6 @@ import {
   captureDirectorySnapshot,
   directorySnapshotSha256,
   disposeDirectorySnapshot,
-  classifyWorkspaceRestoreFailure,
-  describeWorkspaceRestoreFailure,
   mergeDirectoryWithBaseline,
   parseDirectorySnapshot,
   serializeDirectorySnapshot,
@@ -21,8 +16,11 @@ import {
   withDirectoryPublicationLock,
   WORKSPACE_RESTORE_LOCK_TIMEOUT_CODE,
 } from "./workspace-restore-merge.js";
+import "./workspace-restore-merge.behavior.cases.js";
+import "./workspace-directory-lock-root.cases.js";
+import "./workspace-directory-lock-diagnostics.cases.js";
 
-describe("workspace restore merge", () => {
+describe("workspace publication locks", () => {
   const cleanupDirs: string[] = [];
 
   afterEach(async () => {
@@ -922,5 +920,4 @@ it("strict preflight preserves excluded descendants when a directory becomes a f
       .rejects.toMatchObject({ code: "DIRECTORY_MERGE_CONFLICT", paths: expect.arrayContaining(["folder/node_modules/keep"]) });
     expect(await readFile(path.join(target, "folder", "node_modules", "keep"), "utf8")).toBe("excluded contents");
     await expect(stat(path.join(target, "independent"))).rejects.toMatchObject({ code: "ENOENT" });
-  } finally { await disposeDirectorySnapshot(baseline); await rm(root, { recursive: true, force: true }); }
-});
+  } finally { await disposeDirectorySnapshot(baseline); await rm(root, { recursive: true, force: true }); }});

@@ -6790,34 +6790,35 @@ describe("IssueDetail", () => {
     } satisfies RequestConfirmationInteraction;
     mockIssuesApi.get.mockResolvedValue(createIssue());
     mockIssuesApi.rejectInteraction.mockResolvedValue(rejectedInteraction);
+      await act(async () => {
+        renderIssueView();
+      });
+      await flushReact();
 
-    await act(async () => {
-      renderIssueView();
-    });
-    await flushReact();
+      const props = mockIssueChatThreadRender.mock.calls.at(-1)?.[0] as {
+        onRejectInteraction?: (
+          interaction: RequestConfirmationInteraction,
+          reason?: string,
+        ) => Promise<void>;
+      };
+      expect(props.onRejectInteraction).toBeTypeOf("function");
 
-    const props = mockIssueChatThreadRender.mock.calls.at(-1)?.[0] as {
-      onRejectInteraction?: (
-        interaction: RequestConfirmationInteraction,
-        reason?: string,
-      ) => Promise<void>;
-    };
-    expect(props.onRejectInteraction).toBeTypeOf("function");
+      await act(async () => {
+        await props.onRejectInteraction?.(pendingInteraction, "Run turn 2");
+      });
 
-    await act(async () => {
-      await props.onRejectInteraction?.(pendingInteraction, "Run turn 2");
-    });
-
-    expect(mockIssuesApi.rejectInteraction).toHaveBeenCalledWith(
-      "PAP-1",
-      pendingInteraction.id,
-      "Run turn 2",
-    );
-    expect(mockPushToast).toHaveBeenCalledWith({
-      title: "Selected “Continue work”",
-      tone: "success",
-    });
-  });
+      expect(mockIssuesApi.rejectInteraction).toHaveBeenCalledWith(
+        "PAP-1",
+        pendingInteraction.id,
+        "Run turn 2",
+        { expectedRevision: revision },
+      );
+      expect(mockPushToast).toHaveBeenCalledWith({
+        title: "Selected “Continue work”",
+        tone: "success",
+      });
+    },
+  );
 
   it("passes ask work mode to the issue chat thread", async () => {
     mockIssuesApi.get.mockResolvedValue(createIssue({ workMode: "ask" }));

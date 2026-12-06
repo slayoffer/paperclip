@@ -1,5 +1,6 @@
 import { DELIVERY_QUEUES, subscribeDeliveryWork } from "../services/delivery-work-notifications.js";
 import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database.js";
+import { assertAuthorizationResolutionHistory } from "./helpers/authorization-resolution-history.js";
 import * as fs from "node:fs/promises";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -10774,7 +10775,7 @@ describeEmbeddedPostgres("tool access service", () => {
       .map((ref) => ref.secretId)
       .sort();
 
-    const started = await service.startAuthorizationForAgent({
+    const startAuthorization = () => service.startAuthorizationForAgent({
       companyId: company.id,
       connectionId: connected.connectionId,
       agentId: agent.id,
@@ -10783,6 +10784,7 @@ describeEmbeddedPostgres("tool access service", () => {
       scopes: ["channels:read"],
       redirectUri: "https://paperclip.example/api/tools/oauth/callback",
     });
+    const started = await startAuthorization();
     const authorizationUrl = new URL(started.authorizationUrl);
     expect(authorizationUrl.searchParams.get("scope")).toBe("channels:read");
 
@@ -10807,7 +10809,7 @@ describeEmbeddedPostgres("tool access service", () => {
       state: state.state,
       code: "user-authorization-code",
       redirectUri: "https://paperclip.example/api/tools/oauth/callback",
-      actor: { actorType: "user", actorId: "user-for-run" },
+      actor: { actorType: "user", actorId: "user-for-run", via: { resolvedVia: "user_session", resolvedViaKeyId: null } },
     });
 
     const [grant] = await db
@@ -10865,6 +10867,7 @@ describeEmbeddedPostgres("tool access service", () => {
       .from(issueThreadInteractions)
       .where(eq(issueThreadInteractions.id, interaction.id));
     expect(resolved).toMatchObject({
+      resolvedVia: null, resolvedViaKeyId: null,
       status: "accepted",
       result: { version: 1, outcome: "accepted" },
     });
@@ -10909,14 +10912,20 @@ describeEmbeddedPostgres("tool access service", () => {
           eq(companyMemberships.principalId, "user-for-run"),
         ),
       );
-    const retry = await service.startAuthorizationForAgent({
-      companyId: company.id,
-      connectionId: connected.connectionId,
-      agentId: agent.id,
-      runId: run.id,
-      subjectUserId: "user-for-run",
-      scopes: ["channels:read"],
-      redirectUri: "https://paperclip.example/api/tools/oauth/callback",
+    const retry = await startAuthorization();
+    const retryState = new URL(retry.authorizationUrl).searchParams.get("state")!;
+    const [retryBinding] = await db.select().from(toolOauthStates)
+      .where(eq(toolOauthStates.state, retryState));
+    const [pending] = await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.id, retryBinding.interactionId!));
+    const reopenedStates: string[] = [];
+    await assertAuthorizationResolutionHistory(db, pending!, async () => {
+      const restarted = await startAuthorization();
+      const state = new URL(restarted.authorizationUrl).searchParams.get("state")!;
+      reopenedStates.push(state);
+      const [binding] = await db.select().from(toolOauthStates)
+        .where(eq(toolOauthStates.state, state));
+      expect(binding.interactionId).not.toBe(pending.id);
     });
     await db
       .update(companyMemberships)
@@ -10929,7 +10938,7 @@ describeEmbeddedPostgres("tool access service", () => {
       );
     await expect(
       service.completeOAuthCallback({
-        state: new URL(retry.authorizationUrl).searchParams.get("state")!,
+        state: retryState,
         code: "user-authorization-code",
         redirectUri: "https://paperclip.example/api/tools/oauth/callback",
         actor: { actorType: "user", actorId: "user-for-run" },
@@ -10958,15 +10967,7 @@ describeEmbeddedPostgres("tool access service", () => {
           eq(companyMemberships.principalId, "user-for-run"),
         ),
       );
-    const suspendedRetry = await service.startAuthorizationForAgent({
-      companyId: company.id,
-      connectionId: connected.connectionId,
-      agentId: agent.id,
-      runId: run.id,
-      subjectUserId: "user-for-run",
-      scopes: ["channels:read"],
-      redirectUri: "https://paperclip.example/api/tools/oauth/callback",
-    });
+    const suspendedRetry = await startAuthorization();
     await db
       .update(companyMemberships)
       .set({ status: "suspended" })
@@ -10999,6 +11000,23 @@ describeEmbeddedPostgres("tool access service", () => {
           )
       ).length,
     ).toBe(versionCountBeforeAccessRevocation);
+
+    await db.update(companyMemberships).set({ status: "active" }).where(and(
+      eq(companyMemberships.companyId, company.id),
+      eq(companyMemberships.principalId, "user-for-run"),
+    ));
+    await startAuthorization();
+    const readCards = () => db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, issue.id));
+    const cards = await readCards();
+    expect(cards.filter((card) => card.status === "pending")).toHaveLength(1);
+    await service.completeOAuthCallback({
+      state: reopenedStates[0],
+      code: "user-authorization-code",
+      redirectUri: "https://paperclip.example/api/tools/oauth/callback",
+      actor: { actorType: "user", actorId: "user-for-run" },
+    });
+    expect(await readCards()).toEqual(expect.arrayContaining(cards));
   });
 
   it.each(["page", "task", "task-all-agents"] as const)(

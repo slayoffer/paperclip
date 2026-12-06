@@ -12,6 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import { agents, applyPendingMigrations, closeRegisteredClients, environmentLeases, budgetReservations, budgetEvaluationWork, budgetPolicies, companies, costEvents, costAdjustments, createDb, heartbeatRuns, projects, promptInjectionInvocations, runUsageReceipts, type Db } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../__tests__/helpers/embedded-postgres.js";
 import { resolveExternalTestDatabaseUrl } from "../__tests__/helpers/external-test-database.js";
+import { clearCompanyFixtures } from "../__tests__/helpers/clear-company-fixtures.js";
 import { accountRunCost, createCostAccountingReconciler, readCostAccountingWork } from "./run-cost-accounting.js";
 import { createRunUsageRecorder, persistUsageReceipt, type UsageReceiptEnvelope } from "./usage-receipts.js";
 import * as usageReceipts from "./usage-receipts.js";
@@ -40,10 +41,10 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     db = createDb(database.connectionString, external ? { maxConnections: 2 } : undefined);
     directory = await fs.mkdtemp(path.join(os.tmpdir(), "run-cost-work-"));
   }, 60_000);
-  afterEach(async () => { await db.transaction(async tx => {
-    await tx.execute(sql`SET LOCAL client_min_messages = warning`);
-    await tx.execute(sql`TRUNCATE companies CASCADE`);
-  }); });
+  afterEach(async () => {
+    await db.delete(promptInjectionInvocations);
+    await clearCompanyFixtures(db);
+  });
   afterAll(async () => { if (directory) await fs.rm(directory, { force: true, recursive: true }); await database?.cleanup(); });
 
   async function seed(change: Partial<typeof heartbeatRuns.$inferInsert> = {}) {

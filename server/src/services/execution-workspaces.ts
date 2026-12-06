@@ -59,7 +59,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
-import { and, asc, desc, eq, gt, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gt, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   executionWorkspaces,
@@ -128,28 +128,25 @@ export type TaskWorkspaceBindingPatch = Partial<Pick<typeof issues.$inferInsert,
 >>;
 
 type ExecutionWorkspaceRow = typeof executionWorkspaces.$inferSelect;
+
+// A task selection must not replace the environment of an inherited binding.
+export function requiresTaskEnvironmentBinding(
+  workspace: { config: Pick<ExecutionWorkspaceConfig, "environmentId"> | null } | null,
+  selectedEnvironmentId: string | null | undefined,
+  localEnvironmentId?: string | null,
+): boolean {
+  if (!workspace || !selectedEnvironmentId) return false;
+  // A saved workspace without an environment id ran in the local default environment.
+  // Without the local id, keep the conservative answer: a missing id is a change.
+  const workspaceEnvironmentId = workspace.config?.environmentId ?? localEnvironmentId ?? null;
+  return workspaceEnvironmentId !== selectedEnvironmentId;
+}
+
 type WorkspaceRuntimeServiceRow = typeof workspaceRuntimeServices.$inferSelect;
 type RuntimeServiceReadDb = Pick<Db, "select">;
 type DbTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 const execFileAsync = promisify(execFile);
 const TERMINAL_ISSUE_STATUSES = new Set(["done", "cancelled"]);
-
-// Return the timestamp when an issue became terminal. A `done` issue uses
-// `completedAt`. A `cancelled` issue uses `cancelledAt`. The reaper cooldown
-// measures the age of the terminal transition from this timestamp. Fall back to
-// `updatedAt` when the terminal timestamp is null, so an old issue that lacks a
-// recorded transition time still gates the cooldown. Return null for a
-// non-terminal issue.
-function issueTerminalTimestamp(issue: {
-  status: string;
-  completedAt: Date | null;
-  cancelledAt: Date | null;
-  updatedAt: Date;
-}): Date | null {
-  if (issue.status === "done") return issue.completedAt ?? issue.updatedAt;
-  if (issue.status === "cancelled") return issue.cancelledAt ?? issue.updatedAt;
-  return null;
-}
 
 const WORKSPACE_BRANCH_INCOHERENCE_REASON = "git_worktree_branch_incoherence";
 const WORKSPACE_VALIDATION_RECOVERY_CAUSE = "workspace_validation_failed";
@@ -404,7 +401,12 @@ export type ExecutionWorkspaceServiceOptions = {
   // Test hook. Runs after compaction moves directories out of the worktree and
   // before it re-checks the guard under the lifecycle lock.
   afterWorkspaceCompactionMove?: (workspace: ExecutionWorkspaceRow) => Promise<void>;
-  inspectGitCloseReadiness?: typeof inspectGitCloseReadiness;
+  // The reaper also uses this seam. An omitted success flag means success.
+  inspectGitCloseReadiness?: (workspace: ExecutionWorkspace) => Promise<{
+    git: ExecutionWorkspaceCloseGitReadiness | null;
+    warnings: string[];
+    statusInspectionSucceeded?: boolean;
+  }>;
 };
 
 function parseGitHubRepository(repoUrl: string | null) {
@@ -2064,40 +2066,6 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
   // flag lets only one sweep run at a time, so one sweep owns the shared state.
   let terminalSweepInProgress = false;
 
-  async function listWorkspaceIssueTree(workspace: Pick<ExecutionWorkspaceRow, "companyId" | "sourceIssueId">) {
-    const sourceIssueId = workspace.sourceIssueId;
-    if (!sourceIssueId) return [];
-    // A read-only lookup: rebuild it after a transient pooled disconnect.
-    return retryIdempotentDatabaseOperation(() => db
-      .select({
-        id: issues.id,
-        status: issues.status,
-        completedAt: issues.completedAt,
-        cancelledAt: issues.cancelledAt,
-        updatedAt: issues.updatedAt,
-      })
-      .from(issues)
-      .where(and(
-        eq(issues.companyId, workspace.companyId),
-        sql<boolean>`
-          ${issues.id} IN (
-            WITH RECURSIVE issue_tree(id) AS (
-              SELECT ${issues.id}
-              FROM ${issues}
-              WHERE ${issues.companyId} = ${workspace.companyId}
-                AND ${issues.id} = ${sourceIssueId}
-              UNION ALL
-              SELECT child.id
-              FROM ${issues} child
-              JOIN issue_tree parent ON child.parent_id = parent.id
-              WHERE child.company_id = ${workspace.companyId}
-            )
-            SELECT id FROM issue_tree
-          )
-        `,
-      )));
-  }
-
   async function listDeliveryPullRequestReferences(
     workspace: ExecutionWorkspaceRow,
   ) {
@@ -3646,6 +3614,9 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
           eligible: 0,
           archived: 0,
           cleanupFailed: 0,
+          skippedConcurrentSweep: 1,
+          skippedGitInspection: 0,
+          skippedDirty: 0,
           skippedActiveRun: 0,
           skippedNonTerminalTree: 0,
           skippedUndelivered: 0,
@@ -3751,6 +3722,9 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
         eligible: 0,
         archived: 0,
         cleanupFailed: 0,
+        skippedConcurrentSweep: 0,
+        skippedGitInspection: 0,
+        skippedDirty: 0,
         skippedActiveRun: 0,
         skippedNonTerminalTree: 0,
         skippedUndelivered: 0,
@@ -4958,6 +4932,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
             },
             workspace: {
               id: row.id,
+              sourceIssueId: row.sourceIssueId,
               mode: row.mode,
               strategyType: row.strategyType,
               cwd: row.cwd,
@@ -5232,9 +5207,11 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
       id: string;
       patch: Partial<typeof executionWorkspaces.$inferInsert>;
       closedAt: Date;
+      guard?: (workspace: ExecutionWorkspace, lockedDb: Db) => Promise<string[]>;
     }): Promise<
       | { outcome: "archived"; workspace: ExecutionWorkspace; capturedGeneration: number }
       | { outcome: "reopen_pending" }
+      | { outcome: "blocked"; reasons: string[] }
       | null
     > => {
       const [identity] = await db.select({ companyId: executionWorkspaces.companyId }).from(executionWorkspaces)
@@ -5258,6 +5235,10 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
           // archive and keep the flag, so the destructive path never removes the
           // rebuilt worktree. The route maps this to HTTP 409.
           return { outcome: "reopen_pending" };
+        }
+        if (input.guard) {
+          const reasons = await input.guard(toExecutionWorkspace(fresh, []), tx as unknown as Db);
+          if (reasons.length) return { outcome: "blocked", reasons };
         }
         const nextPatch = preserveWorkspaceMetadataForPatch(fresh, input.patch);
         const baseMetadata =
@@ -5357,7 +5338,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
     fenceClosedWorkspaceDestruction: async <T>(input: {
       workspaceId: string;
       capturedGeneration: number;
-      destroy: () => Promise<T>;
+      destroy: (lockedDb: Db) => Promise<T>;
     }): Promise<{ skippedReopened: true } | { skippedReopened: false; result: T }> => {
       return fenceLifecycleGenerationWrite<
         { skippedReopened: true } | { skippedReopened: false; result: T }
@@ -5370,7 +5351,7 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
           message: "execution workspace cleanup skipped because it was reopened",
         },
         onSkip: () => ({ skippedReopened: true as const }),
-        write: async () => ({ skippedReopened: false as const, result: await input.destroy() }),
+        write: async ({ tx }) => ({ skippedReopened: false as const, result: await input.destroy(tx as unknown as Db) }),
       });
     },
 

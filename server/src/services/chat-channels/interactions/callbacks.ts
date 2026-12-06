@@ -9,6 +9,7 @@ import { notifyChatConnectionHealth } from "../connection-health-notifications.j
 import { slackQuestionFormValidationError } from "../slack/question-forms.js";
 import { chatInteractionForm, chatItemVerdicts } from "../../chat-interaction-forms.js";
 import { createDiscordQuestionForms } from "../discord/question-forms.js";
+import { CHAT_RESOLUTION_VIA } from "../../interaction-resolution-attribution.js";
 
 import { createProviderEffects, type ProviderEffectPayload } from "../provider-effects.js";
 import { createTelegramCallbackNoticeAuthority } from "../telegram/callback-notices.js";
@@ -1241,7 +1242,7 @@ export function createChatInteractionCallbacks(db: Db, options: InteractionCallb
         {
           answers: [{ questionId: question.id, optionIds: optionIds as string[] }],
         },
-        { userId: principal.userId },
+        { userId: principal.userId, via: CHAT_RESOLUTION_VIA },
         {
           beforeResolveInTransaction: async (tx: DbTransaction) => {
             await requireCurrentExternalActionAuthorization(tx, {
@@ -1950,7 +1951,7 @@ export function createChatInteractionCallbacks(db: Db, options: InteractionCallb
       };
       answered = itemVerdicts
         ? (await issueThreadInteractionService(db).submitItemVerdicts(issue, interaction.id, { verdicts: itemVerdicts.verdicts }, { userId: principal.userId }, mutationOptions)).interaction
-        : await issueThreadInteractionService(db).answerQuestions(issue, interaction.id, { answers: validation.answers }, { userId: principal.userId }, mutationOptions);
+        : await issueThreadInteractionService(db).answerQuestions(issue, interaction.id, { answers: validation.answers }, { userId: principal.userId, via: CHAT_RESOLUTION_VIA }, mutationOptions);
     } catch (error) {
       if (isExternalActionAuthorizationChange(error)) {
         await db.transaction(async (tx) => {

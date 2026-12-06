@@ -27,6 +27,7 @@ import { createStorageProviderFromConfig } from "./storage/provider-registry.js"
 import { loadStorageConfig } from "./storage/config.js";
 import { isIdleTaskDrainActive, trackIdleWork } from "./services/task-admission.js";
 import { customerSuccessRoutes } from "./routes/customer-success.js";
+import { credentialTransferRoutes } from "./routes/credential-transfers.js";
 import { cloudWarmStandbyMiddleware } from "./middleware/cloud-warm-standby.js";
 import type { CloudWarmStandby } from "./services/cloud-warm-standby.js";
 import { browserUseRoutes } from "./routes/browser-use.js";
@@ -1088,6 +1089,7 @@ export async function createApp(
   api.use(toolGatewayRoutes(db, toolGateway));
   api.use(mcpAppsRoutes(db, toolGateway));
   api.use(mcpSkillsRoutes(db, toolGateway));
+  api.use(credentialTransferRoutes(db));
   api.use(
     pluginRoutes(
       db,

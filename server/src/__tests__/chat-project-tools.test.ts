@@ -388,6 +388,13 @@ import { recoveryPostgresSupport as support } from "./helpers/recovery-postgres.
         .where(and(eq(issues.companyId, f.companyId), eq(issues.title, "Inherited source cannot escape")));
       expect(inheritedChild?.executionWorkspaceId).toBeNull();
       await server.db.delete(issues).where(and(eq(issues.companyId, f.companyId), eq(issues.title, "Inherited source cannot escape")));
+      const isolated = await call(f, "create_task", { title: "Child does not inherit an outside source", idempotencyKey: "isolated-source", status: "backlog" }) as any;
+      const [child] = await server.db.select({ projectId: issues.projectId, projectWorkspaceId: issues.projectWorkspaceId,
+        executionWorkspaceId: issues.executionWorkspaceId, executionWorkspacePreference: issues.executionWorkspacePreference,
+      }).from(issues).where(eq(issues.id, isolated.task.id));
+      expect(child).toEqual({ projectId: null, projectWorkspaceId: null, executionWorkspaceId: null, executionWorkspacePreference: null });
+      const explicit = await create(paths[0]!, { inheritExecutionWorkspaceFromIssueId: f.issueId });
+      expect(explicit.status, JSON.stringify(explicit.body)).toBe(403);
       await server.db.update(agents).set({ permissions: { trustPreset: "low_trust_review", authorizationPolicy: {
         trustBoundary: { ...boundary, projectIds: [f.projectId] },
       } } }).where(eq(agents.id, f.agentId));

@@ -1295,7 +1295,7 @@ async function recoverCommittedNativeChatResponseInScope(
           { agentId: run.agentId, runId: run.id },
           { authorizationReason: replyAuthorization, completionReply: true }, tx);
         await tx.update(heartbeatRuns).set({
-          resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) || ${JSON.stringify({
+          resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) || ${sql.param({
             presentationDecision: { ...resolved.decision, commentId: comment.id,
               reasonCodes: [...resolved.decision.reasonCodes, "committed_task_response_recovered"] },
           })}::jsonb || ${settledResponsePublicationSql()}`, updatedAt: new Date(),
@@ -1354,7 +1354,7 @@ async function recoverCommittedNativeChatResponseInScope(
       await tx
         .update(heartbeatRuns)
         .set({
-          resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) || ${JSON.stringify(
+          resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) || ${sql.param(
             {
               presentationDecision,
               nativeCommittedChatResponse: {
@@ -1364,6 +1364,7 @@ async function recoverCommittedNativeChatResponseInScope(
                 decisionId: decision.id,
               },
             },
+            heartbeatRuns.resultJson,
           )}::jsonb`,
           updatedAt: new Date(),
         })

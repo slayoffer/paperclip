@@ -15,7 +15,8 @@ import {
   userSecretDeclarations,
   userSecretDefinitions,
 } from "@paperclipai/db";
-import type { SecretProvider } from "@paperclipai/shared";
+import type { ResolutionVia, SecretProvider } from "@paperclipai/shared";
+import { SYSTEM_RESOLUTION_VIA } from "./interaction-resolution-attribution.js";
 import { badRequest, conflict, forbidden, HttpError, notFound, unprocessable } from "../errors.js";
 import { getSecretProvider } from "../secrets/provider-registry.js";
 import { agentService } from "./agents.js";
@@ -260,7 +261,7 @@ export function createSecretProposalsService(db: Db) {
     txDb: Db,
     proposal: Proposal,
     outcome: "approved" | "rejected" | "withdrawn" | "expired",
-    input: { resolvedByUserId?: string | null; reason?: string | null } = {},
+    input: { via?: ResolutionVia | null; resolvedByUserId?: string | null; reason?: string | null } = {},
   ) {
     if (!proposal.interactionId) return;
     const current = await txDb
@@ -308,6 +309,7 @@ export function createSecretProposalsService(db: Db) {
           },
         },
         resolvedByUserId: input.resolvedByUserId ?? current.resolvedByUserId ?? null,
+        ...(current.resolvedAt === null ? input.via ?? { resolvedVia: null, resolvedViaKeyId: null } : {}),
         resolvedAt: current.resolvedAt ?? now,
         updatedAt: now,
       })
@@ -316,7 +318,6 @@ export function createSecretProposalsService(db: Db) {
         inArray(issueThreadInteractions.status, outcome === "approved" ? ["pending", "accepted"] : ["pending"]),
       ));
   }
-
   async function createSecret(context: ProposalRunContext, input: {
     name: string;
     key?: string | null;
@@ -634,6 +635,7 @@ export function createSecretProposalsService(db: Db) {
   }
 
   async function markApproved(txDb: Db, proposal: Proposal, input: {
+    via: ResolutionVia | null;
     resolvedByUserId: string;
     createdSecretId?: string | null;
     appliedBindingConfigPath?: string | null;
@@ -671,6 +673,7 @@ export function createSecretProposalsService(db: Db) {
       },
     });
     await reflectProposalLifecycleOnInteraction(txDb, proposal, "approved", {
+      via: input.via,
       resolvedByUserId: input.resolvedByUserId,
     });
     return updated;
@@ -743,6 +746,7 @@ export function createSecretProposalsService(db: Db) {
   }
 
   async function approve(companyId: string, proposalId: string, input: {
+    via: ResolutionVia | null;
     resolvedByUserId: string;
     cascade?: boolean;
     overrides?: { name?: string; description?: string | null; providerConfigId?: string | null };
@@ -761,6 +765,7 @@ export function createSecretProposalsService(db: Db) {
       if (proposal.kind === "secret") {
         const created = await applySecretApproval(txDb, proposal, input);
         return { kind: "secret" as const, proposal: await markApproved(txDb, proposal, {
+          via: input.via,
           resolvedByUserId: input.resolvedByUserId,
           createdSecretId: created.id,
         }) };
@@ -782,6 +787,7 @@ export function createSecretProposalsService(db: Db) {
           assertNotExpired(dependency);
           const created = await applySecretApproval(txDb, dependency, input);
           await markApproved(txDb, dependency, {
+            via: input.via,
             resolvedByUserId: input.resolvedByUserId,
             createdSecretId: created.id,
           });
@@ -803,6 +809,7 @@ export function createSecretProposalsService(db: Db) {
       }
       await applyBindingApproval(txDb, proposal, liveSecret, input.resolvedByUserId);
       return markApproved(txDb, proposal, {
+        via: input.via,
         resolvedByUserId: input.resolvedByUserId,
         appliedBindingConfigPath: proposal.configPath,
       });
@@ -810,10 +817,11 @@ export function createSecretProposalsService(db: Db) {
   }
 
   async function transition(companyId: string, proposalId: string, status: Exclude<SecretProposalTerminalStatus, "approved">, input: {
+    via: ResolutionVia | null;
     resolvedByUserId?: string | null;
     reason?: string | null;
     proposerAgentId?: string | null;
-  } = {}) {
+  }) {
     const proposal = await requirePending(companyId, proposalId);
     if (status === "withdrawn" && proposal.proposedByAgentId !== input.proposerAgentId) {
       throw forbidden("Only the proposer can withdraw this proposal");
@@ -879,11 +887,13 @@ export function createSecretProposalsService(db: Db) {
           },
         });
         await reflectProposalLifecycleOnInteraction(txDb, dependent, "rejected", {
+          via: input.via,
           resolvedByUserId: input.resolvedByUserId,
           reason: dependent.resolutionReason,
         });
       }
       await reflectProposalLifecycleOnInteraction(txDb, proposal, status, {
+        via: input.via,
         resolvedByUserId: input.resolvedByUserId,
         reason: input.reason ?? (status === "expired" ? "Pending proposal expired" : null),
       });
@@ -895,7 +905,7 @@ export function createSecretProposalsService(db: Db) {
     now = new Date(),
     limit = DEFAULT_EXPIRY_SWEEP_LIMIT,
     expireProposal: (companyId: string, proposalId: string) => Promise<unknown> =
-      (companyId, proposalId) => transition(companyId, proposalId, "expired", { reason: "Pending proposal expired" }),
+      (companyId, proposalId) => transition(companyId, proposalId, "expired", { via: SYSTEM_RESOLUTION_VIA, reason: "Pending proposal expired" }),
     companyId?: string,
   ) {
     const expired = await db.select({ id: companySecretProposals.id, companyId: companySecretProposals.companyId })

@@ -1,5 +1,7 @@
 import { notifyActiveRunSilence } from "../live-run-recovery-notifications.js";
 import { retryThroughStorageOutage, storageOutageWaitFor } from "../../storage/storage-unavailable.js";
+import { createRunLogRedactor } from "../run-log-redactor.js";
+import { runSecretRegistryVersion } from "../run-secret-redaction.js";
 import { eq } from "drizzle-orm";
 import { heartbeatRuns, type Db } from "@paperclipai/db";
 import type { AdapterInvocationMeta, AdapterRuntimeEvent } from "../../adapters/index.js";
@@ -31,6 +33,7 @@ export interface HeartbeatRunOutputInput {
   runLogStore: Pick<RunLogStore, "begin" | "append" | "enqueue" | "flush"> & Partial<Pick<RunLogStore, "read" | "recordVerifiedSourcePrefix">>;
   identityRedactor: Pick<ReturnType<typeof createAgentIdentityRedactor>, "chunk" | "redact">;
   secretKeys: Set<string>;
+  readRunPersistSecrets?: () => string[];
   appendRunEvent: ReturnType<typeof createHeartbeatLifecycle>["appendRunEvent"];
   getCurrentUserRedactionOptions: () => Promise<CurrentUserRedactionOptions>;
   assertWriterAuthority?: () => Promise<void>;
@@ -163,7 +166,18 @@ export function createHeartbeatRunOutput(db: Db, input: HeartbeatRunOutputInput)
         payload: { reason: "object_log_persistence_failed" },
       }).catch(() => undefined);
     };
-    const appendIdentityRedactedLog = async (
+    // Refresh registry values when this process registers a new run secret.
+    let logRegistryValues: string[] = [];
+    let logRegistryVersion = -1;
+    const logRegisteredValues = async () => {
+      const version = runSecretRegistryVersion(run.id);
+      if (version !== logRegistryVersion) {
+        logRegistryValues = await createRunSecretRedactionRegistry(db).valuesForRun(run.companyId, run.id);
+        logRegistryVersion = version;
+      }
+      return [...(input.readRunPersistSecrets?.() ?? []), ...logRegistryValues];
+    };
+    const persistLog = async (
       stream: "stdout" | "stderr",
       chunk: string,
       waitForCommit = true,
@@ -175,7 +189,8 @@ export function createHeartbeatRunOutput(db: Db, input: HeartbeatRunOutputInput)
             redactIdentity: identityRedactor.redact,
             currentUser: currentUserRedactionOptions,
           })
-        : compactRunLogChunk(redactCurrentUserText(chunk, currentUserRedactionOptions));
+        : compactRunLogChunk(redactCurrentUserText(chunk, currentUserRedactionOptions), undefined,
+            await logRegisteredValues());
       if (stream === "stdout") stdoutExcerpt = appendExcerpt(stdoutExcerpt, sanitizedChunk);
       if (stream === "stderr") stderrExcerpt = appendExcerpt(stderrExcerpt, sanitizedChunk);
       const ts = new Date().toISOString();
@@ -255,6 +270,17 @@ export function createHeartbeatRunOutput(db: Db, input: HeartbeatRunOutputInput)
       if (waitForCommit) await recorded;
       else void recorded.catch(reportRecordingFailure);
     };
+    // Registered secret values can be split across log chunks (fork), so plain
+    // output goes through the line-buffering redactor; source-aware exports write directly.
+    const bufferedLog = createRunLogRedactor({ values: logRegisteredValues, write: persistLog });
+    const appendIdentityRedactedLog = async (
+      stream: "stdout" | "stderr",
+      chunk: string,
+      waitForCommit = true,
+      source?: CanonicalNativeLog,
+    ) => source
+      ? persistLog(stream, chunk, waitForCommit, source)
+      : bufferedLog.append(stream, chunk);
     const onLog = (stream: "stdout" | "stderr", chunk: string) => {
       const external = handle?.store === "s3_segments";
       const recorded = appendIdentityRedactedLog(
@@ -356,6 +382,7 @@ export function createHeartbeatRunOutput(db: Db, input: HeartbeatRunOutputInput)
     outputProgressState,
     flushOutputProgress,
     settleDeferredLogRecovery: async () => { await deferredLogRecovery; },
+    flushRunLog: () => bufferedLog.flush(),
     // Finalization awaits I/O and can receive more output before persisting excerpts.
     get stdoutExcerpt() {
       return stdoutExcerpt;

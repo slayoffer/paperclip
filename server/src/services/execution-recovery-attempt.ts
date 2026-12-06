@@ -32,7 +32,7 @@ export const SERVER_RESTART_RETRY_WINDOW_MS = 60 * 60_000;
 const UNCHARGED_RETRY_LANES: ReadonlySet<string> = new Set([
   "workspace_busy", "ai_connection_busy", "ai_connection_pool_wait", AGENT_DIRECTORY_WAIT_RETRY_REASON, RUNNER_REVISION_WAIT_RETRY_REASON,
   INTERRUPTED_PREPARATION_RETRY_REASON, STORAGE_UNAVAILABLE_WAIT_RETRY_REASON, SERVER_RESTART_RETRY_REASON,
-  ENVIRONMENT_PROVIDER_WAIT_RETRY_REASON,
+  ENVIRONMENT_PROVIDER_WAIT_RETRY_REASON, "ssh_transport_wait",
 ]);
 
 type RetryRun = {
@@ -40,6 +40,9 @@ type RetryRun = {
   scheduledRetryReason?: string | null;
   contextSnapshot?: Record<string, unknown> | null;
 };
+
+export const SSH_TRANSPORT_WAIT = "ssh_transport_wait";
+const resourceWaits = ["workspace_busy", "ai_connection_busy", "ai_connection_pool_wait", SSH_TRANSPORT_WAIT];
 
 /** Server-owned counts for one automatic continuation chain. Repair slots live
  * in legacyDispositionEpisode and are never charged to either counter here. */

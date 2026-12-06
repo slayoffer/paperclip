@@ -236,7 +236,9 @@ export function createToolCatalogDiscovery(db: Db, { now, audit, secrets, creden
       const cached = remoteToolListCache.get(privateCacheKey) ?? remoteToolListCache.get(publicCacheKey);
       if (cached) return structuredClone(cached);
     }
-    const sessionScope = `${connection.id}:catalog:${actor?.actorType}:${actor?.actorId}:${endpoint}`;
+    // Fork: the selected grant is part of the session scope, so a scoped read
+    // never reuses another authorization's MCP session.
+    const sessionScope = `${connection.id}:catalog:${actor?.actorType}:${actor?.actorId}:${actor?.credentialGrantId ?? ""}:${endpoint}`;
     let protocolVersion = MCP_PROTOCOL_VERSION;
     let usedInitializedSession = connectionConfig?.mcpSessionRequired === true || curatedMethodRequiresMcpSession;
     // Resolves to the challenge itself when the server rejects the credential.

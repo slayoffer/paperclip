@@ -669,7 +669,8 @@ const recoveryFakeCodex = resolve(
 
 (databaseSupported &&
   existsSync(defaultCapabilityRunnerdBinary()) &&
-  existsSync(recoveryFakeCodex)
+  existsSync(recoveryFakeCodex) &&
+  process.env.PAPERCLIP_TEST_NO_USERNS_SANDBOX !== "1"
   ? it
   : it.skip)(
   "archives a damaged prior epoch before completing guarded same-task replacement with real runnerd",

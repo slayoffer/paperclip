@@ -1,7 +1,8 @@
 import { appendWithByteCap, MAX_EXCERPT_BYTES, parseObject } from "../../adapters/utils.js";
-import { REDACTED_EVENT_VALUE, redactSensitiveText, sanitizeRecord } from "../../redaction.js";
+import { REDACTED_EVENT_VALUE, sanitizeRecord } from "../../redaction.js";
 import { redactInvitationTokens } from "../../middleware/invitation-token-redaction.js";
 import { redactCurrentUserText, redactCurrentUserValue, type CurrentUserRedactionOptions } from "../../log-redaction.js";
+import { redactRunLogText } from "../run-result-redaction.js";
 
 const MAX_PERSISTED_LOG_CHUNK_CHARS = 64 * 1024;
 const MAX_RUN_EVENT_PAYLOAD_STRING_CHARS = 16 * 1024;
@@ -117,10 +118,15 @@ function redactRunLogInvitationTokens(text: string, enabled: boolean) {
 export function compactRunLogChunk(
   chunk: string,
   maxChars = MAX_PERSISTED_LOG_CHUNK_CHARS,
-  options: { redactInvitations?: boolean } = {},
+  registeredValuesOrOptions: string[] | { redactInvitations?: boolean } = {},
 ) {
+  // Callers pass either the run's registered secret values (fork) or log options (upstream).
+  const registeredValues = Array.isArray(registeredValuesOrOptions) ? registeredValuesOrOptions : [];
+  const redactInvitations = Array.isArray(registeredValuesOrOptions)
+    ? true
+    : registeredValuesOrOptions.redactInvitations !== false;
   const normalized = redactRunLogInvitationTokens(
-    redactSensitiveText(redactInlineBase64ImageData(chunk)), options.redactInvitations !== false);
+    redactRunLogText(redactInlineBase64ImageData(chunk), registeredValues), redactInvitations);
   if (normalized.length <= maxChars) return normalized;
 
   const headChars = Math.max(0, Math.floor(maxChars * 0.6));

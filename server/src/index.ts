@@ -76,9 +76,16 @@ import { registerTerminalWorkspaceWork, TERMINAL_WORKSPACE_RETRY_MS } from "./se
 import { isIdleTaskDrainActive, readTaskDrain, beginIdleTrackedWork, trackIdleWork, registerTaskDrainExpiryWork } from "./services/task-admission.js";
 import { markIdleStartupComplete, registerIdleLocalWorkProbe } from "./services/idle-local-work.js";
 import { idleBackupWakeMarker } from "./services/idle-database-backup.js";
+import { clearIdleBackupWakeRequired, markIdleBackupWakeRequired, verifyIdleDatabaseBackup } from "./services/idle-database-backup.js";
 import { createDatabaseBackupOwner } from "./services/database-backup-owner.js";
+import { createSshInPlaceOwnershipReconciler } from "./services/ssh-in-place-reconciliation.js";
+import { runStartupHeartbeatRecoverySteps } from "./startup-heartbeat-recovery.js";
+import type { BetterAuthSessionResult, EmbeddedPostgresInstance, EmbeddedPostgresCtor, StartedServer, StartupDatabaseTeardown } from "./server-startup-types.js";
+export type { StartedServer } from "./server-startup-types.js";
+import { createTerminalWorkspaceSweepReporter } from "./services/terminal-workspace-sweep-report.js";
 import { cloudWarmStandbyServerOptions } from "./middleware/cloud-warm-standby.js";
 import { createCloudWarmStandby } from "./services/cloud-warm-standby.js";
+import { createHeartbeatPullQueue, isPullQueueSignal } from "./services/pull-queue.js";
 import { chatCompletionDeliveryService } from "./services/chat-completion-delivery.js";
 /// <reference path="./types/express.d.ts" />
 // Kicks off the OTel bootstrap as early as possible (no-op unless
@@ -95,6 +102,7 @@ import { waitForPendingRunFailureReports } from "./services/run-failure-report.j
 import { verifyStoppedNativeSessionForAutomaticReplacement } from "./services/native-runtime/native-session-executor.js";
 import { registerNativeCleanupReleaseWake } from "./services/native-runtime/native-cleanup-release-wake.js";
 import { logNativeCleanupQuarantines } from "./services/native-runtime/native-cleanup-quarantine-log.js";
+import { installRunOutputRedaction } from "./services/run-result-redaction.js";
 import { embeddedPostgresOwnerPort } from "./embedded-postgres-owner.js";
 import { deliverExecutionStatuses } from "./services/execution-status-delivery.js";
 import { registerNativeRestartRecheck } from "./services/recovery/ownership-registry.js";
@@ -107,7 +115,7 @@ import { acknowledgeNativeStartupCleanup } from "./services/native-runtime/nativ
 import { executionControlSchedule, registerExecutionControlWork } from "./services/execution-control-work.js";
 import { connectionIntentDeliveryService } from "./services/connection-intent-delivery.js";
 import { existsSync, readFileSync, rmSync } from "node:fs";
-import type { Server, RequestListener } from "node:http";
+import type { RequestListener } from "node:http";
 import { createPaperclipHttpServer } from "./http/server.js";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -185,6 +193,7 @@ import {
   workspaceOperationService,
 } from "./services/index.js";
 import { questionResponseDeliveryService, registerQuestionResponseDeliveryWork } from "./services/question-response-delivery.js";
+import { interactionDeliveryService } from "./services/interaction-deliveries.js";
 import { deliverNativeQuestionResponse } from "./services/native-runtime/native-question-bridge.js";
 import { registerStatusCardEvaluationWork, statusCardEvaluationService } from "./services/status-card-evaluation.js";
 import { createSecretProposalsService } from "./services/secret-proposals.js";
@@ -226,6 +235,7 @@ import {
   finalizeServerShutdown,
   loadWithoutCoordinatedShutdownSignalHooks,
   runBoundedShutdownStep,
+  restartSettleTimeoutMs,
 } from "./shutdown.js";
 import {
   releaseOwnedSettledNativeRunProcessesAtShutdown,
@@ -240,52 +250,7 @@ import { flushInFlightRunLogMirrors } from "./services/run-log-store.js";
 import {
   createEmbeddedPostgresSupervisor,
   type EmbeddedPostgresSupervisor,
-  type SupervisedEmbeddedPostgres,
 } from "./embedded-postgres-supervisor.js";
-
-type BetterAuthSessionUser = {
-  id: string;
-  email?: string | null;
-  name?: string | null;
-};
-
-type BetterAuthSessionResult = {
-  session: { id: string; userId: string } | null;
-  user: BetterAuthSessionUser | null;
-};
-
-type EmbeddedPostgresInstance = SupervisedEmbeddedPostgres & {
-  initialise(): Promise<void>;
-};
-
-type EmbeddedPostgresCtor = new (opts: {
-  databaseDir: string;
-  user: string;
-  password: string;
-  port: number;
-  persistent: boolean;
-  initdbFlags?: string[];
-  onLog?: (message: unknown) => void;
-  onError?: (message: unknown) => void;
-}) => EmbeddedPostgresInstance;
-
-
-export interface StartedServer {
-  server: Server;
-  host: string;
-  listenPort: number;
-  apiUrl: string;
-  databaseUrl: string;
-  shutdown: (signal?: "SIGINT" | "SIGTERM") => Promise<void>;
-}
-
-// Set by the boot sequence once the primary pool exists. A boot that fails
-// after that point (a bootstrap query that throws, for example) must end the
-// pool before the caller exits: the driver keeps idle connections open until
-// the process dies, and in a restart loop the leftover backends of every
-// failed generation can exhaust `max_connections` before the next boot even
-// gets a connection.
-type StartupDatabaseTeardown = { close: (() => Promise<void>) | null };
 
 // Ends the pool behind a drizzle client. Tolerates a client without `$client`
 // (test doubles) and never throws, so it is safe on every exit path.
@@ -535,6 +500,8 @@ async function startServerWithDatabaseTeardown(
   let startupDbInfo:
     | { mode: "external-postgres"; connectionString: string }
     | { mode: "embedded-postgres"; dataDir: string; port: number };
+  // SYNA-1586: heartbeat_runs output columns redact credentials on every write. Install before the first db write.
+  installRunOutputRedaction();
   if ("deploymentMode" in startupConfig) assertCloudDatabaseContract(startupConfig);
   if (startupConfig.databaseUrl) {
     const migrationUrl = startupConfig.databaseMigrationUrl ?? startupConfig.databaseUrl;
@@ -981,6 +948,10 @@ async function startServerWithDatabaseTeardown(
   // A native run whose controller the ownership reconciler proves gone is re-checked here,
   // so a crashed old server's runs end or resume without another server boot.
   if (heartbeat) registerNativeRestartRecheck(runIds => heartbeat.recoverNativeRunsAfterRestart(new Date(), runIds));
+  const pullQueue = heartbeat ? createHeartbeatPullQueue(db as any, {
+    wakeup: heartbeat.wakeup,
+    isSuppressed: () => heartbeat.resolveSchedulingSuppression(),
+  }) : null;
   const decisionServiceOptions = {
     wakeOriginAgent: createDecisionWakeOriginAgent(heartbeat?.wakeup ?? null),
   };
@@ -1310,7 +1281,7 @@ async function startServerWithDatabaseTeardown(
   let drainHeartbeatRunsForShutdown: ((
     signal: "SIGINT" | "SIGTERM",
     runIds?: readonly string[] | null,
-  ) => Promise<unknown>) | null = null;
+  ) => Promise<{ restartSuspendedRunIds: readonly string[] }>) | null = null;
   let drainHeartbeatExecutionFinalizers: (() => Promise<void>) | null = null;
   let handOffNativeRunsForShutdown: ((signal: "SIGINT" | "SIGTERM") => Promise<string[]>) | null = null;
   let releaseSettledNativeProcessesForShutdown: (() => Promise<ShutdownSettledProcessRelease>) | null = null;
@@ -1416,7 +1387,7 @@ async function startServerWithDatabaseTeardown(
   const environmentLeaseCleanupHeartbeat = accountingHeartbeat;
   const chatCompletionDeliveries = chatCompletionDeliveryService(db as any, environmentLeaseCleanupHeartbeat);
   const connectionDeliveries = connectionIntentDeliveryService(db as any, environmentLeaseCleanupHeartbeat);
-  const questionResponseDeliveries = questionResponseDeliveryService(db as any, {
+  const questionResponseDeliveries = interactionDeliveryService(db as any, {
     heartbeat: environmentLeaseCleanupHeartbeat,
     resolveNativeQuestion: (interaction) => deliverNativeQuestionResponse(db as any, interaction),
   });
@@ -1487,7 +1458,10 @@ async function startServerWithDatabaseTeardown(
     logger.warn({ err: error, companyId }, "native cleanup release could not wake deferred execution");
   });
   server.on("close", unsubscribeNativeCleanupSettled);
+  const reconcileSshOwnership = createSshInPlaceOwnershipReconciler(db);
   registerExecutionControlWork(deliveryWork, [
+    { queue: DELIVERY_QUEUES.executionSshOwnership, run: reconcileSshOwnership,
+      onSettled: reconcileSshOwnership.requestScan, next: reconcileSshOwnership.nextRunAt },
     { queue: DELIVERY_QUEUES.executionFinalization, run: () => reconcileAbandonedExecutionControl(db, new Date(), {
       startupCleanup: async scope => {
         await accountingHeartbeat.cancelRun(scope.runId, "Native startup timed out; cancelling and verifying cleanup");
@@ -1723,6 +1697,7 @@ async function startServerWithDatabaseTeardown(
       }).unsubscribe;
     }
     let lastTerminalWorkspaceSkipLogAt = 0;
+    const reportTerminalWorkspaceSweep = createTerminalWorkspaceSweepReporter(logger);
     const terminalWorkspaceWorker = registerTerminalWorkspaceWork(deliveryWork, {
       ...terminalWorkspaces,
       terminalWorkspaceWorkSettled: (hints, options) => {
@@ -1731,12 +1706,7 @@ async function startServerWithDatabaseTeardown(
       },
       sweepTerminalWorkspaces: async (limit, signal, options) => {
         const result = await terminalWorkspaces.sweepTerminalWorkspaces(limit, signal, options);
-        if (result.archived > 0 || result.cleanupFailed > 0 || result.compacted > 0 || result.compactionFailed > 0) {
-          logger.info(result, "terminal issue workspace reaper changed workspace state");
-        } else if (result.checked > 0 && Date.now() - lastTerminalWorkspaceSkipLogAt >= 10 * 60 * 1000) {
-          lastTerminalWorkspaceSkipLogAt = Date.now();
-          logger.info(result, "terminal issue workspace reaper skipped all candidates");
-        }
+        reportTerminalWorkspaceSweep(result);
         return result;
       },
     }, () => !isIdleTaskDrainActive() && !isWarmStandby() && !heartbeatSchedulerStopped);
@@ -1840,29 +1810,27 @@ async function startServerWithDatabaseTeardown(
           );
         }
 
-        const recoveredGoalActions = await timeStartupRecovery("goal_actions", () => heartbeat.recoverPendingSessionGoalActions()).catch(err => {
-          logger.error({ err }, "startup session-goal action recovery failed");
-          return { enqueued: 0, invalid: 0 };
-        });
-        if (
-          recoveredGoalActions.enqueued > 0 ||
-          recoveredGoalActions.invalid > 0
-        ) {
-          logger.warn(
-            recoveredGoalActions,
-            "startup session-goal action outbox recovery reconciled pending controls",
-          );
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          try {
+            const result = await timeStartupRecovery("orphan_reaping", () => heartbeat.reapOrphanedRuns());
+            logger.info(
+              { reaped: result.reaped, runIds: result.runIds },
+              "startup reap of orphaned heartbeat runs complete",
+            );
+            break;
+          } catch (err) {
+            if (attempt < 2) {
+              logger.warn({ err, attempt }, "startup reap failed, retrying");
+            } else {
+              logger.error(
+                { err },
+                "startup reap of orphaned heartbeat runs failed after retry - periodic reaper will serve as degraded backstop",
+              );
+            }
+          }
         }
-        const recoveredGoals = await timeStartupRecovery("active_goals", () => heartbeat.recoverActiveSessionGoals()).catch(err => {
-          logger.error({ err }, "startup active session-goal recovery failed");
-          return { enqueued: 0 };
-        });
-        if (recoveredGoals.enqueued > 0) {
-          logger.warn(
-            recoveredGoals,
-            "startup session-goal recovery resumed durable agent goals",
-          );
-        }
+
+        await runStartupHeartbeatRecoverySteps(heartbeat);
       })().catch((err) => {
         logger.error({ err }, "startup heartbeat recovery failed");
         throw err;
@@ -2291,6 +2259,7 @@ async function startServerWithDatabaseTeardown(
     const workspaceRecoveryStop = workspaceRecoveryWork.stop();
     await afterStalledShutdownStep(await preDrain.run("workspace_recovery_stop", () => workspaceRecoveryStop),
       () => abortStuckMultipartUploads(signal));
+    await pullQueue?.stop();
     unregisterTerminalWorkspaceProbe?.();
     unsubscribeNativeWorkspaceSyncRetention?.();
 
@@ -2325,6 +2294,13 @@ async function startServerWithDatabaseTeardown(
       );
     }
 
+    const telemetryClient = getTelemetryClient();
+    if (telemetryClient) {
+      telemetryClient.stop();
+      await telemetryClient.flush();
+    }
+
+    let restartSuspendedRuns = 0;
     if (!skipHeartbeatDrain && drainHeartbeatRunsForShutdown) {
       const drainStartedAt = Date.now();
       logger.info(
@@ -2337,6 +2313,7 @@ async function startServerWithDatabaseTeardown(
           { signal, drain, durationMs: Date.now() - drainStartedAt },
           "graceful heartbeat run drain complete",
         );
+        restartSuspendedRuns = drain.restartSuspendedRunIds.length;
       } catch (err) {
         logger.error({ err, signal }, "graceful heartbeat run drain failed");
       }
@@ -2350,6 +2327,9 @@ async function startServerWithDatabaseTeardown(
         drain: drainHeartbeatExecutionFinalizers,
         timeoutMs: 30_000,
         log: logger,
+        // SYNA-2959: a run suspended for restart must finish its workspace restore and record its restart
+        // boundaries before the database closes, or the next boot cannot resume it.
+        ...(restartSuspendedRuns > 0 ? { timeoutMs: restartSettleTimeoutMs() } : {}),
       });
     }
 

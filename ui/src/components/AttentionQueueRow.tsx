@@ -1,3 +1,4 @@
+import { CompactDecisionActions, collectCompactActions, ACTION_BTN } from "./CompactDecisionActions";
 import { memo, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -57,7 +58,6 @@ import { ANALYTICS_MASK_CLASS } from "@/lib/analytics/privacy";
 // (h-9 / text-sm), shrinking back to the dense pill (h-6 / text-xs) once the
 // row's own container is wide enough (`@xl` ≈ 576px). Container-query driven so
 // the row also reflows correctly inside narrow side panels, not just on phones.
-const ACTION_BTN = "h-9 gap-1.5 px-3 text-sm @xl:h-6 @xl:gap-1 @xl:px-2 @xl:text-xs";
 
 interface AttentionQueueRowProps {
   item: AttentionItem;
@@ -429,53 +429,11 @@ function EyebrowSeparator() {
   );
 }
 
-type CompactDecisionAction = "accept" | "approve" | "reject" | "request_revision";
-
-function compactDecisionAction(item: AttentionItem, verbId: string): CompactDecisionAction | null {
-  if (item.sourceKind === "approval" && (verbId === "approve" || verbId === "reject" || verbId === "request_revision")) {
-    return verbId;
-  }
-  if (item.sourceKind === "join_request" && (verbId === "approve" || verbId === "reject")) {
-    return verbId;
-  }
-  if (
-    item.sourceKind === "issue_thread_interaction"
-    && item.subject.metadata?.kind === "request_confirmation"
-    && (verbId === "accept" || verbId === "reject")
-  ) {
-    return verbId;
-  }
-  return null;
-}
-
 /**
  * Weight used to order a decision's verbs. The affirmative verb always lands
  * rightmost — the same place in every row, collapsed or expanded — so the
  * operator's aim never has to move with the verb list.
  */
-const VERB_ORDER: Record<"outline" | "destructive" | "default", number> = {
-  outline: 0,
-  destructive: 1,
-  default: 2,
-};
-
-interface CompactAction {
-  action: CompactDecisionAction;
-  label: string;
-  id: string;
-  description: string;
-}
-
-/** The compact accept/reject verbs a collapsed row can resolve in place. */
-function collectCompactActions(item: AttentionItem): CompactAction[] {
-  return item.decisionVerbs
-    .slice(0, 3)
-    .flatMap((verb) => {
-      const action = compactDecisionAction(item, verb.id);
-      return action ? [{ action, label: verb.label, id: verb.id, description: verb.description ?? "" }] : [];
-    })
-    .sort((a, b) => VERB_ORDER[decisionVerbVariant(a)] - VERB_ORDER[decisionVerbVariant(b)]);
-}
 
 function CompactDecisionActions({
   item,
@@ -579,7 +537,6 @@ function decisionVerbVariant(verb: AttentionItem["decisionVerbs"][number]): "def
   if (/\b(accept|approve|confirm|apply)\b/.test(text)) return "default";
   return "outline";
 }
-
 /** Square screenshot thumbnails at the right of the description (plan §10). */
 function ThumbnailStack({ images }: { images: AttentionDetailImage[] }) {
   const visible = images.slice(0, 3);

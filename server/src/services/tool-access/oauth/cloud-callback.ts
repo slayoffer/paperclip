@@ -441,7 +441,12 @@ export function createCloudOAuthCallback(db: Db, dependencies: Dependencies) {
             resolvedAt: now(),
             updatedAt: now(),
           })
-          .where(eq(issueThreadInteractions.id, stateRow.interactionId));
+          .where(and(
+            eq(issueThreadInteractions.id, stateRow.interactionId),
+            eq(issueThreadInteractions.companyId, stateRow.companyId),
+            eq(issueThreadInteractions.kind, "request_confirmation"),
+            eq(issueThreadInteractions.status, "pending"),
+          ));
       }
     });
     // The transaction above committed the connection's lifecycle write; a
