@@ -22,7 +22,8 @@ import {
 import { compatBaseRefs } from "../src/migration-compat-base.js";
 
 const migrationsDir = fileURLToPath(new URL("../src/migrations", import.meta.url));
-const lineBasePath = fileURLToPath(new URL("../migration-line-base.txt", import.meta.url));
+const lineBasePath = process.env.MIGRATION_LINE_BASE_FILE
+  ?? fileURLToPath(new URL("../migration-line-base.txt", import.meta.url));
 
 /** The sync line's base tag, when this branch carries one. */
 function readLineBase(): string | null {
