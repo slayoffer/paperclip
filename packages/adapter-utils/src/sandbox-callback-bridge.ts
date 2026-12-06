@@ -46,7 +46,7 @@ const DEFAULT_BRIDGE_RESPONSE_TIMEOUT_MS = 30_000;
 // A bridge must not outlive any legitimate run. Three days is well above the
 // longest observed session and turns an unbounded poller into a finite one;
 // the env override exists for adapters with longer runs.
-const DEFAULT_BRIDGE_MAX_LIFETIME_MS = 72 * 60 * 60 * 1000;
+export const DEFAULT_BRIDGE_MAX_LIFETIME_MS = 72 * 60 * 60 * 1000;
 const MAX_BRIDGE_CONTROL_COMMAND_TIMEOUT_MS = 30_000;
 const DEFAULT_BRIDGE_STOP_TIMEOUT_MS = 2_000;
 const DEFAULT_BRIDGE_MAX_QUEUE_DEPTH = 64;
@@ -357,6 +357,19 @@ export function sandboxCallbackBridgeDirectories(rootDir: string): SandboxCallba
   };
 }
 
+function resolveBridgeLifetimeMs(override?: number | null): number {
+  const envRaw = (process.env.PAPERCLIP_BRIDGE_MAX_LIFETIME_MS || "").trim();
+  const raw = override ?? (envRaw.length > 0 ? Number(envRaw) : undefined);
+  if (raw === undefined || raw === null || Number.isNaN(raw)) return DEFAULT_BRIDGE_MAX_LIFETIME_MS;
+  // Zero disables expiry downstream; a fractional or sub-second override must
+  // never truncate into that state.
+  const value = Math.trunc(raw);
+  if (!Number.isFinite(value) || value < 1000) {
+    throw new Error("Invalid PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: expected an integer of at least 1000 ms");
+  }
+  return value;
+}
+
 export function buildSandboxCallbackBridgeEnv(input: {
   queueDir: string;
   bridgeToken: string;
@@ -366,6 +379,7 @@ export function buildSandboxCallbackBridgeEnv(input: {
   responseTimeoutMs?: number | null;
   maxQueueDepth?: number | null;
   maxBodyBytes?: number | null;
+  maxLifetimeMs?: number | null;
 }): Record<string, string> {
   const policy = sandboxCallbackQueuePolicy();
   return {
@@ -387,9 +401,7 @@ export function buildSandboxCallbackBridgeEnv(input: {
     PAPERCLIP_BRIDGE_MAX_BODY_BYTES: String(
       normalizeTimeoutMs(input.maxBodyBytes, DEFAULT_BRIDGE_MAX_BODY_BYTES),
     ),
-    PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: String(
-      normalizeTimeoutMs(input.maxLifetimeMs ?? Number(process.env.PAPERCLIP_BRIDGE_MAX_LIFETIME_MS || ""), DEFAULT_BRIDGE_MAX_LIFETIME_MS),
-    ),
+    PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: String(resolveBridgeLifetimeMs(input.maxLifetimeMs)),
   };
 }
 
@@ -721,6 +733,7 @@ export async function startSandboxCallbackBridgeWorker(input: {
   // request stage renews the deadline. On timeout the loop `catch` runs
   // `failPendingRequests`. Defaults to DEFAULT_BRIDGE_ITERATION_TIMEOUT_MS.
   iterationTimeoutMs?: number | null;
+  maxLifetimeMs?: number | null;
   // Absolute request limit, capped at MAX_BRIDGE_REQUEST_TIMEOUT_MS.
   requestTimeoutMs?: number | null;
   // Watchdog threshold. When the loop makes no successful stage within this
@@ -798,6 +811,14 @@ export async function startSandboxCallbackBridgeWorker(input: {
   let stopping = false;
   let gatewayEverSeen = false;
   let lastGatewayCheckAt = 0;
+  // The worker outlives the gateway only as long as its own cap allows: if the
+  // gateway is killed between writing ready.json and its first removal, the
+  // stale ready file must not keep this loop alive forever.
+  const workerStartedAt = Date.now();
+  const workerEnvLifetime = Number(process.env.PAPERCLIP_BRIDGE_MAX_LIFETIME_MS || "");
+  const workerMaxLifetimeMs = normalizeTimeoutMs(
+    input.maxLifetimeMs ?? (Number.isFinite(workerEnvLifetime) && workerEnvLifetime > 0 ? workerEnvLifetime : undefined),
+    DEFAULT_BRIDGE_MAX_LIFETIME_MS);
   let inFlight = 0;
   let settled = false;
   let stopDeadline = Number.POSITIVE_INFINITY;
@@ -1480,6 +1501,24 @@ export async function startSandboxCallbackBridgeWorker(input: {
       // keeps probing for recovery.
       let consecutivePollFailures = 0;
       while (true) {
+        if (Date.now() - workerStartedAt >= workerMaxLifetimeMs) {
+          console.warn("[paperclip] sandbox callback bridge worker lifetime cap reached; stopping.");
+          break;
+        }
+        const gatewayCheckDue = Date.now() - lastGatewayCheckAt >= Math.max(1_000, pollIntervalMs * 5);
+        if (gatewayCheckDue && !stopping && input.client.fileSize) {
+          lastGatewayCheckAt = Date.now();
+          // A stat (not a read) keeps the liveness probe off the request-read
+          // path, so a stalled reader cannot wedge it and a probe failure
+          // cannot consume a request read.
+          const gatewayAlive = await input.client.fileSize(directories.readyFile)
+            .then(() => true, () => false);
+          if (gatewayAlive) gatewayEverSeen = true;
+          else if (gatewayEverSeen) {
+            console.warn("[paperclip] sandbox callback bridge gateway exited; stopping the worker.");
+            break;
+          }
+        }
         let fileNames: string[];
         try {
           fileNames = await withTimeout(
@@ -1489,23 +1528,6 @@ export async function startSandboxCallbackBridgeWorker(input: {
           );
           lastProgressAt = Date.now();
           consecutivePollFailures = 0;
-          // Follow the gateway's liveness: once it has been seen, a missing
-          // ready file means it exited (lifetime cap or crash) and this worker
-          // must stop instead of polling a queue nobody will serve.
-          const gatewayCheckDue = Date.now() - lastGatewayCheckAt >= Math.max(1_000, pollIntervalMs * 5);
-          if (gatewayCheckDue && !stopping && input.client.fileSize) {
-            lastGatewayCheckAt = Date.now();
-            // A stat (not a read) keeps the liveness probe off the request-read
-            // path, so a stalled reader cannot wedge it and a probe failure
-            // cannot consume a request read.
-            const gatewayAlive = await input.client.fileSize(directories.readyFile)
-              .then(() => true, () => false);
-            if (gatewayAlive) gatewayEverSeen = true;
-            else if (gatewayEverSeen) {
-              console.warn("[paperclip] sandbox callback bridge gateway exited; stopping the worker.");
-              break;
-            }
-          }
         } catch (error) {
           if (stopping) {
             break;
