@@ -41,6 +41,10 @@ import type { RunProcessResult } from "./server-utils.js";
 const DEFAULT_BRIDGE_TOKEN_BYTES = 24;
 const DEFAULT_BRIDGE_POLL_INTERVAL_MS = 100;
 const DEFAULT_BRIDGE_RESPONSE_TIMEOUT_MS = 30_000;
+// A live run's host worker touches the heartbeat every poll; three missed
+// timeouts mean the owner is gone. The lifetime is a last-resort cap.
+const DEFAULT_BRIDGE_HEARTBEAT_TIMEOUT_MS = 15_000;
+const DEFAULT_BRIDGE_MAX_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const MAX_BRIDGE_CONTROL_COMMAND_TIMEOUT_MS = 30_000;
 const DEFAULT_BRIDGE_STOP_TIMEOUT_MS = 2_000;
 const DEFAULT_BRIDGE_MAX_QUEUE_DEPTH = 64;
@@ -381,6 +385,11 @@ export function buildSandboxCallbackBridgeEnv(input: {
     PAPERCLIP_BRIDGE_MAX_BODY_BYTES: String(
       normalizeTimeoutMs(input.maxBodyBytes, DEFAULT_BRIDGE_MAX_BODY_BYTES),
     ),
+    // The host worker touches this file every poll; the gateway exits when it
+    // goes stale because a bridge whose run owner is gone must not outlive it.
+    PAPERCLIP_BRIDGE_HEARTBEAT_FILE: path.posix.join(input.queueDir, "host.heartbeat"),
+    PAPERCLIP_BRIDGE_HEARTBEAT_TIMEOUT_MS: String(DEFAULT_BRIDGE_HEARTBEAT_TIMEOUT_MS),
+    PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: String(DEFAULT_BRIDGE_MAX_LIFETIME_MS),
   };
 }
 
@@ -774,6 +783,15 @@ export async function startSandboxCallbackBridgeWorker(input: {
     directories.responsesDir,
     directories.logsDir,
   ];
+  const heartbeatPath = path.posix.join(directories.rootDir, "host.heartbeat");
+  let lastHeartbeatWriteAt = 0;
+  const touchHeartbeat = async () => {
+    const now = Date.now();
+    if (now - lastHeartbeatWriteAt < Math.max(250, pollIntervalMs)) return;
+    lastHeartbeatWriteAt = now;
+    await input.client.writeTextFile(heartbeatPath, String(now)).catch(() => undefined);
+  };
+  await touchHeartbeat();
   if (input.client.makeDirs) {
     await input.client.makeDirs(queueDirectories);
   } else {
@@ -1476,6 +1494,7 @@ export async function startSandboxCallbackBridgeWorker(input: {
           );
           lastProgressAt = Date.now();
           consecutivePollFailures = 0;
+          await touchHeartbeat();
         } catch (error) {
           if (stopping) {
             break;
@@ -2104,6 +2123,13 @@ const responseTimeoutMs = Number(
 );
 const maxQueueDepth = Number(process.env.PAPERCLIP_BRIDGE_MAX_QUEUE_DEPTH || "${DEFAULT_BRIDGE_MAX_QUEUE_DEPTH}");
 const maxBodyBytes = Number(process.env.PAPERCLIP_BRIDGE_MAX_BODY_BYTES || "${DEFAULT_BRIDGE_MAX_BODY_BYTES}");
+// The run owner keeps this file fresh while the run is live. A bridge whose
+// heartbeat goes stale has outlived its run: the host worker is gone, so no
+// caller can be waiting and the process must exit instead of polling forever.
+const heartbeatFile = process.env.PAPERCLIP_BRIDGE_HEARTBEAT_FILE || "";
+const heartbeatTimeoutMs = Number(process.env.PAPERCLIP_BRIDGE_HEARTBEAT_TIMEOUT_MS || "${DEFAULT_BRIDGE_HEARTBEAT_TIMEOUT_MS}");
+// Absolute backstop for a host that keeps its heartbeat fresh past any sane run.
+const maxLifetimeMs = Number(process.env.PAPERCLIP_BRIDGE_MAX_LIFETIME_MS || "${DEFAULT_BRIDGE_MAX_LIFETIME_MS}");
 // The header allowlist. Both the file gateway and the http2 gateway strip an
 // inbound request to these headers before they forward it. One copy serves both
 // modes. The route allowlist stays on the host: both modes forward a request to

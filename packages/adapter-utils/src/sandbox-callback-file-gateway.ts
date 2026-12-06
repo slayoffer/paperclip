@@ -1,5 +1,9 @@
 import { sandboxCallbackQueueLifecycleSource } from "./sandbox-callback-queue-lifecycle.js";
 
+// The gateway stops sweeping after this many consecutive failures instead of
+// retrying forever against a permanently broken queue directory.
+const BRIDGE_SWEEP_FAILURE_LIMIT = 5;
+
 /** Source embedded in the standalone sandbox gateway. Host globals supply I/O and limits. */
 export function sandboxCallbackFileGatewaySource(): string {
   return `${sandboxCallbackQueueLifecycleSource()}
@@ -186,18 +190,46 @@ async function runFileGateway() {
     }
   });
 
-  let sweeping = false;
-  const sweepTimer = queueV2Enabled ? setInterval(() => {
-    if (sweeping) return;
-    sweeping = true;
-    void lifecycle.sweep().catch(error => {
-      process.stderr.write("[paperclip-bridge] queue cleanup failed: " + error.message + "\\n");
-    }).finally(() => { sweeping = false; });
-  }, Math.max(50, Math.min(responseTimeoutMs, 1000))) : null;
-  sweepTimer?.unref();
+  const startedAt = Date.now();
+  const sweepBaseMs = Math.max(50, Math.min(responseTimeoutMs, 1000));
+  const jitteredSweepDelay = () => sweepBaseMs + Math.floor(Math.random() * Math.max(1, Math.floor(sweepBaseMs / 4)));
+  let maintenanceTimer = null;
+  let sweepFailures = 0;
+  async function runMaintenance() {
+    maintenanceTimer = null;
+    if (maxLifetimeMs > 0 && Date.now() - startedAt >= maxLifetimeMs) {
+      process.stderr.write("[paperclip-bridge] lifetime cap reached; exiting\\n");
+      await shutdown();
+      return;
+    }
+    if (heartbeatFile) {
+      const stats = await fs.stat(heartbeatFile).catch(() => null);
+      const heartbeatAgeMs = stats ? Date.now() - stats.mtimeMs : Infinity;
+      if (heartbeatAgeMs > heartbeatTimeoutMs) {
+        process.stderr.write("[paperclip-bridge] run heartbeat stale; exiting\\n");
+        await shutdown();
+        return;
+      }
+    }
+    if (queueV2Enabled) {
+      try {
+        await lifecycle.sweep();
+        sweepFailures = 0;
+      } catch (error) {
+        sweepFailures += 1;
+        process.stderr.write("[paperclip-bridge] queue cleanup failed ("
+          + sweepFailures + "/" + ${BRIDGE_SWEEP_FAILURE_LIMIT} + "): " + error.message + "\\n");
+      }
+    }
+    if (sweepFailures >= ${BRIDGE_SWEEP_FAILURE_LIMIT}) return;
+    maintenanceTimer = setTimeout(runMaintenance, jitteredSweepDelay());
+    maintenanceTimer.unref?.();
+  }
+  maintenanceTimer = setTimeout(runMaintenance, jitteredSweepDelay());
+  maintenanceTimer.unref?.();
 
   async function shutdown() {
-    if (sweepTimer) clearInterval(sweepTimer);
+    if (maintenanceTimer) clearTimeout(maintenanceTimer);
     server.close(() => {
       process.exit(0);
     });
