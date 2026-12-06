@@ -1,6 +1,6 @@
 import { pgTable, uuid, text, timestamp, jsonb, uniqueIndex, index } from "drizzle-orm/pg-core";
 import { companies } from "./companies.js";
-import type { CreateCredentialTransfer, CredentialTransferOperation } from "@paperclipai/shared";
+import type { CreateCredentialTransfer, CredentialTransferOperation } from "@paperclipai/shared/validators/credential-transfers";
 
 /** Internal recovery journal. Never store provider payloads, credentials, or error messages. */
 export const credentialTransfers = pgTable("credential_transfers", {

@@ -1,5 +1,4 @@
 import type {
-  IssueThreadInteractionBase,
   IssueThreadInteractionCanonicalResolverPolicy,
   IssueThreadInteractionEffectiveResolverPolicySource,
   IssueThreadInteractionPayload,
@@ -55,7 +54,7 @@ export const issueThreadInteractions = pgTable(
     resolvedByAgentId: uuid("resolved_by_agent_id").references(() => agents.id),
     resolvedByRunId: uuid("resolved_by_run_id").references(() => heartbeatRuns.id, { onDelete: "set null" }),
     resolvedByUserId: text("resolved_by_user_id"),
-    resolvedVia: text("resolved_via").$type<NonNullable<IssueThreadInteractionBase["resolvedVia"]>>(),
+    resolvedVia: text("resolved_via").$type<"user_session" | "board_api_key" | "agent_key" | "chat_channel" | "system">(),
     resolvedViaKeyId: uuid("resolved_via_key_id"),
     payload: jsonb("payload").$type<IssueThreadInteractionPayload>().notNull(),
     result: jsonb("result").$type<IssueThreadInteractionResult>(),

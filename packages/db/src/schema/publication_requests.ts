@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { bigint, boolean, check, foreignKey, index, jsonb, pgTable, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
-import type { PublicationBindings, PublicationRequestState } from "@paperclipai/shared";
+import type { PublicationBindings, PublicationRequestState } from "@paperclipai/shared/publication-authority";
 import { companies } from "./companies.js";
 import { issues } from "./issues.js";
 import { agents } from "./agents.js";

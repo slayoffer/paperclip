@@ -15,11 +15,11 @@ import { fileURLToPath } from "node:url";
 import {
   checkNewMigrationCompatibility,
   classifyMigrationSequence,
-  compatBaseRefs,
   parseNonTransactionalMigrations,
   summarizeMigrationCompatibility,
   type MigrationCompatInput,
 } from "../src/migration-compatibility.js";
+import { compatBaseRefs } from "../src/migration-compat-base.js";
 
 const migrationsDir = fileURLToPath(new URL("../src/migrations", import.meta.url));
 const lineBasePath = fileURLToPath(new URL("../migration-line-base.txt", import.meta.url));
