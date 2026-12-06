@@ -40,7 +40,7 @@ export type HeartbeatRunStopEvidence = Pick<typeof heartbeatRuns.$inferSelect,
   "id" | "companyId" | "status" | "finishedAt" | "processPid" | "processGroupId" | "processStartedAt" |
   "startedAt" | "sessionIdAfter" | "runtimeMode" | "runtimeModeResolvedAt" | "executionStage" |
   "nativeIssueId" | "nativeSessionId" | "errorCode" | "controllerBootId" | "controllerLeaseExpiresAt" |
-  "runnerProfileJson" | "resultJson">;
+  "runnerProfileJson" | "resultJson" | "contextSnapshot">;
 
 function conversationRunPredicate() {
   return or(

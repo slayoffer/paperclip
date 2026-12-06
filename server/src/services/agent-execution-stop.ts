@@ -31,6 +31,8 @@ const stopEvidenceColumns = {
   controllerBootId: heartbeatRuns.controllerBootId,
   runnerProfileJson: heartbeatRuns.runnerProfileJson,
   resultJson: sql<Record<string, unknown> | null>`case when ${heartbeatRuns.status} = 'cancelled' then ${heartbeatRuns.resultJson} else null end`,
+  // isPreDispatchReviewWait reads the snapshot of a cancelled connection-intent run: same CASE, same one query.
+  contextSnapshot: sql<Record<string, unknown> | null>`case when ${heartbeatRuns.status} = 'cancelled' then ${heartbeatRuns.contextSnapshot} else null end`,
 } as const;
 
 /** Cancellation changes admission. Process and lease evidence controls cleanup.
