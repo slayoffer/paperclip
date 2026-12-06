@@ -779,6 +779,7 @@ describe("issue execution policy routes", () => {
   });
 
   it("allows an agent-authored in_review transition with a scheduled monitor", async () => {
+    const monitorAt = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString();
     const issue = {
       id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       companyId: "company-1",
@@ -814,7 +815,9 @@ describe("issue execution policy routes", () => {
         status: "in_review",
         executionPolicy: {
           monitor: {
-            nextCheckAt: "2026-12-01T12:00:00.000Z",
+            // Beyond the route's two-hour minimum, so the saved value must equal it exactly; a
+            // pinned past date was clamped to now and turned this into a time bomb (SYNA-5825).
+            nextCheckAt: monitorAt,
             scheduledBy: "assignee",
             notes: "Wait for external QA report.",
           },
@@ -826,9 +829,7 @@ describe("issue execution policy routes", () => {
       "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
       expect.objectContaining({
         status: "in_review",
-        // A monitor time in the past is clamped to "now": assert the type, not a pinned date that
-        // turns into a time bomb once the calendar passes it (the test failed from 2026-12-02 on).
-        monitorNextCheckAt: expect.any(Date),
+        monitorNextCheckAt: new Date(monitorAt),
       }),
       expect.anything(),
     );
