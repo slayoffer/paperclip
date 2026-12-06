@@ -811,6 +811,9 @@ describe("issue execution policy routes", () => {
         updatedAt: new Date(),
       }));
 
+      // One clock reading, taken BEFORE the request: the floor is derived from it, so a slow minute
+      // cannot fail a correct implementation (review P2 on #141).
+      const readAt = Date.now();
       const res = await request(await createApp({
         type: "agent",
         agentId: "33333333-3333-4333-8333-333333333333",
@@ -830,16 +833,24 @@ describe("issue execution policy routes", () => {
         });
 
       expect(res.status).toBe(200);
-      const patch = mockIssueService.update.mock.calls.at(-1)?.[1] as { monitorNextCheckAt?: Date };
+      const patch = mockIssueService.update.mock.calls.at(-1)?.[1] as {
+        status?: string;
+        monitorNextCheckAt?: Date;
+      };
+      // The transition and the monitor time are asserted together: a run that saved the time but
+      // never moved the issue to in_review must fail (review P1 on #141).
+      expect(patch.status).toBe("in_review");
       expect(patch.monitorNextCheckAt).toBeInstanceOf(Date);
+      const stored = (patch.monitorNextCheckAt as Date).getTime();
       if (c.clamp) {
-        // MONITOR_MIN_INTERVAL_MS (2 h) from the route: a request inside it lands on the floor.
-        const floor = Date.now() + 2 * 60 * 60 * 1000;
-        const stored = (patch.monitorNextCheckAt as Date).getTime();
-        expect(stored).toBeGreaterThanOrEqual(floor - 5_000);
-        expect(stored).toBeLessThanOrEqual(floor + 60_000);
+        // MONITOR_MIN_INTERVAL_MS is 2 h from the route: a request inside it lands exactly on the
+        // floor. The band is seconds wide, so widening the clamp by even a minute fails, and it is
+        // derived from the single pre-request reading (review P1/P2 on #141).
+        const floor = readAt + 2 * 60 * 60 * 1000;
+        expect(stored).toBeGreaterThanOrEqual(floor);
+        expect(stored).toBeLessThanOrEqual(floor + 5_000);
       } else {
-        expect((patch.monitorNextCheckAt as Date).getTime()).toBe(requestedAt.getTime());
+        expect(stored).toBe(requestedAt.getTime());
       }
     });
   }
