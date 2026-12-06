@@ -192,69 +192,84 @@ async function runFileGateway() {
 
   const startedAt = Date.now();
   let lastHeartbeatSeenMs = 0;
-  const sweepBaseMs = Math.max(50, Math.min(responseTimeoutMs, 1000));
-  const jitteredSweepDelay = () => sweepBaseMs + Math.floor(Math.random() * Math.max(1, Math.floor(sweepBaseMs / 4)));
-  let maintenanceTimer = null;
-  let maintenanceInFlight = false;
-  let sweepFailures = 0;
-  async function runMaintenance() {
-    maintenanceTimer = null;
-    if (maintenanceInFlight) {
-      // A stalled tick must not stack, but the chain must not die either:
-      // keep scheduling so heartbeat and lifetime checks resume after it.
-      maintenanceTimer = setTimeout(runMaintenance, jitteredSweepDelay());
-      maintenanceTimer.unref?.();
-      return;
-    }
-    maintenanceInFlight = true;
-    // Schedule the next check BEFORE any await, so a stalled sweep can never
-    // stop the heartbeat and lifetime checks.
-    maintenanceTimer = setTimeout(runMaintenance, jitteredSweepDelay());
-    maintenanceTimer.unref?.();
+  // Exit checks are their own timer: a stalled sweep or a stalled stat must
+  // never stop the checks that decide the process has outlived its owner.
+  const exitCheckIntervalMs = Math.max(1000, Math.min(5000, Math.floor(heartbeatTimeoutMs / 4)));
+  const statTimeoutMs = Math.min(5000, Math.max(1000, Math.floor(heartbeatTimeoutMs / 4)));
+  let exitCheckInFlight = false;
+  const statWithDeadline = async () => {
+    if (!heartbeatFile) return null;
+    let timer;
+    const deadline = new Promise(resolve => {
+      timer = setTimeout(() => resolve(null), statTimeoutMs);
+      timer.unref?.();
+    });
     try {
-    if (maxLifetimeMs > 0 && Date.now() - startedAt >= maxLifetimeMs) {
-      process.stderr.write("[paperclip-bridge] lifetime cap reached; exiting\\n");
-      await shutdown();
-      return;
+      return await Promise.race([fs.stat(heartbeatFile).catch(() => null), deadline]);
+    } finally {
+      clearTimeout(timer);
     }
-    if (heartbeatFile) {
-      const stats = await fs.stat(heartbeatFile).catch(() => null);
-      if (stats) lastHeartbeatSeenMs = stats.mtimeMs;
+  };
+  async function runExitChecks() {
+    if (exitCheckInFlight) return;
+    exitCheckInFlight = true;
+    try {
+      if (maxLifetimeMs > 0 && Date.now() - startedAt >= maxLifetimeMs) {
+        process.stderr.write("[paperclip-bridge] lifetime cap reached; exiting\\n");
+        await shutdown();
+        return;
+      }
+      if (!heartbeatFile) return;
+      const stats = await statWithDeadline();
+      if (stats && stats.mtimeMs) lastHeartbeatSeenMs = Math.max(lastHeartbeatSeenMs, stats.mtimeMs);
       // A missing or momentarily unreadable file is not evidence of a dead
       // owner: fall back to the last successful read, then to the start time.
       const heartbeatAgeMs = Date.now() - (lastHeartbeatSeenMs || startedAt);
       if (heartbeatAgeMs > heartbeatTimeoutMs) {
         process.stderr.write("[paperclip-bridge] run heartbeat stale; exiting\\n");
         await shutdown();
+      }
+    } finally {
+      exitCheckInFlight = false;
+    }
+  }
+  const exitCheckTimer = setInterval(() => void runExitChecks(), exitCheckIntervalMs);
+  exitCheckTimer.unref?.();
+
+  const sweepBaseMs = Math.max(50, Math.min(responseTimeoutMs, 1000));
+  const jitteredSweepDelay = () => sweepBaseMs + Math.floor(Math.random() * Math.max(1, Math.floor(sweepBaseMs / 4)));
+  let sweepTimer = null;
+  let sweepFailures = 0;
+  const runSweep = async () => {
+    sweepTimer = null;
+    if (!queueV2Enabled || sweepFailures >= ${BRIDGE_SWEEP_FAILURE_LIMIT}) return;
+    try {
+      // The lifecycle helper treats an unreadable directory as empty; probe
+      // the directory first so a persistent permission fault reaches the
+      // failure bound instead of resetting it silently.
+      await fs.readdir(requestsDir);
+      await lifecycle.sweep();
+      sweepFailures = 0;
+    } catch (error) {
+      sweepFailures += 1;
+      process.stderr.write("[paperclip-bridge] queue cleanup failed ("
+        + sweepFailures + "/" + ${BRIDGE_SWEEP_FAILURE_LIMIT} + "): " + error.message + "\\n");
+      if (sweepFailures >= ${BRIDGE_SWEEP_FAILURE_LIMIT}) {
+        process.stderr.write("[paperclip-bridge] queue cleanup disabled after repeated failures\\n");
         return;
       }
     }
-    if (queueV2Enabled && sweepFailures < ${BRIDGE_SWEEP_FAILURE_LIMIT}) {
-      try {
-        // The lifecycle helper treats an unreadable directory as empty; probe
-        // the directory first so a persistent permission fault reaches the
-        // failure bound instead of resetting it silently.
-        await fs.readdir(requestsDir);
-        await lifecycle.sweep();
-        sweepFailures = 0;
-      } catch (error) {
-        sweepFailures += 1;
-        process.stderr.write("[paperclip-bridge] queue cleanup failed ("
-          + sweepFailures + "/" + ${BRIDGE_SWEEP_FAILURE_LIMIT} + "): " + error.message + "\\n");
-        if (sweepFailures >= ${BRIDGE_SWEEP_FAILURE_LIMIT}) {
-          process.stderr.write("[paperclip-bridge] queue cleanup disabled after repeated failures\\n");
-        }
-      }
-    }
-    } finally {
-      maintenanceInFlight = false;
-    }
+    sweepTimer = setTimeout(runSweep, jitteredSweepDelay());
+    sweepTimer.unref?.();
+  };
+  if (queueV2Enabled) {
+    sweepTimer = setTimeout(runSweep, jitteredSweepDelay());
+    sweepTimer.unref?.();
   }
-  maintenanceTimer = setTimeout(runMaintenance, jitteredSweepDelay());
-  maintenanceTimer.unref?.();
 
   async function shutdown() {
-    if (maintenanceTimer) clearTimeout(maintenanceTimer);
+    clearInterval(exitCheckTimer);
+    if (sweepTimer) clearTimeout(sweepTimer);
     // A drained-but-stuck upload must not outlive the exit decision.
     const forceExit = setTimeout(() => process.exit(0), 5000);
     forceExit.unref?.();

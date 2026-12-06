@@ -45,7 +45,9 @@ const DEFAULT_BRIDGE_RESPONSE_TIMEOUT_MS = 30_000;
 // timeouts mean the owner is gone. The lifetime is a last-resort cap.
 // Above the worker's 20 s watchdog threshold and its aborted-handler grace, so
 // a recoverable stall cannot kill a live bridge; a dead owner still exits fast.
-const DEFAULT_BRIDGE_HEARTBEAT_TIMEOUT_MS = 60_000;
+// Leaves room for one slow heartbeat upload (30 s command timeout) plus a
+// missed tick: write cadence 45 s, worst-case gap 75 s, staleness 180 s.
+const DEFAULT_BRIDGE_HEARTBEAT_TIMEOUT_MS = 180_000;
 const DEFAULT_BRIDGE_MAX_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const MAX_BRIDGE_CONTROL_COMMAND_TIMEOUT_MS = 30_000;
 const DEFAULT_BRIDGE_STOP_TIMEOUT_MS = 2_000;
