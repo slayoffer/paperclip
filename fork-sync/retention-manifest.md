@@ -1,6 +1,6 @@
 # Paperclip fork sync — retention manifest (SYNA-5676, replay onto v2026.1202.0)
 
-Status: DRAFT, revision 1. Per-change rows are filled as the replay proceeds; the five families and their
+Status: DRAFT, revision 2. Per-change rows are filled as the replay proceeds; the five families and their
 anchor commits are fixed here. Revision 1 adds the migration-ledger answer ("Migration ledger answer (T1)"). Review branch: `replay/paperclip-1202` (never numeric; cannot trigger
 `synthiq-image`, cannot be selected by the release watcher).
 
@@ -119,6 +119,28 @@ Ledger counts (`count(*)`, `max(created_at)`), constraint definition for 0452, i
 and the schema diff between the upgraded copy and a clean fresh install.
 
 
+
+## Replay build gate (T1)
+
+The replay tree is green on the compile gate at `f483aaeac` + `5be16be35` (2026-12-07):
+`server` `run-tsc`, `ui` `typecheck`, `paperclip-runner` `build:typescript`. Two checks of the full
+`pnpm build` are not runnable in this environment and both fail identically on pristine upstream
+`1ffe1fecb`: the UI production build (`paperclip-sw-build-id` closeBundle does not see the copied
+public assets) and `check:capability-inventory` (needs the external `paperclip-evals` corpus via
+`PAPERCLIP_EVALS_ROOT`). CI on the replay branch runs them where the corpus exists.
+
+Replay reconciliation notes worth the reviewer's attention:
+- The fork's split SSH modules received upstream 1202's transport features: `useHostAuth`,
+  `tailscaleSocket`/`tailscaleIdentity` (ProxyCommand), the `stdinPrefix` spawn target (remote
+  script travels on stdin) and `fileSync` syncIn/syncOut over the fork's stream helpers.
+- `getDependencyReadiness` accepts the base `lockSources` option but the fork readiness module does
+  not forward it; row locks from `status-decision-committer` are therefore not taken. Recorded as a
+  follow-up, not silently dropped.
+- `nativeTelegramConfirmation` takes upstream's `nativeChatConfirmation` name (identical
+  implementation).
+- `restore_invalid_metadata` and its classifier branch were ported into the fork's
+  `workspace-directory-lock.ts`; the replayed test and server consumers require it.
+- `issue_owner_parked` is exempt from the readiness staleness map like its peer codes.
 
 ## Conflict policy
 
