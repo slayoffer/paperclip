@@ -191,6 +191,7 @@ async function runFileGateway() {
   });
 
   const startedAt = Date.now();
+  let lastHeartbeatSeenMs = 0;
   const sweepBaseMs = Math.max(50, Math.min(responseTimeoutMs, 1000));
   const jitteredSweepDelay = () => sweepBaseMs + Math.floor(Math.random() * Math.max(1, Math.floor(sweepBaseMs / 4)));
   let maintenanceTimer = null;
@@ -198,7 +199,13 @@ async function runFileGateway() {
   let sweepFailures = 0;
   async function runMaintenance() {
     maintenanceTimer = null;
-    if (maintenanceInFlight) return; // a stalled tick must not stack
+    if (maintenanceInFlight) {
+      // A stalled tick must not stack, but the chain must not die either:
+      // keep scheduling so heartbeat and lifetime checks resume after it.
+      maintenanceTimer = setTimeout(runMaintenance, jitteredSweepDelay());
+      maintenanceTimer.unref?.();
+      return;
+    }
     maintenanceInFlight = true;
     // Schedule the next check BEFORE any await, so a stalled sweep can never
     // stop the heartbeat and lifetime checks.
@@ -212,9 +219,10 @@ async function runFileGateway() {
     }
     if (heartbeatFile) {
       const stats = await fs.stat(heartbeatFile).catch(() => null);
-      // A missing file means the owner has not written yet: give the start a
-      // full timeout of grace before treating absence as a dead owner.
-      const heartbeatAgeMs = stats ? Date.now() - stats.mtimeMs : Date.now() - startedAt;
+      if (stats) lastHeartbeatSeenMs = stats.mtimeMs;
+      // A missing or momentarily unreadable file is not evidence of a dead
+      // owner: fall back to the last successful read, then to the start time.
+      const heartbeatAgeMs = Date.now() - (lastHeartbeatSeenMs || startedAt);
       if (heartbeatAgeMs > heartbeatTimeoutMs) {
         process.stderr.write("[paperclip-bridge] run heartbeat stale; exiting\\n");
         await shutdown();

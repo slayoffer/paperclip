@@ -117,9 +117,10 @@ describe("bridge host worker heartbeat", () => {
       client: createFileSystemSandboxCallbackBridgeQueueClient(),
       queueDir,
       pollIntervalMs: 50,
+      heartbeatIntervalMs: 300,
       handleRequest: async () => {
-        // Longer than the heartbeat interval and longer than the gateway's
-        // default staleness timeout would allow without an independent timer.
+        // Longer than the heartbeat interval: the refresh must happen DURING
+        // the request, independently of the poll loop.
         await new Promise((resolve) => setTimeout(resolve, 1_500));
         return { status: 200, body: "{}" };
       },
@@ -135,9 +136,9 @@ describe("bridge host worker heartbeat", () => {
         }),
         "utf8",
       );
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      await new Promise((resolve) => setTimeout(resolve, 200));
       const first = (await stat(heartbeatFile)).mtimeMs;
-      await new Promise((resolve) => setTimeout(resolve, 900));
+      await new Promise((resolve) => setTimeout(resolve, 700));
       const second = (await stat(heartbeatFile)).mtimeMs;
       expect(second).toBeGreaterThan(first);
     } finally {

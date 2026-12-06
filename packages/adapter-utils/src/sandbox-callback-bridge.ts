@@ -718,6 +718,8 @@ export async function startSandboxCallbackBridgeWorker(input: {
   client: SandboxCallbackBridgeQueueClient;
   queueDir: string;
   heartbeatName?: string | null;
+  // Test and tuning override; production uses the default cadence below.
+  heartbeatIntervalMs?: number | null;
   pollIntervalMs?: number | null;
   // Timeout for a poll call or a request stage without progress. Each completed
   // request stage renews the deadline. On timeout the loop `catch` runs
@@ -791,8 +793,18 @@ export async function startSandboxCallbackBridgeWorker(input: {
   // Refresh on an interval independent of request processing: a single relayed
   // request can run for tens of seconds, and a heartbeat tied to the poll loop
   // would expire while the worker is healthy and busy.
-  const heartbeatIntervalMs = Math.max(250, Math.min(pollIntervalMs, Math.floor(DEFAULT_BRIDGE_HEARTBEAT_TIMEOUT_MS / 3)));
-  const touchHeartbeat = () => input.client.writeTextFile(heartbeatPath, String(Date.now())).catch(() => undefined);
+  // Each heartbeat write is a remote sandbox command batch; pace it well below
+  // the poll cadence and never overlap two uploads, so heartbeat traffic cannot
+  // starve the shared request pacer on providers that serialize commands.
+  const heartbeatIntervalMs = normalizeTimeoutMs(input.heartbeatIntervalMs, Math.max(5_000, Math.floor(DEFAULT_BRIDGE_HEARTBEAT_TIMEOUT_MS / 4)));
+  let heartbeatWriteInFlight = false;
+  const touchHeartbeat = () => {
+    if (heartbeatWriteInFlight) return Promise.resolve();
+    heartbeatWriteInFlight = true;
+    return input.client.writeTextFile(heartbeatPath, String(Date.now()))
+      .catch(() => undefined)
+      .finally(() => { heartbeatWriteInFlight = false; });
+  };
   if (input.client.makeDirs) {
     await input.client.makeDirs(queueDirectories);
   } else {
