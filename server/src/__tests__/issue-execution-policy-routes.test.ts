@@ -1,7 +1,7 @@
 import express from "express";
 import request from "supertest";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { normalizeIssueExecutionPolicy } from "../services/issue-execution-policy.ts";
+import { MONITOR_MIN_INTERVAL_MS, normalizeIssueExecutionPolicy } from "../services/issue-execution-policy.ts";
 
 const mockIssueService = vi.hoisted(() => ({
   getById: vi.fn(),
@@ -786,6 +786,11 @@ describe("issue execution policy routes", () => {
     { label: "inside the minimum is stored as the clamped floor", offsetMs: 30 * 60 * 1000, clamp: true },
   ]) {
     it(`allows an agent-authored in_review transition with a scheduled monitor (${c.label})`, async () => {
+      // Fake only Date: the route and this test run in one realm, so the clamp is computed from the
+      // same instant and the assertion can be EXACT against the route's own constant. Timers stay
+      // real, so supertest's sockets are unaffected (review P1/P2 on #141).
+      vi.useFakeTimers({ toFake: ["Date"] });
+      vi.setSystemTime(new Date("2027-01-15T09:00:00.000Z"));
       const requestedAt = new Date(Date.now() + c.offsetMs);
       const issue = {
         id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
@@ -843,15 +848,18 @@ describe("issue execution policy routes", () => {
       expect(patch.monitorNextCheckAt).toBeInstanceOf(Date);
       const stored = (patch.monitorNextCheckAt as Date).getTime();
       if (c.clamp) {
-        // MONITOR_MIN_INTERVAL_MS is 2 h from the route: a request inside it lands exactly on the
-        // floor. The band is seconds wide, so widening the clamp by even a minute fails, and it is
-        // derived from the single pre-request reading (review P1/P2 on #141).
-        const floor = readAt + 2 * 60 * 60 * 1000;
-        expect(stored).toBeGreaterThanOrEqual(floor);
-        expect(stored).toBeLessThanOrEqual(floor + 5_000);
+        // Exact equality against the route's own constant: the clock is frozen for both sides, so
+        // stored === requested + MONITOR_MIN_INTERVAL_MS with no band, and widening the clamp by
+        // any amount fails.
+        // The business rule itself, then the exact floor from the frozen clock. The equality alone
+        // cannot catch a change to the constant (both sides read it); this pins the rule, so
+        // widening the clamp by ANY amount fails one of these two.
+        expect(MONITOR_MIN_INTERVAL_MS).toBe(2 * 60 * 60 * 1000);
+        expect(stored).toBe(readAt + MONITOR_MIN_INTERVAL_MS);
       } else {
         expect(stored).toBe(requestedAt.getTime());
       }
+      vi.useRealTimers();
     });
   }
 
