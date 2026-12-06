@@ -59,6 +59,10 @@ export const agentWakeupRequests = pgTable(
       table.agentId,
       table.requestedAt,
     ),
+    companyIdempotencyIdx: index("agent_wakeup_requests_company_idempotency_idx").on(
+      table.companyId,
+      table.idempotencyKey,
+    ),
     companyRunIdx: index("agent_wakeup_requests_company_run_idx")
       .on(table.companyId, table.runId)
       .concurrently()
