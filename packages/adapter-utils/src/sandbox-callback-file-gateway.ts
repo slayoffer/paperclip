@@ -141,9 +141,18 @@ async function runFileGateway() {
       // A failed rename can still leave an uncertain dispatch. Preserve the write fence.
       dispatched = true;
       if (queueV2Enabled) {
+        if (maxLifetimeMs > 0 && Date.now() - startedAt >= maxLifetimeMs) {
+          writeJsonResponse(res, 503, { error: "Bridge lifetime expired." });
+          return;
+        }
         expiresAt = await lifecycle.publish(requestId, payload);
       } else {
         await fs.writeFile(tempPath, \`\${JSON.stringify(payload)}\\n\`, "utf8");
+        if (maxLifetimeMs > 0 && Date.now() - startedAt >= maxLifetimeMs) {
+          await fs.rm(tempPath, { force: true }).catch(() => undefined);
+          writeJsonResponse(res, 503, { error: "Bridge lifetime expired." });
+          return;
+        }
         await fs.rename(tempPath, requestPath);
       }
 

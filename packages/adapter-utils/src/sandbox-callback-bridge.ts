@@ -1099,10 +1099,13 @@ export async function startSandboxCallbackBridgeWorker(input: {
       let handlerReturned = false;
       try {
         const { bodyEncoding, ...forwardRequest } = request;
+        const requestBody = bodyEncoding === "base64" ? decodeSandboxBridgeBody(request, maxBodyBytes) : request.body;
+        if (Date.now() - workerStartedAt >= workerMaxLifetimeMs) {
+          throw new Error("Sandbox callback bridge worker lifetime expired before dispatch.");
+        }
         const result = await completeOwnedStage(input.handleRequest({ ...forwardRequest,
-          body: bodyEncoding === "base64" ? decodeSandboxBridgeBody(request, maxBodyBytes) : request.body,
+          body: requestBody,
         }, { signal: guard.controller.signal, reservation }));
-        handlerReturned = true;
         const responseBytes = Buffer.byteLength(result.body ?? "");
         if (responseBytes > maxBodyBytes) throw new Error("Bridge response body exceeded the configured size limit.");
         if (!reservation.reserve(4 * sandboxBridgeEnvelopeLimit(responseBytes))) {
@@ -2502,6 +2505,10 @@ function runHttp2Gateway() {
       const url = new URL(req.url || "/", "http://127.0.0.1");
       const { body: requestBodyBuffer, release } = await readBodyBytes(req);
       releaseBodyReservation = release;
+      if (maxLifetimeMs > 0 && Date.now() - h2StartedAtRef.current >= maxLifetimeMs) {
+        writeJsonResponse(res, 503, { error: "Bridge lifetime expired." });
+        return;
+      }
       let response;
       try {
         response = await forwardOverHttp2({
