@@ -66,7 +66,7 @@ async function expectRefused(port: number) {
 
 describe("sandbox bridge lifetime", () => {
   it("exits at the lifetime cap and accepts no further requests", async () => {
-    const gateway = await startGateway({ PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: "900" });
+    const gateway = await startGateway({ PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: "1200" });
     const code = await gateway.exits;
     expect(code).toBe(0);
     expect(gateway.stderr()).toContain("lifetime cap reached");
@@ -74,9 +74,12 @@ describe("sandbox bridge lifetime", () => {
   }, 20_000);
 });
 
-describe("host worker follows the gateway", () => {
-  it("stops polling once the gateway it has seen exits", async () => {
-    const gateway = await startGateway({ PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: "900" });
+
+describe("independent worker cap", () => {
+  it("stops polling at its own cap with no live gateway", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "bridge-worker-cap-"));
+    roots.push(root);
+    const queueDir = path.join(root, "queue");
     const base = createFileSystemSandboxCallbackBridgeQueueClient();
     let polls = 0;
     const counting = {
@@ -88,15 +91,14 @@ describe("host worker follows the gateway", () => {
     };
     const worker = await startSandboxCallbackBridgeWorker({
       client: counting,
-      queueDir: gateway.queueDir,
+      queueDir,
       pollIntervalMs: 50,
+      maxLifetimeMs: 1200,
       handleRequest: async () => ({ status: 200, body: "{}" }),
     });
     try {
-      const code = await gateway.exits;
-      expect(code).toBe(0);
-      // Three consecutive probe misses are required before the worker stops.
-      await new Promise((resolve) => setTimeout(resolve, 4_500));
+      // No gateway ever runs here: the worker must stop at its own cap.
+      await new Promise((resolve) => setTimeout(resolve, 3_500));
       const settledPolls = polls;
       await new Promise((resolve) => setTimeout(resolve, 1_500));
       expect(polls).toBe(settledPolls);

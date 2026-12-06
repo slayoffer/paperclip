@@ -241,17 +241,9 @@ async function runFileGateway() {
   async function shutdown() {
     clearInterval(exitCheckTimer);
     if (sweepTimer) clearTimeout(sweepTimer);
-    // Bound the whole exit: the force timer is armed before any await, so a
-    // stalled cleanup can never keep the process alive after the decision.
+    // Bound the whole exit; no cross-process signalling remains in this shape.
     const forceExit = setTimeout(() => process.exit(0), 5000);
     forceExit.unref?.();
-    // Announce the exit BEFORE closing: the host worker follows this file, and
-    // a fire-and-forget removal can lose the race with process.exit. The race
-    // bounds a stalled removal at 1 s.
-    await Promise.race([
-      fs.rm(readyFile, { force: true }).catch(() => undefined),
-      new Promise(resolve => setTimeout(resolve, 1000)),
-    ]);
     server.close(() => {
       process.exit(0);
     });

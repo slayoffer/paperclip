@@ -809,17 +809,11 @@ export async function startSandboxCallbackBridgeWorker(input: {
   }
 
   let stopping = false;
-  let gatewayEverSeen = false;
-  let consecutiveGatewayMisses = 0;
-  let lastGatewayCheckAt = 0;
   // The worker outlives the gateway only as long as its own cap allows: if the
   // gateway is killed between writing ready.json and its first removal, the
   // stale ready file must not keep this loop alive forever.
   const workerStartedAt = Date.now();
-  const workerEnvLifetime = Number(process.env.PAPERCLIP_BRIDGE_MAX_LIFETIME_MS || "");
-  const workerMaxLifetimeMs = normalizeTimeoutMs(
-    input.maxLifetimeMs ?? (Number.isFinite(workerEnvLifetime) && workerEnvLifetime > 0 ? workerEnvLifetime : undefined),
-    DEFAULT_BRIDGE_MAX_LIFETIME_MS);
+  const workerMaxLifetimeMs = resolveBridgeLifetimeMs(input.maxLifetimeMs);
   let inFlight = 0;
   let settled = false;
   let stopDeadline = Number.POSITIVE_INFINITY;
@@ -1506,25 +1500,6 @@ export async function startSandboxCallbackBridgeWorker(input: {
           console.warn("[paperclip] sandbox callback bridge worker lifetime cap reached; stopping.");
           break;
         }
-        const gatewayCheckDue = Date.now() - lastGatewayCheckAt >= Math.max(1_000, pollIntervalMs * 5);
-        if (gatewayCheckDue && !stopping && input.client.fileSize) {
-          lastGatewayCheckAt = Date.now();
-          // A stat (not a read) keeps the liveness probe off the request-read
-          // path, so a stalled reader cannot wedge it and a probe failure
-          // cannot consume a request read.
-          const gatewayAlive = await input.client.fileSize(directories.readyFile)
-            .then(() => true, () => false);
-          if (gatewayAlive) { gatewayEverSeen = true; consecutiveGatewayMisses = 0; }
-          else if (gatewayEverSeen) {
-            // One failed stat (a transient sandbox exec timeout) must not stop a
-            // live worker: require three consecutive misses.
-            consecutiveGatewayMisses += 1;
-            if (consecutiveGatewayMisses >= 3) {
-              console.warn("[paperclip] sandbox callback bridge gateway exited; stopping the worker.");
-              break;
-            }
-          }
-        }
         let fileNames: string[];
         try {
           fileNames = await withTimeout(
@@ -1534,6 +1509,7 @@ export async function startSandboxCallbackBridgeWorker(input: {
           );
           lastProgressAt = Date.now();
           consecutivePollFailures = 0;
+          if (Date.now() - workerStartedAt >= workerMaxLifetimeMs) break;
         } catch (error) {
           if (stopping) {
             break;
@@ -2165,7 +2141,15 @@ const maxQueueDepth = Number(process.env.PAPERCLIP_BRIDGE_MAX_QUEUE_DEPTH || "${
 const maxBodyBytes = Number(process.env.PAPERCLIP_BRIDGE_MAX_BODY_BYTES || "${DEFAULT_BRIDGE_MAX_BODY_BYTES}");
 // Absolute backstop: a bridge must not outlive any legitimate run, so a finite
 // cap converts a leaked poller into a bounded one with a legible death line.
-const maxLifetimeMs = Number(process.env.PAPERCLIP_BRIDGE_MAX_LIFETIME_MS || "${DEFAULT_BRIDGE_MAX_LIFETIME_MS}");
+const maxLifetimeMs = (() => {
+  const raw = (process.env.PAPERCLIP_BRIDGE_MAX_LIFETIME_MS || "").trim();
+  if (raw.length === 0) return ${DEFAULT_BRIDGE_MAX_LIFETIME_MS};
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1000) {
+    throw new Error("Invalid PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: expected an integer of at least 1000 ms, got " + raw);
+  }
+  return Math.trunc(parsed);
+})();
 // The header allowlist. Both the file gateway and the http2 gateway strip an
 // inbound request to these headers before they forward it. One copy serves both
 // modes. The route allowlist stays on the host: both modes forward a request to
