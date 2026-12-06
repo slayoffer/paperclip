@@ -1053,3 +1053,5 @@ export * from "./agent-commentary.js";
 export * from "./task-workspace.js";
 export * from "./workspace-repository.js";
 export * from "./credential-transfers.js";
+export * from "./issue-exports.js";
+export * from "./interaction-query.js";

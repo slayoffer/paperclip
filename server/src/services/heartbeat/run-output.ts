@@ -61,6 +61,7 @@ export function isNewRunLog(
 
 /** One recorder per execution attempt; the log store itself stays service-scoped. */
 export function createHeartbeatRunOutput(db: Db, input: HeartbeatRunOutputInput) {
+  let bufferedLog: ReturnType<typeof createRunLogRedactor> | null = null;
   const {
     run,
     runId,
@@ -272,7 +273,8 @@ export function createHeartbeatRunOutput(db: Db, input: HeartbeatRunOutputInput)
     };
     // Registered secret values can be split across log chunks (fork), so plain
     // output goes through the line-buffering redactor; source-aware exports write directly.
-    const bufferedLog = createRunLogRedactor({ values: logRegisteredValues, write: persistLog });
+    const bufferedLogForRun = createRunLogRedactor({ values: logRegisteredValues, write: persistLog });
+    bufferedLog = bufferedLogForRun;
     const appendIdentityRedactedLog = async (
       stream: "stdout" | "stderr",
       chunk: string,
@@ -280,7 +282,7 @@ export function createHeartbeatRunOutput(db: Db, input: HeartbeatRunOutputInput)
       source?: CanonicalNativeLog,
     ) => source
       ? persistLog(stream, chunk, waitForCommit, source)
-      : bufferedLog.append(stream, chunk);
+      : bufferedLogForRun.append(stream, chunk);
     const onLog = (stream: "stdout" | "stderr", chunk: string) => {
       const external = handle?.store === "s3_segments";
       const recorded = appendIdentityRedactedLog(
@@ -382,7 +384,7 @@ export function createHeartbeatRunOutput(db: Db, input: HeartbeatRunOutputInput)
     outputProgressState,
     flushOutputProgress,
     settleDeferredLogRecovery: async () => { await deferredLogRecovery; },
-    flushRunLog: () => bufferedLog.flush(),
+    flushRunLog: () => bufferedLog?.flush() ?? Promise.resolve(),
     // Finalization awaits I/O and can receive more output before persisting excerpts.
     get stdoutExcerpt() {
       return stdoutExcerpt;

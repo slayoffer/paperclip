@@ -122,6 +122,7 @@ import {
 } from "@paperclipai/adapter-utils/server-utils";
 import {
   extractSkillMentionIds,
+  isToolConnectionAttentionHealth,
   isUuidLike,
 } from "@paperclipai/shared";
 import { evaluateCodexCredentialReadiness } from "@paperclipai/adapter-codex-local/server";

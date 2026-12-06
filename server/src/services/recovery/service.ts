@@ -54,7 +54,8 @@ import {
 import { CONTROLLER_LEASE_LOST_FAILURE_CODE, hasLiveLegacyController, legacyControllerBootId, liveLegacyControllerExpiresAt } from "../legacy-controller-lease.js";
 import { isCompletedOnboardingHandoffWake } from "../chat-completion-delivery.js";
 import { NATIVE_STATUS_COMMITTER_ACTOR_ID } from "../issue-rewake-throttle.js";
-import { isWaitingConversation, settleConversationTurnForRun, deliverConversationComments } from "../agent-conversations.js";
+import { isWaitingConversation, settleConversationTurn, settleConversationTurnForRun, deliverConversationComments } from "../agent-conversations.js";
+import { instanceSettingsService } from "../instance-settings.js";
 import {
   and,
   asc,
@@ -566,12 +567,6 @@ const NON_RETRYABLE_CONTINUATION_ERROR_CODES = new Set<string>([
   "low_trust_runtime_services_denied",
 ]);
 
-// A continuation cancelled with this code is a *deliberate wait* (the latest run
-// reported it was parked for review/approval), not a lost execution path. When the
-// issue has a real waiting target we convert it into a normal dependency wait rather
-// than escalating it as stranded.
-const CONTINUATION_WAITING_ON_REVIEW_ERROR_CODE =
-  "issue_continuation_waiting_on_review";
 const INTERACTION_CONTINUATION_REQUEUE_MAX_ATTEMPTS = 3;
 // The accept route resolves an interaction and then enqueues its own
 // continuation wake. A sweep that reads the issue inside that gap would see an
@@ -580,145 +575,6 @@ const INTERACTION_CONTINUATION_REQUEUE_MAX_ATTEMPTS = 3;
 // item. Treat an accepted interaction as stranded only once its accept-time
 // wake has had time to appear.
 const INTERACTION_CONTINUATION_RECOVERY_GRACE_MS = 2 * 60_000;
-
-const CONTINUATION_RECOVERY_TRANSIENT_MAX_ATTEMPTS = 3;
-const CONTINUATION_RECOVERY_DEFAULT_MAX_ATTEMPTS = 1;
-const CONTINUATION_RECOVERY_TRANSIENT_BASE_BACKOFF_MS = 60_000;
-export const PROVIDER_QUOTA_RECOVERY_DEFAULT_BACKOFF_MS = PROVIDER_LIMIT_DEFAULT_COOLDOWN_MS;
-
-const PROVIDER_QUOTA_ERROR_RE =
-  /(?:you(?:'|’)ve hit your (?:\w+ )?limit|usage limit(?: reached| exceeded)?|provider quota|quota (?:limit )?exceeded|model (?:is )?at capacity)/i;
-const CONFIGURATION_INCOMPLETE_ERROR_RE =
-  /(?:model_not_found|model [^\n]{0,120} not found|missing (?:api )?(?:key|credentials?)|credentials? (?:are |is )?missing|no (?:api )?(?:key|credentials?) (?:was |were )?(?:found|configured|provided)|api key (?:is )?(?:not set|unavailable))/i;
-
-export type AdapterFailureRecoveryClassification =
-  | { kind: "provider_quota"; retryAt: Date; parsedResetTime: boolean }
-  | { kind: "configuration_incomplete" }
-  | null;
-
-export function classifyAdapterFailureForRecovery(
-  latestRun: Pick<
-    NonNullable<LatestIssueRun>,
-    "error" | "errorCode" | "resultJson"
-  >,
-  now = new Date(),
-): AdapterFailureRecoveryClassification {
-  // An engine prerequisite cannot be repaired by asking the same unavailable
-  // engine to retry. Use the existing configuration-blocker path.
-  if (latestRun.errorCode === "adapter_engine_unavailable" || latestRun.errorCode === "provider_tool_definition_invalid" || latestRun.errorCode === "native_provider_model_rejected") {
-    return { kind: "configuration_incomplete" };
-  }
-  if (
-    latestRun.errorCode !== "adapter_failed" &&
-    latestRun.errorCode !== "provider_quota" &&
-    latestRun.errorCode !== "configuration_incomplete"
-  ) {
-    return null;
-  }
-  const resultJson = parseObject(latestRun.resultJson);
-  // A refused exact resume keeps its interrupted attempt for operators in
-  // `error` and `nativeExactResumeRefusal`. Recovery follows the refusal only.
-  const { nativeExactResumeRefusal: _interruptedAttempt, ...currentResult } = resultJson;
-  const error = [
-    latestRun.errorCode ?? "",
-    currentRunFailureText(latestRun) ?? "",
-    JSON.stringify(currentResult),
-  ].join("\n");
-  if (
-    latestRun.errorCode === "configuration_incomplete" ||
-    CONFIGURATION_INCOMPLETE_ERROR_RE.test(error)
-  ) {
-    return { kind: "configuration_incomplete" };
-  }
-  if (
-    latestRun.errorCode !== "provider_quota" &&
-    !PROVIDER_QUOTA_ERROR_RE.test(error)
-  )
-    return null;
-
-  const persistedRetryAt =
-    readNonEmptyString(resultJson.retryNotBefore) ??
-    readNonEmptyString(resultJson.transientRetryNotBefore) ??
-    readNonEmptyString(resultJson.providerQuotaRetryNotBefore);
-  const parsedPersistedRetryAt = persistedRetryAt
-    ? new Date(persistedRetryAt)
-    : null;
-  if (
-    parsedPersistedRetryAt &&
-    !Number.isNaN(parsedPersistedRetryAt.getTime()) &&
-    parsedPersistedRetryAt > now
-  ) {
-    return {
-      kind: "provider_quota",
-      retryAt: parsedPersistedRetryAt,
-      parsedResetTime: true,
-    };
-  }
-
-  const parsedClockReset = parseProviderQuotaClockReset(error, now);
-  if (parsedClockReset) {
-    return {
-      kind: "provider_quota",
-      // A calendar reset read after it passed has released the wait.
-      retryAt: parsedClockReset > now ? parsedClockReset : now,
-      parsedResetTime: true,
-    };
-  }
-  return {
-    kind: "provider_quota",
-    retryAt: new Date(
-      now.getTime() + PROVIDER_QUOTA_RECOVERY_DEFAULT_BACKOFF_MS,
-    ),
-    parsedResetTime: false,
-  };
-}
-
-type ContinuationRetryClassification = {
-  kind:
-    | "transient_infra"
-    | "non_retryable"
-    | "deliberate_wait_without_target"
-    | "default";
-  maxAttempts: number;
-  baseBackoffMs: number;
-  errorCode: string | null;
-};
-
-export function classifyContinuationFailure(
-  latestRun: LatestIssueRun,
-): ContinuationRetryClassification {
-  const errorCode = readNonEmptyString(latestRun?.errorCode);
-  if (errorCode === CONTINUATION_WAITING_ON_REVIEW_ERROR_CODE) {
-    return {
-      kind: "deliberate_wait_without_target",
-      maxAttempts: DISPOSITION_REPAIR_MAX_ATTEMPTS,
-      baseBackoffMs: CONTINUATION_RECOVERY_TRANSIENT_BASE_BACKOFF_MS,
-      errorCode,
-    };
-  }
-  if (isAiAuthenticationBlocked(latestRun) || (errorCode && NON_RETRYABLE_CONTINUATION_ERROR_CODES.has(errorCode))) {
-    return {
-      kind: "non_retryable",
-      maxAttempts: 0,
-      baseBackoffMs: 0,
-      errorCode,
-    };
-  }
-  if (errorCode && TRANSIENT_INFRA_CONTINUATION_ERROR_CODES.has(errorCode)) {
-    return {
-      kind: "transient_infra",
-      maxAttempts: CONTINUATION_RECOVERY_TRANSIENT_MAX_ATTEMPTS,
-      baseBackoffMs: CONTINUATION_RECOVERY_TRANSIENT_BASE_BACKOFF_MS,
-      errorCode,
-    };
-  }
-  return {
-    kind: "default",
-    maxAttempts: CONTINUATION_RECOVERY_DEFAULT_MAX_ATTEMPTS,
-    baseBackoffMs: 0,
-    errorCode,
-  };
-}
 
 function successfulRunHandoffRecoveryEvidence(
   latestRun: LatestIssueRun,
@@ -3600,7 +3456,7 @@ export function recoveryService(
   // stranded sweep then dispatches it like any assigned todo issue.
   async function restoreIssueForInvokableAssignee(
     action: typeof issueRecoveryActions.$inferSelect,
-    issue: typeof issues.$inferSelect,
+    issue: Pick<typeof issues.$inferSelect, "id" | "companyId" | "status" | "assigneeAgentId">,
   ) {
     const evidence = parseObject(action.evidence);
     if (action.ownerType !== "board" || evidence.escalationReason !== "assignee_not_invokable" ||
@@ -5304,6 +5160,7 @@ export function recoveryService(
             });
             if (monitored) {
               latestRun = await persistAdapterFailureRecoveryClassification(
+                issue,
                 latestRun,
                 adapterFailureClassification,
               );
@@ -5325,6 +5182,7 @@ export function recoveryService(
             });
             if (updated) {
               latestRun = await persistAdapterFailureRecoveryClassification(
+                issue,
                 latestRun,
                 adapterFailureClassification,
               );
@@ -5528,6 +5386,7 @@ export function recoveryService(
             });
             if (monitored) {
               latestRun = await persistAdapterFailureRecoveryClassification(
+                issue,
                 participantLatestRun,
                 participantAdapterFailureClassification,
               );
@@ -5554,6 +5413,7 @@ export function recoveryService(
             });
             if (updated) {
               latestRun = await persistAdapterFailureRecoveryClassification(
+                issue,
                 participantLatestRun,
                 participantAdapterFailureClassification,
               );

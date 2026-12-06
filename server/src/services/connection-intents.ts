@@ -1430,7 +1430,7 @@ export function connectionIntentService(db: Db) {
     interactionId: string,
     userId: string,
     reason?: string,
-    options: { bypassCurrentMembershipCheck?: boolean; mutationOptions?: InteractionResolutionMutationOptions } = {},
+    options: { bypassCurrentMembershipCheck?: boolean; mutationOptions?: InteractionResolutionMutationOptions; via?: import("@paperclipai/shared").ResolutionVia | null } = {},
   ) {
     const loaded = await loadIntent(interactionId);
     if (loaded.interaction.addresseeUserId !== userId) throw forbidden("Only the addressed user can decline this request");
@@ -1439,7 +1439,7 @@ export function connectionIntentService(db: Db) {
       loaded.issue,
       interactionId,
       { version: 1, outcome: "declined", reason: reason?.trim() || null },
-      { userId },
+      { userId, via: options.via ?? null },
       options.mutationOptions,
     );
   }

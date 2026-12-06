@@ -11,6 +11,23 @@ import type { IssueRecoveryAction } from "./issue-recovery-action.js";
 export type { IssueRecoveryAction } from "./issue-recovery-action.js";
 import type { IssueUnblockDescriptor, IssueDependencyReadiness } from "./issue-dependency-readiness.js";
 export type { IssueUnblockOwner, IssueUnblockDescriptor, IssueDependencyReadiness } from "./issue-dependency-readiness.js";
+/** Wake context of `issue_blocker_stalled`: the stalled issue and the recovery action it waits on. */
+export interface IssueBlockerStalledWakeContext {
+  stalledIssueId: string;
+  stalledIssueIdentifier: string | null;
+  stalledIssueTitle: string;
+  stalledIssueStatus: string;
+  relation: IssueBlockerStallRelation;
+  recoveryAction: {
+    id: string;
+    kind: string;
+    cause: string;
+    status: string;
+    ownerType: string;
+    nextAction: string;
+  };
+}
+
 import type {
   IssueCommentAuthorType,
   IssueCommentMetadataRowType,

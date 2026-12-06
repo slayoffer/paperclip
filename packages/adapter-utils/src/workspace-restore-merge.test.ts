@@ -1,4 +1,7 @@
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { promises as fsPromises } from "node:fs";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,6 +12,8 @@ import {
   captureDirectorySnapshot,
   directorySnapshotSha256,
   disposeDirectorySnapshot,
+  classifyWorkspaceRestoreFailure,
+  describeWorkspaceRestoreFailure,
   mergeDirectoryWithBaseline,
   parseDirectorySnapshot,
   serializeDirectorySnapshot,

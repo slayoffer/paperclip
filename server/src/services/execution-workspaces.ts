@@ -268,6 +268,20 @@ export function clearMetadataReopenPendingConsumption(
   return next;
 }
 
+// `updatedAt` when the terminal timestamp is null, so an old issue that lacks a
+// recorded transition time still gates the cooldown. Return null for a
+// non-terminal issue.
+function issueTerminalTimestamp(issue: {
+  status: string;
+  completedAt: Date | null;
+  cancelledAt: Date | null;
+  updatedAt: Date;
+}): Date | null {
+  if (issue.status === "done") return issue.completedAt ?? issue.updatedAt;
+  if (issue.status === "cancelled") return issue.cancelledAt ?? issue.updatedAt;
+  return null;
+}
+
 /** What a kept provider workspace's inspection depends on, apart from its lifecycle generation and the remote. */
 function terminalHoldFingerprint(workspace: typeof executionWorkspaces.$inferSelect,
   issueTree: Array<{ id: string; status: string; completedAt: Date | null; cancelledAt: Date | null; updatedAt: Date }>,
@@ -2065,6 +2079,40 @@ export function executionWorkspaceService(db: Db, opts: ExecutionWorkspaceServic
   // removes the upper bound and makes the scan chase newer churn again. This
   // flag lets only one sweep run at a time, so one sweep owns the shared state.
   let terminalSweepInProgress = false;
+
+  async function listWorkspaceIssueTree(workspace: Pick<ExecutionWorkspaceRow, "companyId" | "sourceIssueId">) {
+    const sourceIssueId = workspace.sourceIssueId;
+    if (!sourceIssueId) return [];
+    // A read-only lookup: rebuild it after a transient pooled disconnect.
+    return retryIdempotentDatabaseOperation(() => db
+      .select({
+        id: issues.id,
+        status: issues.status,
+        completedAt: issues.completedAt,
+        cancelledAt: issues.cancelledAt,
+        updatedAt: issues.updatedAt,
+      })
+      .from(issues)
+      .where(and(
+        eq(issues.companyId, workspace.companyId),
+        sql<boolean>`
+          ${issues.id} IN (
+            WITH RECURSIVE issue_tree(id) AS (
+              SELECT ${issues.id}
+              FROM ${issues}
+              WHERE ${issues.companyId} = ${workspace.companyId}
+                AND ${issues.id} = ${sourceIssueId}
+              UNION ALL
+              SELECT child.id
+              FROM ${issues} child
+              JOIN issue_tree parent ON child.parent_id = parent.id
+              WHERE child.company_id = ${workspace.companyId}
+            )
+            SELECT id FROM issue_tree
+          )
+        `,
+      )));
+  }
 
   async function listDeliveryPullRequestReferences(
     workspace: ExecutionWorkspaceRow,

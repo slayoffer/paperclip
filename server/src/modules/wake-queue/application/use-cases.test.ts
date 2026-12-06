@@ -1292,11 +1292,11 @@ describe("admitWakeBehindIssueExecution", () => {
     const reader = createFakeAdmissionReader({ matchesActiveWakeActor: vi.fn(async () => false) });
     const admit = createAdmitWakeBehindIssueExecution({ reader, writer, helpers: createFakeAdmissionHelpers() });
     const diagnosticReceipt = { id: "diagnostic-1", requestedAt: new Date() };
-    expect(await admit(SCOPE, admissionInput({ diagnosticReceipt }))).toEqual({
+    expect(await admit(admissionInput({ diagnosticReceipt }))).toEqual({
       kind: "coalesced", run: { id: "merged-run-1" },
     });
     expect(reader.matchesActiveWakeActor).not.toHaveBeenCalled();
-    expect(writer.coalesceIntoActiveExecutionRun).toHaveBeenCalledWith(SCOPE,
+    expect(writer.coalesceIntoActiveExecutionRun).toHaveBeenCalledWith(
       expect.objectContaining({ durableReceipt: diagnosticReceipt }));
   });
 
@@ -1310,14 +1310,14 @@ describe("admitWakeBehindIssueExecution", () => {
     const helpers = createFakeAdmissionHelpers({ shouldDeferFollowupWakeForSameIssue: vi.fn(() => true) });
     const admit = createAdmitWakeBehindIssueExecution({ reader, writer, helpers });
     const diagnosticReceipt = { id: "diagnostic-2", requestedAt: new Date() };
-    expect(await admit(SCOPE, admissionInput({ diagnosticReceipt }))).toEqual({ kind: "deferred" });
-    expect(writer.mergeIntoExistingDeferredWake).toHaveBeenCalledWith(SCOPE, expect.objectContaining({
+    expect(await admit(admissionInput({ diagnosticReceipt }))).toEqual({ kind: "deferred" });
+    expect(writer.mergeIntoExistingDeferredWake).toHaveBeenCalledWith(expect.objectContaining({
       coalescedReceipt: expect.objectContaining({
         id: diagnosticReceipt.id, reason: "issue_execution_deferred",
         payload: expect.objectContaining({ heartbeatSkip: expect.objectContaining({ executionRunId: expect.any(String) }) }),
       }),
     }));
-    expect(reader.findExistingDeferredWake).toHaveBeenCalledWith(SCOPE, {
+    expect(reader.findExistingDeferredWake).toHaveBeenCalledWith({
       companyId: "company-1", agentId: "wake-agent", issueId: "issue-1", chatConversationId: null,
     });
   });

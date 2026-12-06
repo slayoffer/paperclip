@@ -12,6 +12,7 @@ import { documentService } from "../../services/documents.js";
 import { connectionIntentService } from "../../services/connection-intents.js";
 import { initializeRunIdentity } from "../../services/run-identity.js";
 import { startRecoveryPostgres } from "./recovery-postgres.js";
+import { clearCompanyFixtures } from "./clear-company-fixtures.js";
 import { createApp } from "../../app.js";
 import { createLocalDiskStorageProvider } from "../../storage/local-disk-provider.js";
 import { createStorageService } from "../../storage/service.js";

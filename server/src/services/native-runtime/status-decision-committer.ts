@@ -77,6 +77,7 @@ import {
   resolveExternalChatResponseWaitAuthorizationInTransaction,
 } from "./chat-attachment-reuse.js";
 import { issueService, executeIssuePostCommitActions, type IssuePostCommitAction } from "../issues.js";
+import { buildIssueBlockersResolvedWakeIdempotencyKey } from "../issue-dependency-wakeups.js";
 import { COMPLETION_REVIEW_STAGE_REASON, COMPLETION_REVIEW_STAGE_REJECTED_REASON, completionReviewStageEntry } from "../issue-execution-policy.js";
 import { companySkillService } from "../company-skills.js";
 import { syncRoutineRunStatusForIssue } from "../routine-run-status.js";
@@ -2524,8 +2525,8 @@ export async function commitNativeStatusDecision(input: {
             : null;
         const wakeId = await enqueueWake({
           tx: tx as unknown as Db,
-          originRunId: isCompletedChildParent ? input.runId : undefined,
-          originOperation: isCompletedChildParent ? "comment" : undefined,
+          originRunId: isParent ? input.runId : undefined,
+          originOperation: isParent ? "comment" : undefined,
           companyId: input.companyId,
           issueId: dependent.id,
           agentId: dependent.assigneeAgentId,
@@ -2540,7 +2541,7 @@ export async function commitNativeStatusDecision(input: {
           },
           contextSnapshot: childCompletionContext ?? undefined,
         });
-        const reportDenial = isCompletedChildParent ? await refusedWakePolicy(tx as unknown as Db, input.companyId, wakeId) : null;
+        const reportDenial = isParent ? await refusedWakePolicy(tx as unknown as Db, input.companyId, wakeId) : null;
         materialized.push({
           effectKind: isParent
             ? "parent_dependency_wake"

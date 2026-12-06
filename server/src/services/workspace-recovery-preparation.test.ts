@@ -233,6 +233,7 @@ describe("automatic retained workspace recovery", () => {
               isolatedWorkspacesEnabled: true, effectiveExecutionWorkspaceMode: "isolated_workspace",
               requestedExecutionWorkspaceMode: "isolated_workspace", useIsolatedTaskDirectory: true,
               nativeChatWorkspaceScope: null, projectExecutionWorkspacePolicy: null, issueExecutionWorkspaceSettings: null,
+              parsedIssueExecutionWorkspaceSettings: null, separateTaskEnvironmentBinding: false, workspaceReuseFallback: null,
               environmentExecutionWorkspaceSettings: null, executionPolicy: { executionMode: "any" } },
             environment: { selectedEnvironmentId: environment.id, localEnvironment, selectedEnvironmentForConfig: environment,
               environmentResolution: { environmentId: environment.id, source: "agent" }, resolvedInstanceSettings: await instanceSettingsService(db).get() },

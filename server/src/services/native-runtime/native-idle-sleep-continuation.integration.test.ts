@@ -148,7 +148,7 @@ describeRecoveryPostgres("native idle sleep cold continuation", () => {
       expect(JSON.stringify(encryptedBefore.material)).not.toContain(credential);
       closeGate = new Promise<void>(resolve => { finishClose = resolve; });
       const hold = heartbeat.startTaskDrain({ purpose: "idle", ttlMs: 60_000 });
-      const inspecting = readIdleSleepSafety(db, heartbeat.getTaskDrainStatus, Date.now, hold.ownerId,
+      const inspecting = readIdleSleepSafety(db, heartbeat.getLocalTaskDrainStatus, Date.now, hold.ownerId,
         async () => readNativeSessionIdleWork(), undefined, undefined, false, false,
         { prepareLocalWork: async ({ canPrepare }) => {
           const result = await heartbeat.prepareIdleWarmNativeSessionsForSleep({ canRetire: canPrepare });
@@ -163,7 +163,7 @@ describeRecoveryPostgres("native idle sleep cold continuation", () => {
         expect(inspectionSettled).toBe(false);
         finishClose!();
         const prepared = await inspecting;
-        const diagnostic = prepared.backgroundWork === "none" ? undefined : await readIdleSleepSafety(db, heartbeat.getTaskDrainStatus, Date.now, hold.ownerId,
+        const diagnostic = prepared.backgroundWork === "none" ? undefined : await readIdleSleepSafety(db, heartbeat.getLocalTaskDrainStatus, Date.now, hold.ownerId,
           async () => readNativeSessionIdleWork(), undefined, undefined, false, false, { collectDiagnostics: true });
         expect(prepared.backgroundWork, JSON.stringify(diagnostic?.diagnostics)).toBe("none");
       } finally { finishClose!(); await inspecting; heartbeat.stopTaskDrain(); }
@@ -186,7 +186,7 @@ describeRecoveryPostgres("native idle sleep cold continuation", () => {
           const wakes = await db.select().from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, companyId), eq(agentWakeupRequests.reason, "issue_reopened_via_comment")));
           expect(wakes).toHaveLength(1);
           expect(wakes[0].requestedByActorId).toBe(userId);
-          expect(heartbeat.getTaskDrainStatus().pendingWakes).toBe(0);
+          expect(heartbeat.getLocalTaskDrainStatus().pendingWakes).toBe(0);
         });
         expect(turns).toHaveLength(1);
       } finally {

@@ -65,6 +65,7 @@ import { hasWorkspaceRestoreFailure } from "@paperclipai/shared";
 import { isVerifiedDependencyInteractionResponse, readQueuedInteractionResponse } from "../queued-interaction-response.js";
 import {
   isConversation,
+  isConversationExecutionWake,
   isWaitingConversation,
 } from "../agent-conversations.js";
 import { onboardingGreetingNeeded } from "../onboarding-chat.js";
@@ -2790,7 +2791,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     // Until its wake and run commit, this admission exists only in this process.
     const unsaved = {};
     unsavedWakeAdmissions.add(unsaved);
-    const promise = enqueueWakeup(agentId, opts, undefined, undefined, false, diagnosticRequestId, onSkip);
+    const promise = enqueueWakeup(agentId, opts, undefined, undefined, false, diagnosticRequestId, onSkip, { saved: () => { unsavedWakeAdmissions.delete(unsaved); } });
     activeWakeupPromises.add(promise);
     void promise
       .catch(() => {})
@@ -2807,7 +2808,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
 
   async function enqueueWakeup(agentId: string, opts: WakeupOptions = {}, executionWaitRequestId?: string,
     savedInteractionOrigin?: unknown, bridgeReceiptRecovery = false,
-    diagnosticRequestId?: string, onSkip?: (reason: string) => void) {
+    diagnosticRequestId?: string, onSkip?: (reason: string) => void,
+    admission?: { saved(): void }) {
     const source = opts.source ?? "on_demand";
     const triggerDetail = opts.triggerDetail ?? null;
     const contextSnapshot: Record<string, unknown> = {
@@ -2880,6 +2882,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     let issueId =
       readNonEmptyString(enrichedContextSnapshot.issueId) ?? issueIdFromPayload;
     const durableRequest = opts.durableChatRequest ?? opts.durableBridgeRequest;
+    const durableChatRequest = opts.durableChatRequest;
     if (opts.durableChatRequest && opts.durableBridgeRequest) throw new Error("ambiguous_durable_wakeup");
     let taskRetryActorId: string | null = null;
     delete enrichedContextSnapshot.boardMessageRetry;
@@ -3141,9 +3144,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       if (receipt && durableRequest && receipt.status === "deferred_issue_execution" && !receipt.runId &&
           ((durableRequest.failedRunRetry && opts.taskRetryRequestId &&
             receipt.payload?.taskRetryRequestId === opts.taskRetryRequestId) ||
-           (durableRequest.resumeDeferred && !durableRequest.failedRunRetry &&
+           (durableChatRequest?.resumeDeferred && !durableRequest.failedRunRetry &&
             receipt.payload?.issueId === durableRequest.issueId &&
-            queuedCommentIdsFromWakePayload(receipt.payload).includes(durableRequest.commentId)))) {
+            queuedCommentIdsFromWakePayload(receipt.payload).includes(durableChatRequest.commentId)))) {
         // The live inbound owner or a bound Retry may reconsider the same saved receipt.
         // The issue lock, live chat authority and execution holds below still
         // decide whether it can dispatch; this never creates another wake.
@@ -3629,7 +3632,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       const issuePostCommitActions: IssuePostCommitAction[] = [];
 
       return wakeQueue.admitIssueWake(
-        { companyId: agent.companyId, issueId, durableChatRequest: durableRequest },
+        { companyId: agent.companyId, issueId, durableChatRequest },
         async (tx, { lockedIssue, lockIssue, prepareRecovery }) => {
           if (executionWaitRequestId) {
             const [pending] = await tx.select().from(agentWakeupRequests).where(and(
@@ -4158,7 +4161,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             queuedCommentInterruptId: opts.queuedCommentInterruptId,
             queuedCommentRequestId: opts.queuedCommentRequestId,
             taskRetryRequestId: opts.taskRetryRequestId,
-            ...(durableRequest?.resumeDeferred && !failedChatRetry ? { durableChatRequest: durableRequest } : {}),
+            ...(durableChatRequest?.resumeDeferred && !failedChatRetry ? { durableChatRequest } : {}),
             interactionPayload: payload,
             reconciliation: reconciledSourceRunId && reconciledRecoveryActionId ? {
               sourceRunId: reconciledSourceRunId, actionId: reconciledRecoveryActionId,

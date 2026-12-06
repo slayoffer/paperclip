@@ -38,7 +38,7 @@ import { issueThreadInteractionService } from "../../issue-thread-interactions.j
 
 import type { EndpointRecord } from "../runtime-types.js";
 import type { ActionEvent } from "chat";
-import { nativeTelegramConfirmation } from "../../chat-interaction-publications.js";
+import { nativeChatConfirmation } from "../../chat-interaction-publications.js";
 type TelegramConfirmationInput = {
   record: EndpointRecord;
   event: ChatSdkCallbackEvent<ActionEvent>;
@@ -64,7 +64,7 @@ export function createTelegramConfirmationActions(db: Db, options: TelegramConfi
 
     if (
       event.provider !== "telegram" ||
-      !nativeTelegramConfirmation(interaction)
+      !nativeChatConfirmation(interaction)
     ) {
       return deny(safelyKnown);
     }
@@ -381,7 +381,7 @@ export function createTelegramConfirmationActions(db: Db, options: TelegramConfi
     if (
       !interaction ||
       interaction.kind !== "request_confirmation" ||
-      !nativeTelegramConfirmation(interaction)
+      !nativeChatConfirmation(interaction)
     ) {
       await db
         .update(chatActions)

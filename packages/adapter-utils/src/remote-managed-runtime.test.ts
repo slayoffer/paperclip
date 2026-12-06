@@ -237,7 +237,7 @@ describe("remote managed runtime", () => {
     await writeFile(path.join(homeDir, "auth.json"), '{"token":"host"}\n', "utf8");
 
     const order: string[] = [];
-    vi.mocked(runSshCommand).mockImplementation(async (_spec: unknown, command: string) => {
+    vi.mocked(runSshCommand).mockImplementation(async (_spec: unknown, command = "") => {
       if (!command.startsWith("set -eu")) order.push(command.startsWith("rm -rf") ? "remove" : "read");
       return { stdout: Buffer.from('{"token":"remote"}\n').toString("base64"), stderr: "" };
     });
@@ -294,7 +294,7 @@ describe("remote managed runtime", () => {
   });
 
   it("does not fail the restore when the per-run folder cannot be removed", async () => {
-    vi.mocked(runSshCommand).mockImplementation(async (_spec: unknown, command: string) => {
+    vi.mocked(runSshCommand).mockImplementation(async (_spec: unknown, command = "") => {
       if (command.startsWith("rm -rf")) throw new Error("ssh dropped");
       return { stdout: "", stderr: "" };
     });

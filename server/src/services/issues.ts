@@ -9659,7 +9659,7 @@ export function issueService(db: Db) {
     getDependencyReadiness: async (
       issueId: string,
       dbOrTx: any = db,
-      options: { lockSources?: boolean } = {},
+      options: { lockSources?: boolean } | string[] = {},
     ) => {
       const issue = await dbOrTx
         .select({ id: issues.id, companyId: issues.companyId })
@@ -9669,11 +9669,12 @@ export function issueService(db: Db) {
           (rows: Array<{ id: string; companyId: string }>) => rows[0] ?? null,
         );
       if (!issue) throw notFound("Issue not found");
+      const blockerIssueIds = Array.isArray(options) ? options : undefined;
       const readiness = await listIssueDependencyReadinessMap(
         dbOrTx,
         issue.companyId,
         [issueId],
-        options.lockSources,
+        blockerIssueIds ? { issueId, blockerIssueIds } : undefined,
       );
       return readiness.get(issueId) ?? createIssueDependencyReadiness(issueId);
     },

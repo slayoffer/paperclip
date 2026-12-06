@@ -356,7 +356,7 @@ export async function selectHeartbeatEnvironment(db: Db, input: HeartbeatEnviron
     // Validate availability before any workspace or shared binding changes.
     await envOrchestrator?.resolveEnvironment({
       companyId: agent.companyId,
-      selectedEnvironmentId,
+      selectedEnvironmentId: selectedEnvironmentId ?? localEnvironment.id,
       localEnvironmentId: localEnvironment.id,
     });
   }

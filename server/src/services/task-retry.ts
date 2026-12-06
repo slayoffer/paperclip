@@ -1,4 +1,5 @@
 import { canActorRetryConversation } from "../lib/conversation-wake-policy.js";
+import { instanceSettingsService } from "./instance-settings.js";
 import { notifyStrandedAgentStatus } from "./live-run-recovery-notifications.js";
 import { notifyExternalConversationSettlement } from "./external-conversation-settlement-notifications.js";
 import { writeExecutionControl } from "./execution-control-notifications.js";
@@ -46,8 +47,30 @@ export async function taskRetryMutationAllowed(db: Db, input: {
 export function assertTaskRetryConversationAllowed(
   issue: { conversationAgentId?: string | null; conversationUserId?: string | null },
   actorId: string,
-) {
-  if (!canActorRetryConversation(issue, actorId)) throw forbidden("Only the conversation owner can retry a chat run");
+): void;
+export function assertTaskRetryConversationAllowed(
+  db: Db,
+  issue: { conversationAgentId?: string | null; conversationUserId?: string | null },
+  actorId: string,
+): Promise<void>;
+export function assertTaskRetryConversationAllowed(
+  first: Db | { conversationAgentId?: string | null; conversationUserId?: string | null },
+  second: { conversationAgentId?: string | null; conversationUserId?: string | null } | string,
+  third?: string,
+): void | Promise<void> {
+  if (third === undefined) {
+    const issue = first as { conversationAgentId?: string | null; conversationUserId?: string | null };
+    const actorId = second as string;
+    if (!canActorRetryConversation(issue, actorId)) throw forbidden("Only the conversation owner can retry a chat run");
+    return;
+  }
+  const db = first as Db;
+  const issue = second as { conversationAgentId?: string | null; conversationUserId?: string | null };
+  return (async () => {
+    if (!issue.conversationAgentId) return;
+    if (!(await instanceSettingsService(db).getExperimental()).enableAgentChat) throw notFound("Agent Chat is disabled");
+    if (issue.conversationUserId !== third) throw forbidden("Only the conversation owner can retry a chat run");
+  })();
 }
 
 const taskRetryIntentSchema = z.object({

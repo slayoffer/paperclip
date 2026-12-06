@@ -1,3 +1,4 @@
+import type { McpAppToolUi } from "@paperclipai/shared";
 import type { AgentToolDescriptor } from "./plugin-tool-dispatcher.js";
 import { summarizeToolValue } from "./tool-content-guards.js";
 
@@ -9,6 +10,7 @@ export type ToolGatewayProviderType =
   | "mcp_local_stdio"
   | "paperclip_self"
   | "paperclip_plugin"
+  | "paperclip_plugin_connection"
   | "paperclip_virtual"
   | "paperclip_github_chat"
   | "paperclip_slack_chat"
@@ -27,6 +29,7 @@ export interface ConnectedMcpGatewayMetadata {
   inputSchema: Record<string, unknown>;
   outputSchema: Record<string, unknown> | null;
   annotations: Record<string, unknown>;
+  ui?: McpAppToolUi | null;
   risk: {
     level: string;
     isReadOnly: boolean;

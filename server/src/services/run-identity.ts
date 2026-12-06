@@ -83,6 +83,7 @@ const runIdentityColumns = {
   nativeIssueId: heartbeatRuns.nativeIssueId, issueId: heartbeatRuns.issueId,
   runtimeMode: heartbeatRuns.runtimeMode,
   runnerProfileJson: heartbeatRuns.runnerProfileJson,
+  retryOfRunId: heartbeatRuns.retryOfRunId,
   contextSnapshot: heartbeatRuns.contextSnapshot,
 };
 
@@ -303,7 +304,7 @@ export async function initializeRunIdentity(
     const parentRunId = retryRunId ?? input.parentRunId;
     const [parent] = parentRunId
       ? await tx
-          .select({ activeIdentityContextId: heartbeatRuns.activeIdentityContextId })
+          .select({ activeIdentityContextId: heartbeatRuns.activeIdentityContextId, responsibleUserId: heartbeatRuns.responsibleUserId })
           .from(heartbeatRuns)
           .where(
             and(

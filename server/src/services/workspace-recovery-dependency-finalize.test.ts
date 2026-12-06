@@ -84,7 +84,7 @@ describe("dependency readiness after a done child's work is recovered", () => {
 
     const enqueueWakeup = vi.fn(async () => ({ id: randomUUID() }) as never);
     const result = await recoveryService(db, { enqueueWakeup }).reconcileResolvedDependencyWakeBackstop({
-      companyId: f.companyId, issueId: parent.id });
+      companyId: f.companyId, blockerIssueId: parent.id });
     expect(result).toMatchObject({ selfBlockedSkipped: 0, healed: 1 });
     expect(enqueueWakeup).toHaveBeenCalledWith(child.assigneeAgentId, expect.objectContaining({
       reason: "issue_blockers_resolved", payload: expect.objectContaining({ issueId: parent.id }) }));

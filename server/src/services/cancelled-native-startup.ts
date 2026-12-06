@@ -182,7 +182,7 @@ export async function isInterruptedNativePreparation(db: Db, run: Run): Promise<
 /** Close only this controller's unused budget-stopped bootstrap, after cleanup. */
 export async function settleBudgetStoppedNativeStartup(
   db: Db, identity: { id: string; companyId: string }, recovery?: NativeRestartRecoveryClaim,
-): Promise<Run | null> {
+): Promise<typeof heartbeatRuns.$inferSelect | null> {
   return db.transaction(async tx => {
     const [coordinator] = await tx.select().from(nativeRunFinalizations).where(and(
       eq(nativeRunFinalizations.companyId, identity.companyId), eq(nativeRunFinalizations.runId, identity.id),

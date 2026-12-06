@@ -6,6 +6,7 @@ import { oauthConfig } from "./oauth/metadata.js";
 import { remoteEndpoint } from "./connection-methods.js";
 import type { Db } from "@paperclipai/db";
 import { connectionGrants, toolConnections } from "@paperclipai/db";
+import { and, eq } from "drizzle-orm";
 import { badRequest, HttpError, unprocessable } from "../../errors.js";
 import { parseRemoteHttpEndpoint } from "../remote-http-endpoint-guard.js";
 import { REMOTE_URL_SECRET_CONFIG_PATH, remoteUrlCredentialMatchesPublicUrl } from "../remote-url-credentials.js";

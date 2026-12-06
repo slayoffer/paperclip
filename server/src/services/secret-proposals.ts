@@ -965,6 +965,7 @@ export function createSecretProposalsService(db: Db) {
     for (const row of pending) {
       try {
         await transition(companyId, row.id, "rejected", {
+          via: null,
           resolvedByUserId: input.resolvedByUserId ?? null,
           reason: input.reason,
         });

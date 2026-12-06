@@ -12,6 +12,7 @@ type DispatchFields = "startedAt" | "runtimeModeResolvedAt" | "processPid" | "pr
 
 const staleDispatchReconciliationExemptions = {
   issue_not_found: true,
+  issue_owner_parked: true,
   issue_not_in_progress: true,
   issue_assignee_changed: true,
   issue_waiting_for_response: true,

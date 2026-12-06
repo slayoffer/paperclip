@@ -4,7 +4,7 @@ import { SSH_WORKSPACE_EXCLUDES } from "./ssh-workspace-excludes.js";
 import { createSshWorkspaceSyncPolicy } from "./ssh-workspace-policy.js";
 import { sshRuntimeIsolationScript } from "./ssh-runtime-isolation.js";
 import { linkSshProviderSessionScript, sshProviderSessionDirectories } from "./ssh-provider-sessions.js";
-import { GIT_ARCHIVE_EXCLUDES, PROJECT_REPOSITORIES_DIR } from "./git-workspace-sync.js";
+import { GIT_ARCHIVE_EXCLUDES, listProjectRepositoryStagingPaths, PROJECT_REPOSITORIES_DIR } from "./git-workspace-sync.js";
 import {
   type SshRemoteExecutionSpec,
   prepareWorkspaceForSshExecution,
@@ -215,6 +215,9 @@ async function prepareRemoteManagedRuntimeInner(input: {
       })
     : null;
   const projectRepositories = preparedWorkspace?.repositories ?? [];
+  // The fork's prepareWorkspaceForSshExecution does not expose the staging
+  // paths; compute them directly, as upstream's ssh transport does.
+  const workspaceExcludedPaths = preparedWorkspace ? await listProjectRepositoryStagingPaths(input.workspaceLocalDir) : [];
   const baselineSnapshot = preparedWorkspace
     ? await timeWorkspaceStep(input.onProgress, "Workspace baseline", () => captureSshWorkspaceSnapshot(input.workspaceLocalDir, {
         ignoredPaths: syncPolicy?.excluded.get(input.workspaceLocalDir),
@@ -223,10 +226,11 @@ async function prepareRemoteManagedRuntimeInner(input: {
               ...GIT_ARCHIVE_EXCLUDES,
               ...SSH_WORKSPACE_EXCLUDES,
               ".paperclip-runtime",
-              ...(projectRepositories.length > 0 ? [PROJECT_REPOSITORIES_DIR] : preparedWorkspace.excludedPaths ?? []),
+              ...(projectRepositories.length > 0 ? [PROJECT_REPOSITORIES_DIR] : workspaceExcludedPaths),
             ]
-          : [".paperclip-runtime", ...(preparedWorkspace.excludedPaths ?? []), ...(input.workspaceFileMode === "all" ? input.workspaceExclude ?? [] : [])],
-      })    : null;
+          : [".paperclip-runtime", ...workspaceExcludedPaths, ...(input.workspaceFileMode === "all" ? input.workspaceExclude ?? [] : [])],
+      }))
+    : null;
   const repositoryBaselines: Array<{ path: string; baselineSnapshot: DirectorySnapshot }> = [];
   for (const repository of projectRepositories) {
     repositoryBaselines.push({

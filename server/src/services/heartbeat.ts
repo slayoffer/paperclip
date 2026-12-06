@@ -94,7 +94,7 @@ import {
   formatIssueIdentifierLink,
 } from "./heartbeat/scheduling.js";
 import { canApplyTaskWorkspaceSelectionAtAdmission, taskWorkspaceRuntimeSelectionEnabled } from "./execution-workspace-policy.js";
-import { agentExecutionStopBlocker } from "./agent-execution-stop.js";
+import { agentExecutionStopBlocker, agentExecutionsHaveStopped } from "./agent-execution-stop.js";
 import {
   cancelHeartbeatNativeRun,
   terminateHeartbeatRunProcess,
@@ -3401,7 +3401,7 @@ export function heartbeatService(
         })
         .where(eq(heartbeatRuns.id, run.id));
       if (ownerSession) {
-        if (!["local", "ssh"].includes(selectedEnvironment.driver)) {
+        if (!["local", "ssh"].includes(selectedEnvironment?.driver ?? "")) {
           throw new Error("Owner sessions require a local or SSH environment");
         }
         const previousOwnerRun = taskSession?.lastRunId
@@ -3625,7 +3625,7 @@ export function heartbeatService(
           message: "run started",
         }));
 
-        const { currentUserRedactionOptions, appendIdentityRedactedLog, onLog, onPersistedNativeLog, onAdapterMeta, onAdapterEvent } =
+        const { currentUserRedactionOptions, appendIdentityRedactedLog, onLog, onPersistedNativeLog, onAdapterMeta, onAdapterEvent: appendAdapterEvent } =
           await timePreparation("run_output", () => runOutput.begin(currentRun));
         const onAdapterEvent = async (event: AdapterRuntimeEvent) => {
           // Persist raw session parameters before run-output redacts the event.

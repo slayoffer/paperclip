@@ -99,7 +99,7 @@ import { pluginAppCatalogFor } from "./plugin-app-catalog.js";
 import { findPluginWorkerUnavailableError } from "./plugin-worker-unavailable-error.js";
 import { inferToolRisk } from "./tool-risk-inference.js";
 import { executePluginConnectionTool as executePluginConnectionWorkerTool, pluginCatalogEntryCurrent, pluginConnectionIdentity, pluginConnectionToolTimeoutMs, PLUGIN_CONNECTOR_UNAVAILABLE_CODE } from "./plugin-connector-runtime.js";
-import { requestConfirmationPayloadSchema } from "@paperclipai/shared";
+import { requestConfirmationPayloadSchema, type RequestConfirmationCustomTarget, type RequestConfirmationPayload } from "@paperclipai/shared";
 import { instanceSettingsService } from "./instance-settings.js";
 import { redactSensitiveText } from "../redaction.js";
 import { collectSensitiveStringValues } from "../middleware/redact-sensitive.js";
@@ -198,7 +198,7 @@ import type {
 } from "./plugin-tool-dispatcher.js";
 import { logActivity, publishActivity, type ActivityPublication, type LogActivityInput } from "./activity-log.js";
 import { secretService } from "./secrets.js";
-import { connectionGrantCredentialRef as grantRefForCredential, resolveConnectionGrantSecret } from "./connection-credentials.js";
+import { connectionGrantCredentialRef, resolveConnectionGrantSecret } from "./connection-credentials.js";
 import { railwayCommandBudgetMs, createRailwayClient, isRailwayConnection, isRailwayEndpoint, isRailwayToolBlocked, normalizeRailwayToolName, RAILWAY_API_URL, RAILWAY_TOOL_PREFIX, RailwayError } from "./railway.js";
 import { RAILWAY_SSH_SECRET_PATH, runRailwaySshCommand } from "./railway-ssh.js";
 import { saveMcpNegotiation } from "./tool-access/mcp-protocol-config.js";
@@ -4148,7 +4148,7 @@ export function createToolGatewayService(
     return { headers, summary };
   }
 
-  const markRemoteConnectionHealth = (
+  const markRemoteConnectionHealth = async (
     connection: typeof toolConnections.$inferSelect,
     status: "ok" | "error" | "missing_secret" | "degraded",
     message: string | null,
@@ -4887,6 +4887,13 @@ export function createToolGatewayService(
       .limit(1);
     const href = `/${company?.issuePrefix ?? ""}/apps/${connection.id}/permissions`;
     const idempotencyKey = `connection-authorization:${connection.id}:${userId}`;
+    const target: RequestConfirmationCustomTarget = {
+      type: "custom",
+      key: `connection-authorization:${createHash("sha256").update(idempotencyKey).digest("hex")}`,
+      revisionId: connection.updatedAt.toISOString(),
+      label: `Connect ${connection.name}`.slice(0, 120),
+      href,
+    };
     const payload = requestConfirmationPayloadSchema.parse({
       version: 1 as const,
       prompt:
@@ -4902,13 +4909,7 @@ export function createToolGatewayService(
         grantKind === "organization"
           ? "Vercel Connect reports that the shared organization identity needs authorization."
           : "This run needs your personal authorization. Paperclip will not use another user's identity.",
-      target: {
-        type: "custom" as const,
-        key: `connection-authorization:${createHash("sha256").update(idempotencyKey).digest("hex")}`,
-        revisionId: connection.updatedAt.toISOString(),
-        label: `Connect ${connection.name}`.slice(0, 120),
-        href,
-      },
+      target,
     });
     const issueId = session.issueId;
     await db.transaction((tx) => requestConnectionAuthorizationCard(tx, {
@@ -4927,7 +4928,7 @@ export function createToolGatewayService(
           : "Personal authorization is required before this run can continue.",
       createdByAgentId: session.agentId,
       addresseeUserId: userId,
-      payload,
+      payload: { ...payload, target },
     }));
   }
 
@@ -8083,7 +8084,7 @@ export function createToolGatewayService(
       const sendForNegotiation = (init: RequestInit) =>
         dispatchRemote(endpoint, { ...init, redirect: "manual", signal: controller.signal });
       let requestHeaders = headers;
-
+      const knownVersion = knownMcpProtocolVersion(eraKey);
       if (isModernMcpProtocolVersion(knownVersion)) {
         requestHeaders = { ...headers, "MCP-Protocol-Version": knownVersion };
       } else if (connectionRequiresMcpSession(connection)) {
@@ -8110,6 +8111,7 @@ export function createToolGatewayService(
         const sessionId = new Headers(requestHeaders).get("mcp-session-id");
         if (sessionId) mcpSession = { scope, headers, sessionId };
 
+        const negotiated = mcpProtocolVersionOf(requestHeaders);
         if (isModernMcpProtocolVersion(negotiated)) await persistMcpProtocolVersion(connection, negotiated);
       }
       // The server's "try again" state from the previous identical call, if any.

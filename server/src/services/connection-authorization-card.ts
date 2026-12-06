@@ -1,6 +1,6 @@
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { interactionResolutionOutbox, issues, issueThreadInteractions, type Db } from "@paperclipai/db";
-import type { RequestConfirmationPayload } from "@paperclipai/shared";
+import type { RequestConfirmationCustomTarget, RequestConfirmationPayload } from "@paperclipai/shared";
 import { notFound } from "../errors.js";
 
 type CardInput = Pick<typeof issueThreadInteractions.$inferInsert,
@@ -9,7 +9,7 @@ type CardInput = Pick<typeof issueThreadInteractions.$inferInsert,
   connectionId: string;
   addresseeUserId: string;
   continuationPolicy?: "wake_assignee";
-  payload: RequestConfirmationPayload & { target: NonNullable<RequestConfirmationPayload["target"]> };
+  payload: RequestConfirmationPayload & { target: RequestConfirmationCustomTarget };
 };
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
