@@ -38,7 +38,7 @@ export type {
 } from "./sandbox-managed-runtime.js";
 import {
   createCommandManagedSandboxCallbackBridgeQueueClient,
-  DEFAULT_BRIDGE_MAX_LIFETIME_MS,
+  resolveBridgeLifetimeMs,
   createSandboxCallbackBridgeAsset,
   createSandboxCallbackBridgeToken,
   DEFAULT_SANDBOX_CALLBACK_BRIDGE_MAX_BODY_BYTES,
@@ -4687,7 +4687,7 @@ export async function startAdapterExecutionTargetPaperclipBridge(input: {
         PAPERCLIP_BRIDGE_PORT: String(assignedPort),
         PAPERCLIP_BRIDGE_NONCE: nonce,
         PAPERCLIP_BRIDGE_MAX_BODY_BYTES: String(maxBodyBytes),
-        PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: String(DEFAULT_BRIDGE_MAX_LIFETIME_MS),
+        PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: String(resolveBridgeLifetimeMs()),
       };
       const command = buildDuplexGatewayLaunchArgv({
         shellCommand,

@@ -357,17 +357,27 @@ export function sandboxCallbackBridgeDirectories(rootDir: string): SandboxCallba
   };
 }
 
-export function resolveBridgeLifetimeMs(override?: number | null): number {
-  const envRaw = (process.env.PAPERCLIP_BRIDGE_MAX_LIFETIME_MS || "").trim();
-  const raw = override ?? (envRaw.length > 0 ? Number(envRaw) : undefined);
-  if (raw === undefined || raw === null || Number.isNaN(raw)) return DEFAULT_BRIDGE_MAX_LIFETIME_MS;
-  // Zero disables expiry downstream; a fractional or sub-second override must
-  // never truncate into that state.
-  const value = Math.trunc(raw);
-  if (!Number.isFinite(value) || value < 1000) {
-    throw new Error("Invalid PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: expected an integer of at least 1000 ms");
+export function parseBridgeLifetime(label: string, raw: number | string): number {
+  const text = typeof raw === "number" ? String(raw) : raw;
+  // Strict integer text only: "1e100", "1200.9" and "typo" are errors, not
+  // values to round or default.
+  if (typeof raw === "number" ? !Number.isInteger(raw) : !/^\d+$/.test(text)) {
+    throw new Error(`Invalid ${label}: expected an integer number of milliseconds, got ${text}`);
+  }
+  const value = typeof raw === "number" ? raw : Number(text);
+  if (!Number.isFinite(value) || value < 1000 || value > 30 * 24 * 60 * 60 * 1000) {
+    throw new Error(`Invalid ${label}: expected an integer between 1000 ms and 30 days, got ${text}`);
   }
   return value;
+}
+
+export function resolveBridgeLifetimeMs(override?: number | null): number {
+  const envRaw = (process.env.PAPERCLIP_BRIDGE_MAX_LIFETIME_MS || "").trim();
+  if (override === undefined || override === null) {
+    if (envRaw.length === 0) return DEFAULT_BRIDGE_MAX_LIFETIME_MS;
+    return parseBridgeLifetime("PAPERCLIP_BRIDGE_MAX_LIFETIME_MS", envRaw);
+  }
+  return parseBridgeLifetime("maxLifetimeMs", override);
 }
 
 export function buildSandboxCallbackBridgeEnv(input: {
@@ -1553,8 +1563,11 @@ export async function startSandboxCallbackBridgeWorker(input: {
           continue;
         }
         for (const fileName of actionableFileNames) {
-          if (Date.now() - workerStartedAt >= workerMaxLifetimeMs) break;
           if (stopping && Date.now() >= stopDeadline) break;
+          // The worker's lifetime is part of every request deadline: a read that
+          // started before the cap cannot finish after it into a mutation.
+          const remainingLifetimeMs = workerMaxLifetimeMs - (Date.now() - workerStartedAt);
+          if (remainingLifetimeMs <= 0) break;
           inFlight += 1;
           try {
             // A request is run-time work, not startup work. Wrap it in a
@@ -1579,7 +1592,7 @@ export async function startSandboxCallbackBridgeWorker(input: {
               () => {
                 lastProgressAt = Date.now();
               },
-              requestTimeoutMs,
+              Math.min(requestTimeoutMs, remainingLifetimeMs),
               (error) => {
                 const guard = inFlightRequestGuards.get(fileName);
                 if (!guard) return;
@@ -2144,11 +2157,14 @@ const maxBodyBytes = Number(process.env.PAPERCLIP_BRIDGE_MAX_BODY_BYTES || "${DE
 const maxLifetimeMs = (() => {
   const raw = (process.env.PAPERCLIP_BRIDGE_MAX_LIFETIME_MS || "").trim();
   if (raw.length === 0) return ${DEFAULT_BRIDGE_MAX_LIFETIME_MS};
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed < 1000) {
-    throw new Error("Invalid PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: expected an integer of at least 1000 ms, got " + raw);
+  if (!/^\\d+$/.test(raw)) {
+    throw new Error("Invalid PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: expected an integer number of milliseconds, got " + raw);
   }
-  return Math.trunc(parsed);
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1000 || parsed > 30 * 24 * 60 * 60 * 1000) {
+    throw new Error("Invalid PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: expected an integer between 1000 ms and 30 days, got " + raw);
+  }
+  return parsed;
 })();
 // The header allowlist. Both the file gateway and the http2 gateway strip an
 // inbound request to these headers before they forward it. One copy serves both
@@ -2375,8 +2391,9 @@ function runHttp2Gateway() {
 
   // The duplex gateway serves a live channel, so its lifetime is bounded here
   // too: an orphaned session must not accept work past the cap.
+  const h2StartedAtRef = { current: Date.now() };
   if (maxLifetimeMs > 0) {
-    const h2StartedAt = Date.now();
+    const h2StartedAt = h2StartedAtRef.current;
     const h2LifetimeTimer = setInterval(() => {
       if (Date.now() - h2StartedAt < maxLifetimeMs) return;
       diag("lifetime cap reached; exiting");
@@ -2469,6 +2486,10 @@ function runHttp2Gateway() {
     // deadline timeout all reach the same finally.
     let releaseBodyReservation = null;
     try {
+      if (maxLifetimeMs > 0 && Date.now() - h2StartedAtRef.current >= maxLifetimeMs) {
+        writeJsonResponse(res, 503, { error: "Bridge lifetime expired." });
+        return;
+      }
       const receivedToken = readBridgeToken(req);
       if (!tokensMatch(receivedToken)) {
         writeJsonResponse(res, 401, { error: "Invalid bridge token." });

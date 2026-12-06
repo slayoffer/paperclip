@@ -119,6 +119,10 @@ async function runFileGateway() {
       // incoming byte buffers. Capacity rejection precedes dispatch, hence 503.
       const { body: requestBody, release } = await readBodyBytes(req);
       releaseBodyReservation = release;
+      if (maxLifetimeMs > 0 && Date.now() - startedAt >= maxLifetimeMs) {
+        writeJsonResponse(res, 503, { error: "Bridge lifetime expired." });
+        return;
+      }
       const reserveBytes = 4 * sandboxBridgeEnvelopeLimit(requestBody.length);
       if (!processBodyLedger.reserve(reserveBytes)) throw new BridgeProcessCapacityError();
       envelopeReservation = reserveBytes;
