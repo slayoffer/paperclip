@@ -32,6 +32,16 @@ export function claimedAdapterType(run: Pick<typeof heartbeatRuns.$inferSelect, 
   return typeof dispatch?.adapterType === "string" ? dispatch.adapterType : null;
 }
 
+/**
+ * The columns the stop-proof checks read (perf: see agentExecutionsHaveStopped). Selecting only these keeps every
+ * result_json blob out of the scan for runs that do not need it.
+ */
+export type HeartbeatRunStopEvidence = Pick<typeof heartbeatRuns.$inferSelect,
+  "id" | "companyId" | "status" | "finishedAt" | "processPid" | "processGroupId" | "processStartedAt" |
+  "startedAt" | "sessionIdAfter" | "runtimeMode" | "runtimeModeResolvedAt" | "executionStage" |
+  "nativeIssueId" | "nativeSessionId" | "errorCode" | "controllerBootId" | "controllerLeaseExpiresAt" |
+  "runnerProfileJson" | "resultJson">;
+
 function conversationRunPredicate() {
   return or(
     inArray(sql`${heartbeatRuns.runnerProfileJson}->'adapterDispatch'->>'adapterType'`, [...CONVERSATION_ADAPTER_TYPES]),
@@ -47,7 +57,7 @@ function conversationRunPredicate() {
 }
 
 /** Recovery must not infer the old adapter from the agent's mutable settings. */
-export async function historicalAdapterType(db: Db, run: typeof heartbeatRuns.$inferSelect): Promise<string | null> {
+export async function historicalAdapterType(db: Db, run: HeartbeatRunStopEvidence): Promise<string | null> {
   const selected = claimedAdapterType(run);
   if (selected) return selected;
   const [invocation] = await db.select({ payload: heartbeatRunEvents.payload }).from(heartbeatRunEvents)
@@ -58,7 +68,7 @@ export async function historicalAdapterType(db: Db, run: typeof heartbeatRuns.$i
   return typeof adapterType === "string" ? adapterType : null;
 }
 
-export async function runUsedConversationAdapter(db: Db, run: typeof heartbeatRuns.$inferSelect): Promise<boolean> {
+export async function runUsedConversationAdapter(db: Db, run: HeartbeatRunStopEvidence): Promise<boolean> {
   if (requiresRestartReconciliation(run.resultJson)) return false;
   if (run.resultJson?.workspaceRestoreFailure === "restore_unsafe_archive" || hasRequiredWorkspaceRecovery(run.resultJson)) return false;
   if (hasConversationContinuationPolicy(run.resultJson)) return true;

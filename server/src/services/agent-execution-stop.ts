@@ -1,10 +1,37 @@
 import { readProcessStartedAt } from "./hot-restart.js";
-import { runUsedConversationAdapter } from "./conversation-continuation.js";
+import { runUsedConversationAdapter, type HeartbeatRunStopEvidence } from "./conversation-continuation.js";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
 import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
 import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
 import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
+
+/**
+ * The columns the stop proof reads. result_json detoasts only for cancelled runs: the CASE keeps that blob out of
+ * the scan for every other row, in one snapshot and one query (perf: a full-row select over an agent's 1,889 runs
+ * read 492 MB, result_json alone 448 MB, at 30-37 s per stop check; SYNA-5295 follow-up).
+ */
+const stopEvidenceColumns = {
+  id: heartbeatRuns.id,
+  companyId: heartbeatRuns.companyId,
+  status: heartbeatRuns.status,
+  finishedAt: heartbeatRuns.finishedAt,
+  controllerLeaseExpiresAt: heartbeatRuns.controllerLeaseExpiresAt,
+  processPid: heartbeatRuns.processPid,
+  processGroupId: heartbeatRuns.processGroupId,
+  processStartedAt: heartbeatRuns.processStartedAt,
+  startedAt: heartbeatRuns.startedAt,
+  runtimeMode: heartbeatRuns.runtimeMode,
+  executionStage: heartbeatRuns.executionStage,
+  sessionIdAfter: heartbeatRuns.sessionIdAfter,
+  runtimeModeResolvedAt: heartbeatRuns.runtimeModeResolvedAt,
+  nativeIssueId: heartbeatRuns.nativeIssueId,
+  nativeSessionId: heartbeatRuns.nativeSessionId,
+  errorCode: heartbeatRuns.errorCode,
+  controllerBootId: heartbeatRuns.controllerBootId,
+  runnerProfileJson: heartbeatRuns.runnerProfileJson,
+  resultJson: sql<Record<string, unknown> | null>`case when ${heartbeatRuns.status} = 'cancelled' then ${heartbeatRuns.resultJson} else null end`,
+} as const;
 
 /** Cancellation changes admission. Process and lease evidence controls cleanup.
  * A pause proves the stop of what it cancelled: a cancel that ended before
@@ -13,7 +40,8 @@ import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
 export async function agentExecutionsHaveStopped(db: Db, agentIds: string[], options: { historyBefore?: Date | null } = {}) {
   if (!agentIds.length) return true;
   const history = (at: Date | null | undefined) => Boolean(options.historyBefore && at && at < options.historyBefore);
-  const runs = await db.select().from(heartbeatRuns).where(inArray(heartbeatRuns.agentId, agentIds));
+  const runs: HeartbeatRunStopEvidence[] = await db.select(stopEvidenceColumns).from(heartbeatRuns)
+    .where(inArray(heartbeatRuns.agentId, agentIds));
   const runIds = db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(inArray(heartbeatRuns.agentId, agentIds));
   const leases = await db.select().from(environmentLeases).where(or(
     inArray(environmentLeases.heartbeatRunId, runIds),
