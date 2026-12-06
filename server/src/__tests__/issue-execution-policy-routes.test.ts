@@ -778,62 +778,71 @@ describe("issue execution policy routes", () => {
     );
   });
 
-  it("allows an agent-authored in_review transition with a scheduled monitor", async () => {
-    const monitorAt = new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString();
-    const issue = {
-      id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      companyId: "company-1",
-      status: "todo",
-      assigneeAgentId: "33333333-3333-4333-8333-333333333333",
-      assigneeUserId: null,
-      createdByUserId: "local-board",
-      identifier: "PAP-1006",
-      title: "External review monitor",
-      executionPolicy: null,
-      executionState: null,
-      monitorAttemptCount: 0,
-      monitorNextCheckAt: null,
-      monitorLastTriggeredAt: null,
-      monitorNotes: null,
-      monitorScheduledBy: null,
-    };
-    mockIssueService.getById.mockResolvedValue(issue);
-    mockIssueService.update.mockImplementation(async (_id: string, patch: Record<string, unknown>) => ({
-      ...issue,
-      ...patch,
-      updatedAt: new Date(),
-    }));
+  // Two cases so the clamp itself is tested, not just the pass-through: a time INSIDE the route's
+  // two-hour minimum must be stored as now+2h, and a time beyond it unchanged. Removing the clamp
+  // fails the first case (SYNA-5825; independent review P1 on #141).
+  for (const c of [
+    { label: "beyond the minimum is stored unchanged", offsetMs: 3 * 60 * 60 * 1000, clamp: false },
+    { label: "inside the minimum is stored as the clamped floor", offsetMs: 30 * 60 * 1000, clamp: true },
+  ]) {
+    it(`allows an agent-authored in_review transition with a scheduled monitor (${c.label})`, async () => {
+      const requestedAt = new Date(Date.now() + c.offsetMs);
+      const issue = {
+        id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        companyId: "company-1",
+        status: "todo",
+        assigneeAgentId: "33333333-3333-4333-8333-333333333333",
+        assigneeUserId: null,
+        createdByUserId: "local-board",
+        identifier: "PAP-1006",
+        title: "External review monitor",
+        executionPolicy: null,
+        executionState: null,
+        monitorAttemptCount: 0,
+        monitorNextCheckAt: null,
+        monitorLastTriggeredAt: null,
+        monitorNotes: null,
+        monitorScheduledBy: null,
+      };
+      mockIssueService.getById.mockResolvedValue(issue);
+      mockIssueService.update.mockImplementation(async (_id: string, patch: Record<string, unknown>) => ({
+        ...issue,
+        ...patch,
+        updatedAt: new Date(),
+      }));
 
-    const res = await request(await createApp({
-      type: "agent",
-      agentId: "33333333-3333-4333-8333-333333333333",
-      companyId: "company-1",
-      runId: "55555555-5555-4555-8555-555555555555",
-    }))
-      .patch("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
-      .send({
-        status: "in_review",
-        executionPolicy: {
-          monitor: {
-            // Beyond the route's two-hour minimum, so the saved value must equal it exactly; a
-            // pinned past date was clamped to now and turned this into a time bomb (SYNA-5825).
-            nextCheckAt: monitorAt,
-            scheduledBy: "assignee",
-            notes: "Wait for external QA report.",
+      const res = await request(await createApp({
+        type: "agent",
+        agentId: "33333333-3333-4333-8333-333333333333",
+        companyId: "company-1",
+        runId: "55555555-5555-4555-8555-555555555555",
+      }))
+        .patch("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        .send({
+          status: "in_review",
+          executionPolicy: {
+            monitor: {
+              nextCheckAt: requestedAt.toISOString(),
+              scheduledBy: "assignee",
+              notes: "Wait for external QA report.",
+            },
           },
-        },
-      });
+        });
 
-    expect(res.status).toBe(200);
-    expect(mockIssueService.update).toHaveBeenCalledWith(
-      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
-      expect.objectContaining({
-        status: "in_review",
-        monitorNextCheckAt: new Date(monitorAt),
-      }),
-      expect.anything(),
-    );
-  });
+      expect(res.status).toBe(200);
+      const patch = mockIssueService.update.mock.calls.at(-1)?.[1] as { monitorNextCheckAt?: Date };
+      expect(patch.monitorNextCheckAt).toBeInstanceOf(Date);
+      if (c.clamp) {
+        // MONITOR_MIN_INTERVAL_MS (2 h) from the route: a request inside it lands on the floor.
+        const floor = Date.now() + 2 * 60 * 60 * 1000;
+        const stored = (patch.monitorNextCheckAt as Date).getTime();
+        expect(stored).toBeGreaterThanOrEqual(floor - 5_000);
+        expect(stored).toBeLessThanOrEqual(floor + 60_000);
+      } else {
+        expect((patch.monitorNextCheckAt as Date).getTime()).toBe(requestedAt.getTime());
+      }
+    });
+  }
 
   it("allows board-authored in_review repair updates without a review path", async () => {
     const issue = {
