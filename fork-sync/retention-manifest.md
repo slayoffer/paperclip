@@ -1,6 +1,6 @@
 # Paperclip fork sync — retention manifest (SYNA-5676, replay onto v2026.1202.0)
 
-Status: DRAFT, revision 4. Per-change rows are filled as the replay proceeds; the five families and their
+Status: DRAFT, revision 5. Per-change rows are filled as the replay proceeds; the five families and their
 anchor commits are fixed here. Revision 1 adds the migration-ledger answer ("Migration ledger answer (T1)"). Review branch: `replay/paperclip-1202` (never numeric; cannot trigger
 `synthiq-image`, cannot be selected by the release watcher).
 
@@ -154,6 +154,25 @@ The replayed SSH transport has a named test set in `packages/adapter-utils`:
 produce the same transport choice; the ProxyCommand and stdin assertions are the oracle.
 
 ## T2 convergence (scratch Postgres, 2026-12-07)
+
+GATE HELD (revision 5): with `0509` in the journal, fresh install, pristine
+upgrade and the one-migration-behind copy reach the same catalog comparison
+with ZERO differing objects (fresh-missing 0 both ways; every upgraded-only
+object is pre-existing production). Ledger endpoints: 508 rows in all three;
+applied counts 508 / 49 / 50 (one-behind re-runs `0508` and `0509`).
+
+Watermark fact for the next reader: the newest applied entry by time is row
+id 466 (`0508_hot_enchantress`, hash 7e1d0898, when 1794299700672). Row id 468
+is NOT the newest — it is `0501_simple_sleeper` with an older when. Never use
+max(id) as the watermark.
+
+PERMANENT CONSTRAINT (both directions of a merge): a fork migration may not
+rely on `IF NOT EXISTS` over any object that can pre-exist in production. A
+silent no-op is the same failure as a silent pass. `0506` is the worked
+example; `0509` is the forward repair (DROP INDEX IF EXISTS + CREATE INDEX
+CONCURRENTLY, and it must be in the migrator's top-level-statements set or the
+transaction wrapper refuses CONCURRENTLY).
+
 
 Production schema + the real 459-row ledger restored into scratch Postgres 17;
 migrator = `pnpm --filter @paperclipai/db run migrate` from the replay tree.
