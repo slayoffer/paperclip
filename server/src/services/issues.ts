@@ -9661,6 +9661,11 @@ export function issueService(db: Db) {
       dbOrTx: any = db,
       options: { lockSources?: boolean } | string[] = {},
     ) => {
+      // The fork readiness module takes no row locks. Refuse the request
+      // instead of granting callers that believe they hold locks (SYNA-5676).
+      if (!Array.isArray(options) && options.lockSources) {
+        throw new Error("getDependencyReadiness does not support lockSources; remove the option (SYNA-5676 follow-up)");
+      }
       const issue = await dbOrTx
         .select({ id: issues.id, companyId: issues.companyId })
         .from(issues)

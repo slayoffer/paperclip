@@ -511,7 +511,7 @@ async function transferSshWorkspaceFiles(spec: SshRemoteExecutionSpec, direction
         const source = await fs.lstat(file.sourcePath);
         if (!source.isFile()) throw new Error("SSH archive source must be a regular file");
         const temporary = `${file.targetPath}.upload-${randomUUID()}`;
-        await streamLocalFileToSsh({ spec, localFile: file.sourcePath,
+        await streamLocalFileToSsh({ spec, localFile: file.sourcePath, timeoutMs,
           remoteScript: `umask 077; trap ${shellQuote(`rm -f ${shellQuote(temporary)}`)} EXIT; cat > ${shellQuote(temporary)} && mv -f ${shellQuote(temporary)} ${shellQuote(file.targetPath)}` });
         bytesTransferred += source.size;
       } else {

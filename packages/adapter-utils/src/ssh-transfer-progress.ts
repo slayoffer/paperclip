@@ -181,6 +181,7 @@ export async function streamLocalFileToSsh(input: {
   localFile: string;
   remoteScript: string;
   progress?: TransferProgress;
+  timeoutMs?: number;
 }): Promise<void> {
   const auth = await createSshAuthArgs(input.spec);
   const sshArgs = [
@@ -200,15 +201,19 @@ export async function streamLocalFileToSsh(input: {
 
     let sshStderr = "";
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
 
     const fail = (error: Error) => {
       if (settled) return;
       settled = true;
+      if (timer) clearTimeout(timer);
       source.destroy();
       input.progress?.counter.destroy();
       ssh.stdin?.destroy();
       void stopChildren().then(() => reject(error), reject);
     };
+
+    if (input.timeoutMs) timer = setTimeout(() => fail(new Error("SSH archive upload timed out")), input.timeoutMs);
 
     ssh.stderr?.on("data", (chunk) => {
       sshStderr += String(chunk);
@@ -231,7 +236,7 @@ export async function streamLocalFileToSsh(input: {
       }
       resolve();
     });
-  }).finally(auth.cleanup);
+  }).finally(async () => { await auth.cleanup(); });
 }
 
 export { streamSshToLocalFile } from "./ssh-download.js";

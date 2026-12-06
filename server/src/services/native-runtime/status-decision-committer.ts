@@ -1811,7 +1811,7 @@ export async function commitNativeStatusDecision(input: {
             issueId: input.issueId, runId: input.runId, executionState });
           const expectedGate = expected.retiredAutomaticReview.governanceGate;
           if (gate?.kind !== expectedGate?.kind || gate?.id !== expectedGate?.id) throw new NativeStatusRaceError();
-          const readiness = await issueService(tx as unknown as Db).getDependencyReadiness(input.issueId, tx, { lockSources: true });
+          const readiness = await issueService(tx as unknown as Db).getDependencyReadiness(input.issueId, tx);
           if ((readiness.unresolvedBlockerCount > 0) !== expected.retiredAutomaticReview.hasUnresolvedIssueBlockers) {
             throw new NativeStatusRaceError();
           }

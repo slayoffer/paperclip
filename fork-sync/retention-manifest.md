@@ -1,6 +1,6 @@
 # Paperclip fork sync — retention manifest (SYNA-5676, replay onto v2026.1202.0)
 
-Status: DRAFT, revision 2. Per-change rows are filled as the replay proceeds; the five families and their
+Status: DRAFT, revision 3. Per-change rows are filled as the replay proceeds; the five families and their
 anchor commits are fixed here. Revision 1 adds the migration-ledger answer ("Migration ledger answer (T1)"). Review branch: `replay/paperclip-1202` (never numeric; cannot trigger
 `synthiq-image`, cannot be selected by the release watcher).
 
@@ -133,14 +133,25 @@ Replay reconciliation notes worth the reviewer's attention:
 - The fork's split SSH modules received upstream 1202's transport features: `useHostAuth`,
   `tailscaleSocket`/`tailscaleIdentity` (ProxyCommand), the `stdinPrefix` spawn target (remote
   script travels on stdin) and `fileSync` syncIn/syncOut over the fork's stream helpers.
-- `getDependencyReadiness` accepts the base `lockSources` option but the fork readiness module does
-  not forward it; row locks from `status-decision-committer` are therefore not taken. Recorded as a
-  follow-up, not silently dropped.
+- `getDependencyReadiness` now REFUSES `lockSources`: the fork readiness module takes no row locks,
+  so a request for locks throws by name instead of being accepted without effect. The one caller
+  (`status-decision-committer`) passes no locks and proceeds on the fork's read paths. The missing
+  row locks are a recorded limitation (SYNA-5676 follow-up), not a silent acceptance.
 - `nativeTelegramConfirmation` takes upstream's `nativeChatConfirmation` name (identical
   implementation).
 - `restore_invalid_metadata` and its classifier branch were ported into the fork's
   `workspace-directory-lock.ts`; the replayed test and server consumers require it.
 - `issue_owner_parked` is exempt from the readiness staleness map like its peer codes.
+
+### SSH transport campaign item (condition of sign-off)
+
+The replayed SSH transport has a named test set in `packages/adapter-utils`:
+`src/ssh-auth.test.ts` (useHostAuth through parse and session identity),
+`src/ssh-tailscale.test.ts` (tailscaleSocket/tailscaleIdentity through parse and
+`buildSshSpawnTarget`, including the ProxyCommand shape and path/host validation),
+`src/ssh-command-managed.test.ts` (the `fileSync` runner option) and
+`src/ssh-fixture.test.ts` (the `stdinPrefix` spawn target end-to-end). Same inputs must
+produce the same transport choice; the ProxyCommand and stdin assertions are the oracle.
 
 ## Conflict policy
 

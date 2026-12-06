@@ -1,0 +1,112 @@
+
+[1m[30m[46m RUN [49m[39m[22m [36mv5.0.3 [39m[90m/repo/packages/adapter-utils[39m
+
+ [31m❯[39m src/ssh-command-managed.test.ts [2m([22m[2m12 tests[22m[2m | [22m[31m1 failed[39m[2m)[22m[33m 5483[2mms[22m[39m
+   [31m❯[39m SSH command-managed argv [2m(12)[22m
+     [32m✓[39m opts into bounded streaming archive transfer without changing ordinary SSH runners[32m 242[2mms[22m[39m
+     [32m✓[39m refuses unsupported directory and post-upload operations before transfer[32m 2[2mms[22m[39m
+[31m     [31m×[31m terminates a stalled archive upload at its bounded deadline[39m[33m 5008[2mms[22m[39m
+     [32m✓[39m decodes with BSD-compatible flags and preserves stdin through spawn[32m 36[2mms[22m[39m
+     [32m✓[39m decodes with BSD-compatible flags and preserves stdin through command[32m 33[2mms[22m[39m
+     [32m✓[39m delivers configured credentials without placing them in SSH process arguments and preserves provider stdin[32m 32[2mms[22m[39m
+     [32m✓[39m rejects environment keys that could be interpreted as env options[32m 1[2mms[22m[39m
+     [32m✓[39m preserves shell positional arguments with environment=false and stdin=false[32m 10[2mms[22m[39m
+     [32m✓[39m preserves shell positional arguments with environment=true and stdin=false[32m 34[2mms[22m[39m
+     [32m✓[39m preserves shell positional arguments with environment=false and stdin=true[32m 12[2mms[22m[39m
+     [32m✓[39m preserves shell positional arguments with environment=true and stdin=true[32m 33[2mms[22m[39m
+     [32m✓[39m applies environment to a non-shell command[32m 38[2mms[22m[39m
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mstarts an isolated sshd fixture and executes commands through it
+[22m[39mSkipping SSH env-lab fixture test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2misolates managed agent credentials over real SSH and copies refreshes back before cleanup
+[22m[39mSkipping managed SSH account test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mruns the ACP process bridge through real SSH with the selected account's home
+[22m[39mSkipping SSH ACP bridge test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mresolves a relative statePath to the same absolute state across start, status, and stop
+[22m[39mSkipping relative statePath test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mforwards stdin to remote SSH commands
+[22m[39mSkipping SSH stdin forwarding test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mdoes not treat an unrelated reused pid as the running fixture
+[22m[39mSkipping SSH env-lab fixture test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mstops the fixture listener and frees its loopback port
+[22m[39mSkipping SSH teardown regression test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mleaves no live listener and no root directory when the fixture fails readiness
+[22m[39mSkipping SSH readiness-failure cleanup test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2msyncs a local directory into the remote fixture workspace
+[22m[39mSkipping SSH env-lab fixture test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mreports throttled upload progress with a clamped percent and terminal 100% line
+[22m[39mSkipping SSH upload progress test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mreports restore progress with a terminal completion line
+[22m[39mSkipping SSH restore progress test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mreports exact git-history import percentage from the known bundle size
+[22m[39mSkipping SSH git import progress test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mcan dereference local symlinks while syncing to the remote fixture
+[22m[39mSkipping SSH symlink sync test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mclears stale files when plain SSH preparation is retried
+[22m[39mSkipping SSH plain retry: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mround-trips a git workspace through the SSH fixture
+[22m[39mSkipping SSH workspace round-trip test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mpreserves both concurrent SSH restores in a shared git workspace
+[22m[39mSkipping concurrent SSH restore test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mround-trips project repositories nested in .paperclip-repositories across consecutive SSH runs
+[22m[39mSkipping SSH nested project repositories test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mrestores project repositories through the direct SSH restore path
+[22m[39mSkipping SSH direct restore with project repositories test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mpreserves nested per-run files across sequential SSH restores with stale baselines
+[22m[39mSkipping sequential nested SSH restore test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mround-trips remote git commits through the managed runtime restore path
+[22m[39mSkipping managed-runtime SSH git round-trip test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mpropagates remote commits to the local worktree with no git remote configured (no-remote-git contract)
+[22m[39mSkipping no-remote-git contract test: Missing required command: sshd
+
+[90mstderr[2m | src/ssh-fixture.test.ts[2m > [22m[2mssh env-lab fixture[2m > [22m[2mmerges concurrent remote commits through the managed runtime restore path
+[22m[39mSkipping concurrent managed-runtime SSH git merge test: Missing required command: sshd
+
+ [32m✓[39m src/ssh-fixture.test.ts [2m([22m[2m27 tests[22m[2m | [22m[33m2 skipped[39m[2m)[22m[33m 557[2mms[22m[39m
+ [32m✓[39m src/ssh-tailscale.test.ts [2m([22m[2m13 tests[22m[2m)[22m[32m 30[2mms[22m[39m
+ [32m✓[39m src/ssh-auth.test.ts [2m([22m[2m4 tests[22m[2m)[22m[32m 6[2mms[22m[39m
+
+[31m⎯⎯⎯⎯⎯⎯⎯[39m[1m[41m Failed Tests 1 [49m[22m[31m⎯⎯⎯⎯⎯⎯⎯[39m
+
+[41m[1m FAIL [22m[49m src/ssh-command-managed.test.ts[2m > [22mSSH command-managed argv[2m > [22mterminates a stalled archive upload at its bounded deadline
+[31m[1mError[22m: Test timed out in 5000ms.
+If this is a long-running test, pass a timeout value as the last argument or configure it globally with "testTimeout".[39m
+[36m [2m❯[22m src/ssh-command-managed.test.ts:[2m77:3[22m[39m
+    [90m 75|[39m   });
+    [90m 76|[39m
+    [90m 77|[39m   it("terminates a stalled archive upload at its bounded deadline", as…
+    [90m   |[39m   [31m^[39m
+    [90m 78|[39m     const syncing = await runner(true);
+    [90m 79|[39m     const source = path.join(roots.at(-1)!, "source.pcws");
+
+[31m[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯[22m[39m
+
+
+[2m Test Files [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m3 passed[39m[22m[90m (4)[39m
+[2m      Tests [22m [1m[31m1 failed[39m[22m[2m | [22m[1m[32m53 passed[39m[22m[2m | [22m[33m2 skipped[39m[90m (56)[39m
+[2m   Start at [22m 20:01:17
+[2m   Duration [22m 12.53s[2m (tests 50%, transform 33%, import 16%)[22m
+
+[2m  Transform [22m [33mtransforming modules took 4.01s[39m[2m · 33% of tracked time, re-done on every run[22m
+[2m            [22m [2mpersist transforms across runs with [22m[33mfsModuleCache: true[39m
+[2m            [22m [2mlearn more: https://vitest.dev/guide/improving-performance#caching-between-reruns[22m
+
