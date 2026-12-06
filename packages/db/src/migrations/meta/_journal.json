@@ -3550,6 +3550,13 @@
       "when": 1794299700672,
       "tag": "0508_hot_enchantress",
       "breakpoints": true
+    },
+    {
+      "idx": 509,
+      "version": "7",
+      "when": 1796587833430,
+      "tag": "0509_rebuild_heartbeat_run_indexes",
+      "breakpoints": true
     }
   ]
 }
