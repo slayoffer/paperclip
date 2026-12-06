@@ -4931,13 +4931,9 @@ export async function startAdapterExecutionTargetPaperclipBridge(input: {
     // the run parent context (see `runWithRuntimeParent` inside that function).
     // So the startup `mkdir` execs stay parented to the step, and every later
     // request `sandbox.exec` span parents to the live run span.
-    // One heartbeat name per run: a reused queue directory must not let a later
-    // run keep an orphaned bridge alive.
-    const heartbeatName = `host.heartbeat.${bridgeToken.slice(0, 8)}`;
     worker = await startSandboxCallbackBridgeWorker({
       client,
       queueDir,
-      heartbeatName,
       maxBodyBytes,
       getRuntimeParentContext: input.getRuntimeParentContext,
       runtimeSpan: input.runtimeSpan,
@@ -4952,7 +4948,6 @@ export async function startAdapterExecutionTargetPaperclipBridge(input: {
       assetRemoteDir,
       queueDir,
       bridgeToken,
-      heartbeatName,
       bridgeAsset,
       timeoutMs: bridgeTimeoutMs,
       maxBodyBytes,
@@ -4969,12 +4964,19 @@ export async function startAdapterExecutionTargetPaperclipBridge(input: {
 
   let runLogTail: SandboxRunLogTailFactory | null = null;
   if (target.transport === "sandbox" && target.streamRunLogs !== false) {
-    runLogTail = createSandboxRunLogTailFactory({
-      runner,
-      remoteCwd: target.remoteCwd,
-      logsDir: sandboxCallbackBridgeDirectories(queueDir).logsDir,
-      shellCommand,
-    });
+    // A startup failure after the bridge is up must not orphan the worker:
+    // stop both before rethrowing.
+    try {
+      runLogTail = createSandboxRunLogTailFactory({
+        runner,
+        remoteCwd: target.remoteCwd,
+        logsDir: sandboxCallbackBridgeDirectories(queueDir).logsDir,
+        shellCommand,
+      });
+    } catch (error) {
+      await Promise.allSettled([server?.stop(), worker?.stop()]);
+      throw error;
+    }
     await onLog("stdout", "[paperclip] Sandbox run log streaming enabled for this run.\n");
   }
 

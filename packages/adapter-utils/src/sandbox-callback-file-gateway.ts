@@ -191,46 +191,13 @@ async function runFileGateway() {
   });
 
   const startedAt = Date.now();
-  let lastHeartbeatSeenMs = 0;
-  // Exit checks are their own timer: a stalled sweep or a stalled stat must
-  // never stop the checks that decide the process has outlived its owner.
-  const exitCheckIntervalMs = Math.max(1000, Math.min(5000, Math.floor(heartbeatTimeoutMs / 4)));
-  const statTimeoutMs = Math.min(5000, Math.max(1000, Math.floor(heartbeatTimeoutMs / 4)));
-  let exitCheckInFlight = false;
-  const statWithDeadline = async () => {
-    if (!heartbeatFile) return null;
-    let timer;
-    const deadline = new Promise(resolve => {
-      timer = setTimeout(() => resolve(null), statTimeoutMs);
-      timer.unref?.();
-    });
-    try {
-      return await Promise.race([fs.stat(heartbeatFile).catch(() => null), deadline]);
-    } finally {
-      clearTimeout(timer);
-    }
-  };
+  // One bounded check: the lifetime cap. It runs on its own timer, so a stalled
+  // sweep can never stop the exit decision.
+  const exitCheckIntervalMs = 5_000;
   async function runExitChecks() {
-    if (exitCheckInFlight) return;
-    exitCheckInFlight = true;
-    try {
-      if (maxLifetimeMs > 0 && Date.now() - startedAt >= maxLifetimeMs) {
-        process.stderr.write("[paperclip-bridge] lifetime cap reached; exiting\\n");
-        await shutdown();
-        return;
-      }
-      if (!heartbeatFile) return;
-      const stats = await statWithDeadline();
-      if (stats && stats.mtimeMs) lastHeartbeatSeenMs = Math.max(lastHeartbeatSeenMs, stats.mtimeMs);
-      // A missing or momentarily unreadable file is not evidence of a dead
-      // owner: fall back to the last successful read, then to the start time.
-      const heartbeatAgeMs = Date.now() - (lastHeartbeatSeenMs || startedAt);
-      if (heartbeatAgeMs > heartbeatTimeoutMs) {
-        process.stderr.write("[paperclip-bridge] run heartbeat stale; exiting\\n");
-        await shutdown();
-      }
-    } finally {
-      exitCheckInFlight = false;
+    if (maxLifetimeMs > 0 && Date.now() - startedAt >= maxLifetimeMs) {
+      process.stderr.write("[paperclip-bridge] lifetime cap reached; exiting\\n");
+      await shutdown();
     }
   }
   const exitCheckTimer = setInterval(() => void runExitChecks(), exitCheckIntervalMs);

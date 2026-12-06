@@ -43,12 +43,10 @@ const DEFAULT_BRIDGE_POLL_INTERVAL_MS = 100;
 const DEFAULT_BRIDGE_RESPONSE_TIMEOUT_MS = 30_000;
 // A live run's host worker touches the heartbeat every poll; three missed
 // timeouts mean the owner is gone. The lifetime is a last-resort cap.
-// Above the worker's 20 s watchdog threshold and its aborted-handler grace, so
-// a recoverable stall cannot kill a live bridge; a dead owner still exits fast.
-// Leaves room for one slow heartbeat upload (30 s command timeout) plus a
-// missed tick: write cadence 45 s, worst-case gap 75 s, staleness 180 s.
-const DEFAULT_BRIDGE_HEARTBEAT_TIMEOUT_MS = 180_000;
-const DEFAULT_BRIDGE_MAX_LIFETIME_MS = 24 * 60 * 60 * 1000;
+// A bridge must not outlive any legitimate run. Three days is well above the
+// longest observed session and turns an unbounded poller into a finite one;
+// the env override exists for adapters with longer runs.
+const DEFAULT_BRIDGE_MAX_LIFETIME_MS = 72 * 60 * 60 * 1000;
 const MAX_BRIDGE_CONTROL_COMMAND_TIMEOUT_MS = 30_000;
 const DEFAULT_BRIDGE_STOP_TIMEOUT_MS = 2_000;
 const DEFAULT_BRIDGE_MAX_QUEUE_DEPTH = 64;
@@ -362,7 +360,6 @@ export function sandboxCallbackBridgeDirectories(rootDir: string): SandboxCallba
 export function buildSandboxCallbackBridgeEnv(input: {
   queueDir: string;
   bridgeToken: string;
-  heartbeatName?: string | null;
   host?: string;
   port?: number | null;
   pollIntervalMs?: number | null;
@@ -390,10 +387,6 @@ export function buildSandboxCallbackBridgeEnv(input: {
     PAPERCLIP_BRIDGE_MAX_BODY_BYTES: String(
       normalizeTimeoutMs(input.maxBodyBytes, DEFAULT_BRIDGE_MAX_BODY_BYTES),
     ),
-    // The host worker touches this file every poll; the gateway exits when it
-    // goes stale because a bridge whose run owner is gone must not outlive it.
-    PAPERCLIP_BRIDGE_HEARTBEAT_FILE: path.posix.join(input.queueDir, input.heartbeatName?.trim() || "host.heartbeat"),
-    PAPERCLIP_BRIDGE_HEARTBEAT_TIMEOUT_MS: String(DEFAULT_BRIDGE_HEARTBEAT_TIMEOUT_MS),
     PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: String(DEFAULT_BRIDGE_MAX_LIFETIME_MS),
   };
 }
@@ -719,7 +712,6 @@ async function writeBridgeResponse(
 export async function startSandboxCallbackBridgeWorker(input: {
   client: SandboxCallbackBridgeQueueClient;
   queueDir: string;
-  heartbeatName?: string | null;
   // Test and tuning override; production uses the default cadence below.
   heartbeatIntervalMs?: number | null;
   pollIntervalMs?: number | null;
@@ -791,22 +783,6 @@ export async function startSandboxCallbackBridgeWorker(input: {
     directories.responsesDir,
     directories.logsDir,
   ];
-  const heartbeatPath = path.posix.join(directories.rootDir, input.heartbeatName?.trim() || "host.heartbeat");
-  // Refresh on an interval independent of request processing: a single relayed
-  // request can run for tens of seconds, and a heartbeat tied to the poll loop
-  // would expire while the worker is healthy and busy.
-  // Each heartbeat write is a remote sandbox command batch; pace it well below
-  // the poll cadence and never overlap two uploads, so heartbeat traffic cannot
-  // starve the shared request pacer on providers that serialize commands.
-  const heartbeatIntervalMs = normalizeTimeoutMs(input.heartbeatIntervalMs, Math.max(5_000, Math.floor(DEFAULT_BRIDGE_HEARTBEAT_TIMEOUT_MS / 4)));
-  let heartbeatWriteInFlight = false;
-  const touchHeartbeat = () => {
-    if (heartbeatWriteInFlight) return Promise.resolve();
-    heartbeatWriteInFlight = true;
-    return input.client.writeTextFile(heartbeatPath, String(Date.now()))
-      .catch(() => undefined)
-      .finally(() => { heartbeatWriteInFlight = false; });
-  };
   if (input.client.makeDirs) {
     await input.client.makeDirs(queueDirectories);
   } else {
@@ -816,12 +792,6 @@ export async function startSandboxCallbackBridgeWorker(input: {
       await input.client.makeDir(directory);
     }
   }
-
-  // Started only after the queue directories exist: a failed startup must not
-  // leave an interval writing into a queue this worker never adopted.
-  await touchHeartbeat();
-  const heartbeatTimer = setInterval(touchHeartbeat, heartbeatIntervalMs);
-  heartbeatTimer.unref?.();
 
   let stopping = false;
   let inFlight = 0;
@@ -1631,7 +1601,6 @@ export async function startSandboxCallbackBridgeWorker(input: {
       }
     } finally {
       clearInterval(watchdogTimer);
-      clearInterval(heartbeatTimer);
       settled = true;
       if (settleResolve) {
         settleResolve();
@@ -1711,7 +1680,6 @@ export async function startSandboxCallbackBridgeServer(input: {
   shellCommand?: "bash" | "sh" | null;
   maxQueueDepth?: number | null;
   maxBodyBytes?: number | null;
-  heartbeatName?: string | null;
 }): Promise<StartedSandboxCallbackBridgeServer> {
   const timeoutMs = normalizeTimeoutMs(input.timeoutMs, DEFAULT_BRIDGE_RESPONSE_TIMEOUT_MS);
   const shellCommand = preferredShellForSandbox(input.shellCommand);
@@ -1731,7 +1699,6 @@ export async function startSandboxCallbackBridgeServer(input: {
   const env = buildSandboxCallbackBridgeEnv({
     queueDir: input.queueDir,
     bridgeToken: input.bridgeToken,
-    heartbeatName: input.heartbeatName,
     host: input.host,
     port: input.port,
     pollIntervalMs: input.pollIntervalMs,
@@ -2146,12 +2113,8 @@ const responseTimeoutMs = Number(
 );
 const maxQueueDepth = Number(process.env.PAPERCLIP_BRIDGE_MAX_QUEUE_DEPTH || "${DEFAULT_BRIDGE_MAX_QUEUE_DEPTH}");
 const maxBodyBytes = Number(process.env.PAPERCLIP_BRIDGE_MAX_BODY_BYTES || "${DEFAULT_BRIDGE_MAX_BODY_BYTES}");
-// The run owner keeps this file fresh while the run is live. A bridge whose
-// heartbeat goes stale has outlived its run: the host worker is gone, so no
-// caller can be waiting and the process must exit instead of polling forever.
-const heartbeatFile = process.env.PAPERCLIP_BRIDGE_HEARTBEAT_FILE || "";
-const heartbeatTimeoutMs = Number(process.env.PAPERCLIP_BRIDGE_HEARTBEAT_TIMEOUT_MS || "${DEFAULT_BRIDGE_HEARTBEAT_TIMEOUT_MS}");
-// Absolute backstop for a host that keeps its heartbeat fresh past any sane run.
+// Absolute backstop: a bridge must not outlive any legitimate run, so a finite
+// cap converts a leaked poller into a bounded one with a legible death line.
 const maxLifetimeMs = Number(process.env.PAPERCLIP_BRIDGE_MAX_LIFETIME_MS || "${DEFAULT_BRIDGE_MAX_LIFETIME_MS}");
 // The header allowlist. Both the file gateway and the http2 gateway strip an
 // inbound request to these headers before they forward it. One copy serves both
