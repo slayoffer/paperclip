@@ -72,10 +72,17 @@ function migrationsAddedSince(requestedBase: string | null): { base: string; pri
 }
 
 function check(requestedBase: string | null): number {
+  const lineBase = readLineBase()?.trim() || null;
   const added = migrationsAddedSince(requestedBase);
   if (!added) {
     // A source archive or shallow clone has no base to compare with. The pull
-    // request policy job runs the same guard with full history.
+    // request policy job runs the same guard with full history. A sync line
+    // that names its base tag must never pass by finding nothing to compare:
+    // a fresh checkout without the tag has to fail loudly.
+    if (lineBase && !requestedBase) {
+      console.error(`error: the sync line's base ${lineBase} is not available in this checkout (missing tag or shallow clone); fetch tags, then rerun. Refusing to pass without classifying migrations.`);
+      return 1;
+    }
     console.log("migration compatibility: no merge base available, skipped.");
     return requestedBase ? 2 : 0;
   }

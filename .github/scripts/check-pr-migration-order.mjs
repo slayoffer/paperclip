@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const MIGRATIONS_DIRECTORY = 'packages/db/src/migrations/';
+const LINE_BASE_FILE = 'packages/db/migration-line-base.txt';
 const MIGRATION_FILE_PATTERN = /^packages\/db\/src\/migrations\/(\d{4})_[^/]+\.sql$/;
 
 function parseMigration(file) {
@@ -116,11 +117,32 @@ async function main() {
     process.exit(2);
   }
 
+  // A sync line names its upstream base in packages/db/migration-line-base.txt.
+  // Compare against that tag, not the target branch: the branch's own history
+  // does not contain the upstream migrations the line adopts verbatim, so they
+  // would read as new files that collide with the branch's own numbering.
+  let comparisonBase = baseSha;
+  let lineBase = null;
+  try {
+    lineBase = execFileSync('git', ['show', `${headSha}:${LINE_BASE_FILE}`], { encoding: 'utf8' }).trim() || null;
+  } catch {
+    lineBase = null;
+  }
+  if (lineBase) {
+    try {
+      comparisonBase = execFileSync('git', ['rev-parse', '--verify', `${lineBase}^{commit}`], { encoding: 'utf8' }).trim();
+    } catch {
+      console.error(
+        `::error title=Sync base is missing::The sync line names ${lineBase} but this checkout cannot resolve it (missing tag or shallow clone). Refusing to pass without comparing.`,
+      );
+      process.exit(1);
+    }
+  }
   const baseMigrationFiles = gitPaths([
-    'ls-tree', '-r', '--name-only', '-z', baseSha, '--', MIGRATIONS_DIRECTORY,
+    'ls-tree', '-r', '--name-only', '-z', comparisonBase, '--', MIGRATIONS_DIRECTORY,
   ]).filter((file) => file.endsWith('.sql'));
   const prMigrationFiles = gitPaths([
-    'diff', '--name-only', '--diff-filter=A', '-z', `${baseSha}...${headSha}`, '--',
+    'diff', '--name-only', '--diff-filter=A', '-z', `${comparisonBase}...${headSha}`, '--',
     MIGRATIONS_DIRECTORY,
   ]).filter((file) => file.endsWith('.sql'));
   const result = checkMigrationOrder(baseMigrationFiles, prMigrationFiles);
