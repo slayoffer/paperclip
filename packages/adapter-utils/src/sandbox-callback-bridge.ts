@@ -1106,6 +1106,7 @@ export async function startSandboxCallbackBridgeWorker(input: {
         const result = await completeOwnedStage(input.handleRequest({ ...forwardRequest,
           body: requestBody,
         }, { signal: guard.controller.signal, reservation }));
+        handlerReturned = true;
         const responseBytes = Buffer.byteLength(result.body ?? "");
         if (responseBytes > maxBodyBytes) throw new Error("Bridge response body exceeded the configured size limit.");
         if (!reservation.reserve(4 * sandboxBridgeEnvelopeLimit(responseBytes))) {
@@ -1254,6 +1255,9 @@ export async function startSandboxCallbackBridgeWorker(input: {
     guard: RequestFinalizeGuard,
     message: string,
   ) => {
+    // A worker past its lifetime must not keep issuing sandbox commands
+    // through recovery timers.
+    if (Date.now() - workerStartedAt >= workerMaxLifetimeMs) return;
     if (guard.finalized || guard.backstopTimer !== undefined) {
       return;
     }
