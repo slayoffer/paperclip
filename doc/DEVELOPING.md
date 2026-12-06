@@ -9,7 +9,7 @@ subsystem behaves belong in that subsystem's doc; see
 
 ## Prerequisites
 
-- Node.js 24.11+
+- Node 24.22.1+
 - pnpm 9+
 
 ## Start Dev

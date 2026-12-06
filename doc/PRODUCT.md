@@ -66,6 +66,9 @@ Qualifying an existing agent's sandbox for that upgrade uses the same agent
 configuration permission as saving the upgrade. The server checks the saved
 computer and its company binding. Company owners do not need instance-admin
 access for this step; general instance environment management remains restricted.
+The Synthiq fork offers optional [owner sessions](owner-sessions.md).
+A selected owner resumes one provider thread across issues in the same project.
+Each issue retains its execution worktree. The default remains task-keyed sessions.
 
 Paperclip supports several ways to run an agent's heartbeat:
 

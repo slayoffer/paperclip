@@ -362,6 +362,23 @@ Verification: `not-run` — individual operation not executed in this audit; sha
 Gaps: This individual operation has source review but no recorded HTTP verification. Provider availability and live setup remain unqualified.
 
 ### `post-connection-intents-decline`
+Policy: Setup and credentials belong to the addressed authorized human; active-run tools
+can search/request access.
+The tool gateway and agent-initiated OAuth start reuse a pending authorization
+confirmation for the same task, connection, and user. A request after resolution
+creates a new confirmation with its own answer receipt and continuation.
+
+Evidence: `source-only` —
+[implementation](../../server/src/routes/connection-intents.ts#L130) at the reviewed
+commit above.
+
+Verification: `not-run` — exercise a listed permitted operation with actual agent
+credentials/run context; inspect its result and applicable persistence/attribution.
+Assert the relevant denied actor, owner, company or mode from Policy. Review the
+remaining operations before qualifying the whole capability.
+
+Gaps: This is the existing agent bridge for human-required setup; do not invent a second
+approval system.
 
 API: `present` — `POST /api/connection-intents/{interactionId}/decline`; JSON REST.
 Agent access: `restricted` — existing human setup or approval surface; agent can identify the saved setup and inspect the result.

@@ -108,7 +108,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
-          node-version: 24
+          node-version: "24.22.1"
       - name: Validate immutable source and inspect existing artifacts
         id: plan
         env:
@@ -142,7 +142,7 @@ jobs:
           run_install: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
-          node-version: 24
+          node-version: "24.22.1"
       - name: Install build dependencies without lifecycle scripts
         working-directory: source
         run: pnpm install --ignore-scripts --no-frozen-lockfile
@@ -183,7 +183,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
-          node-version: 24
+          node-version: "24.22.1"
       - name: Install npm with trusted publishing support
         run: npm install --global npm@11.18.0 --ignore-scripts
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -214,7 +214,7 @@ jobs:
           run_install: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
-          node-version: 24
+          node-version: "24.22.1"
       - name: Prepare locked image context
         env:
           SOURCE_SHA: ${{ inputs.source_ref }}
@@ -272,7 +272,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
-          node-version: 24
+          node-version: "24.22.1"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: preview-image
@@ -303,7 +303,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
-          node-version: 24
+          node-version: "24.22.1"
       - name: Confirm exact artifacts are visible
         env:
           SOURCE_SHA: ${{ inputs.source_ref }}
@@ -337,7 +337,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
-          node-version: 24
+          node-version: "24.22.1"
       - name: Require successful source checks for this exact master push
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -456,7 +456,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: "24.22.1"
           cache: pnpm
 
       - name: Validate release package manifest
@@ -520,6 +520,68 @@ jobs:
             echo "- Version: \`$version\`"
             echo "- npm confirmation, \`canary/v$version\`, the Docker build and the onboarding smoke run in Canary finalize."
           } >> "$GITHUB_STEP_SUMMARY"
+          gh workflow run docker.yml --ref "refs/tags/canary/v${{ steps.canary_tag.outputs.version }}" --repo "$GITHUB_REPOSITORY"
+
+  # The package is already public when this gate runs. A red result leaves the
+  # immutable canary in npm, but makes the release workflow visibly fail before
+  # anyone mistakes an installable package for an onboardable one.
+  smoke_canary_onboarding:
+    needs: publish_canary
+    if: ${{ !cancelled() && needs.publish_canary.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      PAPERCLIPAI_VERSION: ${{ needs.publish_canary.outputs.canary_version }}
+      PAPERCLIP_PLAYWRIGHT_CHANNEL: chrome
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: 9.15.4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: "24.22.1"
+
+      # Default download scope is this workflow run, including job reruns.
+      # A missing artifact fails instead of resolving a different dependency set.
+      - name: Restore canary smoke lockfile
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: canary-smoke-lockfile-${{ github.sha }}
+
+      - name: Install test dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Show browser version
+        run: google-chrome --version
+
+      - name: Smoke exact published canary through onboarding
+        env:
+          PAPERCLIP_CANARY_SMOKE_SERVER_LOG: ${{ runner.temp }}/canary-onboarding-server.log
+        run: pnpm run test:canary-onboarding-smoke
+
+      - name: Upload failed canary onboarding diagnostics
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: canary-onboarding-smoke-${{ needs.publish_canary.outputs.canary_version }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            ${{ runner.temp }}/canary-onboarding-server.log
+            tests/canary-onboarding/playwright-report/
+            tests/canary-onboarding/test-results/
 
   # ----- Nightly lane -----------------------------------------------------
   # Once a night (or on a forced nightly dispatch), promote the newest master
@@ -689,7 +751,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: "24.22.1"
           cache: pnpm
 
       - name: Validate release package manifest
@@ -978,7 +1040,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: "24.22.1"
           cache: pnpm
 
       - name: Validate release package manifest
@@ -1369,7 +1431,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: "24.22.1"
           cache: pnpm
 
       - name: Validate release package manifest
@@ -1437,7 +1499,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: "24.22.1"
           cache: pnpm
 
       - name: Install dependencies

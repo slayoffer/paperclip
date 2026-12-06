@@ -38,32 +38,7 @@ Docker note: the Docker quickstart image also uses embedded PostgreSQL by defaul
 
 ## 2. Local PostgreSQL (Docker)
 
-For a full PostgreSQL server locally, use the included Docker Compose setup:
-
-```sh
-docker compose up -d
-```
-
-This starts PostgreSQL 17 on `localhost:5432`. Then set the connection string:
-
-```sh
-cp .env.example .env
-# .env already contains:
-# DATABASE_URL=postgres://paperclip:paperclip@localhost:5432/paperclip
-```
-
-Run migrations:
-
-```sh
-DATABASE_URL=postgres://paperclip:paperclip@localhost:5432/paperclip \
-  pnpm db:migrate
-```
-
-Start the server:
-
-```sh
-pnpm dev
-```
+See [details](database/part-1.md#2-local-postgresql-docker).
 
 ## 3. Hosted PostgreSQL (Supabase)
 
@@ -221,15 +196,7 @@ counts.
 
 ## Switching between modes
 
-The database mode is controlled by `DATABASE_URL`:
-
-| `DATABASE_URL` | Mode |
-|---|---|
-| Not set | Embedded PostgreSQL (`~/.paperclip/instances/default/db/`) |
-| `postgres://...localhost...` | Local Docker PostgreSQL |
-| `postgres://...supabase.com...` | Hosted Supabase |
-
-Your Drizzle schema (`packages/db/src/schema/`) stays the same regardless of mode.
+See [details](database/part-4.md#switching-between-modes).
 
 ## Schema change workflow
 

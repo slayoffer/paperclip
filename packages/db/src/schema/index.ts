@@ -302,3 +302,6 @@ export { nativeProviderArtifacts, nativeProviderArtifactReferences } from "./nat
 export { linkPreviews } from "./link_previews.js";
 export { toolConnectionContentDeletions } from "./tool_connection_content_deletions.js";
 export * from "./plugin_connector_legacy_access.js";
+export { credentialTransfers } from "./credential_transfers.js";
+export { interactionResolutionOutbox } from "./interaction_resolution_outbox.js";
+export { publicationAuthorityClocks, publicationBrokers, publicationRequests } from "./publication_requests.js";

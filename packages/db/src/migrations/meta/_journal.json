@@ -3155,35 +3155,35 @@
     {
       "idx": 452,
       "version": "7",
-      "when": 1794205579544,
+      "when": 1794299700673,
       "tag": "0452_secret_proposal_secret_cascade",
       "breakpoints": true
     },
     {
       "idx": 453,
       "version": "7",
-      "when": 1794260223713,
+      "when": 1794299700674,
       "tag": "0453_curious_ben_parker",
       "breakpoints": true
     },
     {
       "idx": 454,
       "version": "7",
-      "when": 1794266236755,
+      "when": 1794299700675,
       "tag": "0454_lumpy_ronan",
       "breakpoints": true
     },
     {
       "idx": 455,
       "version": "7",
-      "when": 1794268118742,
+      "when": 1794299700676,
       "tag": "0455_pending_budget_cancellation_index",
       "breakpoints": true
     },
     {
       "idx": 456,
       "version": "7",
-      "when": 1794270045155,
+      "when": 1794299700677,
       "tag": "0456_chat_review_lookup_indexes",
       "breakpoints": true
     },
@@ -3486,6 +3486,69 @@
       "version": "7",
       "when": 1795048062306,
       "tag": "0499_numerous_whizzer",
+      "breakpoints": true
+    },
+    {
+      "idx": 500,
+      "version": "7",
+      "when": 1792433293974,
+      "tag": "0500_exotic_magus",
+      "breakpoints": true
+    },
+    {
+      "idx": 501,
+      "version": "7",
+      "when": 1792488075066,
+      "tag": "0501_simple_sleeper",
+      "breakpoints": true
+    },
+    {
+      "idx": 502,
+      "version": "7",
+      "when": 1792563986433,
+      "tag": "0502_strange_romulus",
+      "breakpoints": true
+    },
+    {
+      "idx": 503,
+      "version": "7",
+      "when": 1792569002878,
+      "tag": "0503_wide_sersi",
+      "breakpoints": true
+    },
+    {
+      "idx": 504,
+      "version": "7",
+      "when": 1792619441764,
+      "tag": "0504_panoramic_blink",
+      "breakpoints": true
+    },
+    {
+      "idx": 505,
+      "version": "7",
+      "when": 1792858999084,
+      "tag": "0505_shocking_ultron",
+      "breakpoints": true
+    },
+    {
+      "idx": 506,
+      "version": "7",
+      "when": 1792967951765,
+      "tag": "0506_curly_squirrel_girl",
+      "breakpoints": true
+    },
+    {
+      "idx": 507,
+      "version": "7",
+      "when": 1793058290067,
+      "tag": "0507_last_meteorite",
+      "breakpoints": true
+    },
+    {
+      "idx": 508,
+      "version": "7",
+      "when": 1794299700672,
+      "tag": "0508_hot_enchantress",
       "breakpoints": true
     }
   ]
