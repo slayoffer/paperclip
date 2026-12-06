@@ -76,7 +76,7 @@ Read task collections, navigation projections and blocked counts; distinguish do
 
 ### `list-filter-page`
 
-API: `present` — GET /api/companies/{companyId}/issues; optional view=compact.
+API: `present` — GET /api/companies/{companyId}/issues. Views: `compact`, `index`. Index skips recovery revalidation and sets `listProjection: "index"`.
 
 Agent access: `partial` — REST/call_api full query; CLI issue list exposes status/agent/project and local --match on one fetched page; native search_tasks query up to 500 characters, statuses, limit 1..200 (default 50), and a nextCursor in ascending task-ID order. Responses expose effective limit, returnedCount and hasMore. Exhaust nextCursor with the same filters before treating an inventory as complete. Each page checks current access; concurrent task changes require a fresh scan. Project/label/workspace knobs remain REST-only.
 

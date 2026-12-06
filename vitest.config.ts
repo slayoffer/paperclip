@@ -14,6 +14,7 @@ export default defineConfig({
       ...(stalledFileReporterEnabled() ? ["./scripts/ci/stalled-file-reporter.mjs"] : [])],
     projects: [
       "packages/shared",
+      "packages/mcp-server",
       "packages/skills-catalog",
       "packages/db",
       "packages/adapter-utils",

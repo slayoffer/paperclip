@@ -18,6 +18,7 @@ import type { createDeliveryWorkCoordinator } from "./delivery-work-coordinator.
 import { notifyChatConnectionHealth } from "./chat-channels/connection-health-notifications.js";
 import { credentialFingerprint } from "./chat-channels/credential-fingerprint.js";
 import { createChatSdkMessageReceiver } from "./chat-channels/runtime/sdk-messages.js";
+import { SYSTEM_RESOLUTION_VIA } from "./interaction-resolution-attribution.js";
 import { admitDiscordSdkMessage } from "./chat-channels/discord/messages.js";
 import { resolveInboundConversationBinding } from "./chat-channels/inbound/conversation-binding.js";
 import { githubResponseCommentService } from "./chat-github-response-comments.js";
@@ -2280,6 +2281,7 @@ export function chatChannelService(db: Db, options: ChatChannelServiceOptions) {
             issue.id,
             {
               status: "todo",
+              actorResolvedVia: SYSTEM_RESOLUTION_VIA,
               actorUserId: taskUserId ?? taskEndpoint.sponsorUserId,
             },
             taskTx,

@@ -5,7 +5,8 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
+import { clearNativeQuestionFixtures } from "./native-question-bridge.test-fixture.js";
 
 import {
   activityLog,
@@ -58,6 +59,8 @@ import {
   setupRunnerPrpWebSocketServer,
 } from "../../realtime/runner-prp-ws.js";
 
+const userActor = { via: null, userId: "operator-1" };
+
 const embeddedPostgresSupport = await getEmbeddedPostgresTestSupport();
 const describeEmbeddedPostgres = embeddedPostgresSupport.supported ? describe : describe.skip;
 
@@ -90,20 +93,10 @@ describeEmbeddedPostgres("native question bridge", () => {
     // heartbeat.ts), so that dispatch can still be writing heartbeat_runs,
     // issues, or activity_log rows when this hook starts. Drain every
     // in-flight run to quiescence first, or its late write races the
-    // TRUNCATE below and can deadlock.
+    // fixture cleanup below and can deadlock.
     await drainHeartbeatRunsToQuiescence(db, heartbeat);
     nativeQuestionBridgeInternals.resetForTests();
-    await db.execute(sql.raw(`
-      TRUNCATE TABLE
-        "activity_log",
-        "issue_thread_interactions",
-        "heartbeat_runs",
-        "agent_wakeup_requests",
-        "issues",
-        "agents",
-        "companies"
-      RESTART IDENTITY CASCADE
-    `));
+    await clearNativeQuestionFixtures(db);
   });
 
   afterAll(async () => {
@@ -328,7 +321,7 @@ describeEmbeddedPostgres("native question bridge", () => {
       expect(cards[0]).toMatchObject({ status: "pending", sourceRunId: runId, continuationPolicy: "none" });
       const answered = await issueThreadInteractionService(db).answerQuestions(
         { id: issueId, companyId, status: "in_progress" }, cards[0]!.id,
-        { answers: [{ questionId: "color", optionIds: ["green"] }] }, { userId: "operator-1" },
+        { answers: [{ questionId: "color", optionIds: ["green"] }] }, userActor,
       );
       if (answered.kind !== "ask_user_questions") throw new Error("wrong question kind");
       expect(await deliverNativeQuestionResponse(db, answered)).toBe("queued");
@@ -347,7 +340,7 @@ describeEmbeddedPostgres("native question bridge", () => {
     const interaction = await projectNativeRuntimeRequest({ db, binding: binding(), event });
     const answered = await issueThreadInteractionService(db).answerQuestions(
       { id: issueId, companyId, status: "in_progress" }, interaction!.id,
-      { answers: [{ questionId: "url", optionIds: [], otherText: "https://example.test" }] }, { userId: "operator-1" },
+      { answers: [{ questionId: "url", optionIds: [], otherText: "https://example.test" }] }, userActor,
     );
     if (answered.kind !== "ask_user_questions") throw new Error("expected questions");
     const queueCommand = vi.fn(() => ({ commandId: "question", controllerSeq: 1 }));
@@ -410,7 +403,7 @@ describeEmbeddedPostgres("native question bridge", () => {
       { id: issueId, companyId, status: "in_progress" },
       interaction!.id,
       answer,
-      { userId: "operator-1" },
+      userActor,
     );
     const queueCommand = vi.fn(() => ({ commandId: "question", controllerSeq: 1 }));
     const release = registerNativeQuestionCommandTarget({
@@ -457,10 +450,10 @@ describeEmbeddedPostgres("native question bridge", () => {
     }
     const service = issueThreadInteractionService(db);
     await expect(service.answerQuestions({ id: issueId, companyId, status: "in_progress" }, interaction!.id,
-      respondIssueThreadInteractionSchema.parse({ answers: [{ questionId: "color", optionIds: [], otherText: " \n " }] }), { userId: "operator-1" },
+      respondIssueThreadInteractionSchema.parse({ answers: [{ questionId: "color", optionIds: [], otherText: " \n " }] }), userActor,
     )).rejects.toThrow(/requires an answer/);
     const answered = await service.answerQuestions({ id: issueId, companyId, status: "in_progress" }, interaction!.id,
-      respondIssueThreadInteractionSchema.parse({ answers: [{ questionId: "color", optionIds: [], otherText: "  Extra\\nline  " }] }), { userId: "operator-1" },
+      respondIssueThreadInteractionSchema.parse({ answers: [{ questionId: "color", optionIds: [], otherText: "  Extra\\nline  " }] }), userActor,
     );
     expect(answered.result).toMatchObject({ answers: [{ questionId: "color", otherText: "Extra\nline" }] });
   });
@@ -483,7 +476,7 @@ describeEmbeddedPostgres("native question bridge", () => {
       const edited = "\n  Operator 漢字 edited\n\nLiteral \\n stays literal.  \n";
       await issueThreadInteractionService(db).answerQuestions(
         { id: issueId, companyId, status: "in_progress" }, interaction!.id,
-        respondIssueThreadInteractionSchema.parse({ answers: [{ questionId: "draft", optionIds: [], otherText: edited }] }), { userId: "operator-1" },
+        respondIssueThreadInteractionSchema.parse({ answers: [{ questionId: "draft", optionIds: [], otherText: edited }] }), userActor,
       );
       await flushNativeQuestionResponses(db, runId);
       expect(queueCommand).toHaveBeenCalledExactlyOnceWith("request.resolve", {
@@ -498,7 +491,7 @@ describeEmbeddedPostgres("native question bridge", () => {
     const interaction = await projectNativeRuntimeRequest({ db, binding: binding(), event: runtimeRequestEvent() });
     await db.update(heartbeatRuns).set({ status, finishedAt: new Date() }).where(eq(heartbeatRuns.id, runId));
     await issueThreadInteractionService(db).answerQuestions({ id: issueId, companyId, status: "in_progress" }, interaction!.id,
-      { answers: [{ questionId: "color", optionIds: ["green"] }] }, { userId: "operator-1" });
+      { answers: [{ questionId: "color", optionIds: ["green"] }] }, userActor);
     const queueCommand = vi.fn();
     const release = registerNativeQuestionCommandTarget({ binding: { companyId, issueId, runId, agentId }, queueCommand });
     const targetRunId = randomUUID();
@@ -534,7 +527,7 @@ describeEmbeddedPostgres("native question bridge", () => {
       { id: issueId, companyId, status: "in_progress" },
       interaction!.id,
       { answers: [{ questionId: "color", optionIds: ["green"] }] },
-      { userId: "operator-1" },
+      userActor,
     );
     await db.update(heartbeatRuns).set({ runtimeMode: "legacy" }).where(eq(heartbeatRuns.id, runId));
     expect(answered.kind).toBe("ask_user_questions");
@@ -609,7 +602,10 @@ describeEmbeddedPostgres("native question bridge", () => {
       expect(runInsideTransaction?.status).toBe("running");
     });
 
-    expect(postCommitActions).toHaveLength(1);
+    expect(postCommitActions).toEqual([
+      { type: "cancel_native_question_run", runId, issueId, issueStatus: "done" },
+      { type: "close_terminal_workspaces", companyId, issueId },
+    ]);
     await executeIssuePostCommitActions(db, postCommitActions);
     const [persistedRun] = await db.select({ status: heartbeatRuns.status })
       .from(heartbeatRuns)
@@ -620,7 +616,7 @@ describeEmbeddedPostgres("native question bridge", () => {
     expect(question.status).toBe(historical ? "pending" : "expired");
     if (historical) {
       await issueThreadInteractionService(db).answerQuestions({ id: issueId, companyId, status: "done" }, interaction!.id,
-        { answers: [{ questionId: "color", optionIds: ["green"] }] }, { userId: "operator-1" });
+        { answers: [{ questionId: "color", optionIds: ["green"] }] }, userActor);
       expect(await db.select().from(issueQuestionResponseDeliveries)).toEqual([]);
       expect((await db.select().from(issues).where(eq(issues.id, issueId)))[0].status).toBe("done");
     }
@@ -690,7 +686,7 @@ describeEmbeddedPostgres("native question bridge", () => {
       { id: issueId, companyId },
       interaction!.id,
       { reason: "No longer needed" },
-      { userId: "operator-1" },
+      userActor,
       {
         afterResolveInTransaction: async (tx, withdrawn) => {
           await expect(requestNativeQuestionRunCancellation(tx, withdrawn, {
@@ -754,7 +750,7 @@ describeEmbeddedPostgres("native question bridge", () => {
       { id: issueId, companyId, status: "in_progress" },
       interaction!.id,
       answer,
-      { userId: "operator-1" },
+      userActor,
     );
     expect(answered.kind).toBe("ask_user_questions");
     if (answered.kind !== "ask_user_questions") throw new Error("expected question interaction");
