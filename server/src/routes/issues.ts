@@ -1502,17 +1502,17 @@ export function projectWakeDiagnosticReason(value: string | null) {
 export interface InteractionChangeToken {
   issueStatus: string;
   rows: number;
-  latestUpdatedAt: string | null;
-  latestCreatedAt: string | null;
+  revisions: string | null;
+  workspace: Array<{ run: string; finalized: boolean }> | null;
 }
 
-// A cheap change token for one issue's interaction page: the row count plus the
-// newest updated/created stamps, and the issue status (a terminal issue projects
-// pending rows as expired). The token is derived without hydrating any row, so a
-// conditional re-read costs one aggregate query instead of a full page.
+// A cheap change token for one issue's interaction page: the row count, a digest
+// of every row's opaque revision, the issue status (a terminal issue projects
+// pending rows as expired), and the workspace-finalization state behind every
+// pending acceptance blocker. Derived without hydrating any row.
 export function interactionChangeEtag(token: InteractionChangeToken): string {
   const digest = createHash("sha256")
-    .update(JSON.stringify([token.issueStatus, token.rows, token.latestUpdatedAt, token.latestCreatedAt]))
+    .update(JSON.stringify(token))
     .digest("hex")
     .slice(0, 32);
   return `"${digest}"`;
@@ -17850,7 +17850,7 @@ export function issueRoutes(
     // over the issue's rows, never from a hydrated page, so an unchanged re-read
     // costs one aggregate query and serialises nothing.
     const etag = interactionChangeEtag(
-      await interactionsSvc.changeTokenForIssue(issue.id, issue.status),
+      await interactionsSvc.changeTokenForIssue(issue),
     );
     res.setHeader("ETag", etag);
     res.setHeader("Cache-Control", "no-cache");
@@ -17858,9 +17858,13 @@ export function issueRoutes(
       res.status(304).end();
       return;
     }
+    const filtered = query.data.status !== undefined || query.data.limit !== undefined;
     let interactions =
       await interactionsSvc.listForIssue(issue.id, issue);
-    if (req.actor.type === "agent" && req.actor.agentId && req.actor.runId) {
+    // A bounded or filtered read did not show the caller every declined card, so
+    // it must not mark them as read; only a full read records the decline.
+
+    if (!filtered && req.actor.type === "agent" && req.actor.agentId && req.actor.runId) {
       await recordDeclinedInteractionRead(db, { companyId: issue.companyId, agentId: req.actor.agentId, runId: req.actor.runId,
         issue, interactions: interactions as Parameters<typeof recordDeclinedInteractionRead>[1]["interactions"] })
         .catch(error => logger.warn({ err: error, runId: req.actor.runId }, "could not record the declined actions a run read"));

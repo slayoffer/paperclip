@@ -4612,22 +4612,53 @@ export function issueThreadInteractionService(
         woken,
       };
     },
-    changeTokenForIssue: async (issueId: string, issueStatus: string) => {
-      // One aggregate, no row hydration: enough to tell whether the hydrated page
-      // would differ (rows are only ever inserted or updated in place).
-      const [row] = await db
+    changeTokenForIssue: async (issue: {
+      id: string;
+      companyId: string;
+      status: string;
+      executionWorkspaceId: string | null;
+    }) => {
+      // Cheap fingerprint for conditional reads (SYNA-5906): the row count plus a
+      // digest of each row's opaque `revision`, which every writer advances. Never
+      // derive this from updated_at — several writes can share one millisecond
+      // (see the revision trigger in migration 0503).
+      const [summary] = await db
         .select({
           rows: sql<number>`count(*)::int`,
-          latestUpdatedAt: sql<string | null>`max(${issueThreadInteractions.updatedAt})::text`,
-          latestCreatedAt: sql<string | null>`max(${issueThreadInteractions.createdAt})::text`,
+          revisions: sql<string | null>`md5(coalesce(string_agg(${issueThreadInteractions.id}::text || ':' || ${issueThreadInteractions.revision}::text, ',' order by ${issueThreadInteractions.id}), ''))`,
         })
         .from(issueThreadInteractions)
-        .where(eq(issueThreadInteractions.issueId, issueId));
+        .where(eq(issueThreadInteractions.issueId, issue.id));
+      // acceptanceBlocker is projected from workspace state, which can change
+      // without any interaction row changing: include the finalization state of
+      // every pending guarded source run so a 304 cannot hide it.
+      let workspace: Array<{ run: string; finalized: boolean }> | null = null;
+      if (issue.executionWorkspaceId) {
+        const guardedRuns = [...new Set(
+          (await db
+            .select({ sourceRunId: issueThreadInteractions.sourceRunId })
+            .from(issueThreadInteractions)
+            .where(and(
+              eq(issueThreadInteractions.issueId, issue.id),
+              eq(issueThreadInteractions.status, "pending"),
+              isNotNull(issueThreadInteractions.sourceRunId),
+              inArray(issueThreadInteractions.kind, ["request_confirmation", "request_checkbox_confirmation"]),
+            )))
+            .map((row) => row.sourceRunId)
+            .filter((runId): runId is string => Boolean(runId)),
+        )].sort();
+        if (guardedRuns.length > 0) {
+          workspace = await Promise.all(guardedRuns.map(async (run) => ({
+            run,
+            finalized: await runWorkspaceIsFinalized(db, issue.companyId, issue.executionWorkspaceId!, run),
+          })));
+        }
+      }
       return {
-        issueStatus,
-        rows: Number(row?.rows ?? 0),
-        latestUpdatedAt: row?.latestUpdatedAt ?? null,
-        latestCreatedAt: row?.latestCreatedAt ?? null,
+        issueStatus: issue.status,
+        rows: Number(summary?.rows ?? 0),
+        revisions: summary?.revisions ?? null,
+        workspace,
       };
     },
 

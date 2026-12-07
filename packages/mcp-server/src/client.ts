@@ -140,8 +140,11 @@ export class PaperclipApiClient {
 
     if (upperMethod === "GET") {
       const etag = response.headers.get("etag");
+      const cacheControl = (response.headers.get("cache-control") ?? "").toLowerCase();
       this.conditionalCache.delete(cacheKey);
-      if (etag) {
+      // Express adds a default ETag to JSON bodies; only responses that allow a
+      // cached copy participate (no-store responses never do).
+      if (etag && !cacheControl.includes("no-store")) {
         this.conditionalCache.set(cacheKey, { etag, body: parsedBody });
         if (this.conditionalCache.size > CONDITIONAL_CACHE_LIMIT) {
           const oldest = this.conditionalCache.keys().next().value;

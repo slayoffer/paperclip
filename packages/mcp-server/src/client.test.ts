@@ -85,4 +85,22 @@ describe("PaperclipApiClient conditional GETs", () => {
     const client = makeClient();
     await expect(client.requestJson("GET", "/issues/PAP-4/interactions")).rejects.toThrow(/304/);
   });
+
+  it("never caches a no-store response even when Express supplied an etag", async () => {
+    const ifNoneMatches: Array<string | null> = [];
+    const fetchMock = vi.fn(async (_url: URL, init: RequestInit | undefined) => {
+      ifNoneMatches.push(new Headers(init?.headers).get("if-none-match"));
+      return jsonResponse({ log: [] }, {
+        status: 200,
+        headers: { etag: '"default-express-hash"', "cache-control": "no-store" },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = makeClient();
+    await client.requestJson("GET", "/workspaces/ws-1/operations");
+    await client.requestJson("GET", "/workspaces/ws-1/operations");
+
+    expect(ifNoneMatches).toEqual([null, null]);
+  });
 });
