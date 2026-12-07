@@ -161,6 +161,10 @@ const REQUEST_HUMAN_INPUT_FIELDS = new Set([
   "payload",
   "targetRevisionId",
   "continuationPolicy",
+  // The documented quality-review call sets the resolver audience on this field
+  // (REQUIRED_QUALITY_REVIEW_GUIDANCE); the create service reads it. The HTTP route's
+  // requestedResolverPolicy remains the alternative for a caller that posts directly.
+  "resolverPolicy",
 ]);
 // Interaction kinds whose create payload declares `prompt`. The other kinds carry
 // their text in `title`, the question set or the task list.
