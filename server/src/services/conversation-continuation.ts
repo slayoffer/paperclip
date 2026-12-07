@@ -35,9 +35,9 @@ export function claimedAdapterType(run: Pick<typeof heartbeatRuns.$inferSelect, 
  * only.
  */
 export type HeartbeatRunStopEvidence = Pick<typeof heartbeatRuns.$inferSelect,
-  "id" | "companyId" | "status" | "finishedAt" | "processPid" | "processGroupId" |
+  "id" | "companyId" | "issueId" | "status" | "finishedAt" | "processPid" | "processGroupId" |
   "processStartedAt" | "startedAt" | "sessionIdAfter" | "runtimeMode" | "runtimeModeResolvedAt" |
-  "executionStage" | "nativeIssueId" | "nativeSessionId" | "errorCode" | "controllerBootId" |
+  "executionStage" | "nativeIssueId" | "nativeSessionId" | "error" | "errorCode" | "controllerBootId" |
   "controllerLeaseExpiresAt" | "runnerProfileJson" | "resultJson" | "contextSnapshot">;
 
 function conversationRunPredicate() {
@@ -123,7 +123,14 @@ export async function getConversationOwnershipBlocker(db: Db, companyId: string,
       and (${environmentLeases.releasedAt} is null
         or ${environmentLeases.status} = 'pending_cleanup'
         or ${environmentLeases.cleanupStatus} = 'failed'))`;
-  const candidates = await db.select({ run: heartbeatRuns, activeLease }).from(heartbeatRuns)
+  const candidates = await db.select({ run: {
+    id: heartbeatRuns.id,
+    agentId: heartbeatRuns.agentId,
+    processPid: heartbeatRuns.processPid,
+    processGroupId: heartbeatRuns.processGroupId,
+    processStartedAt: heartbeatRuns.processStartedAt,
+    resultJson: heartbeatRuns.resultJson,
+  }, activeLease }).from(heartbeatRuns)
     .where(and(
       eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.runtimeMode, "legacy"),
       conversationRunPredicate(),

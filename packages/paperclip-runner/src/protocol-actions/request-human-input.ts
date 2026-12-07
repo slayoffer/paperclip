@@ -125,6 +125,14 @@ export const requestHumanInputAction = {
               "wake_assignee",
               "wake_assignee_on_accept"
             ]
+          },
+          "resolverPolicy": {
+            "enum": [
+              "anyone",
+              "not_creator",
+              "human_only"
+            ],
+            "description": "Who may resolve the card. The documented quality-review call uses human_only."
           }
         },
         "required": [
