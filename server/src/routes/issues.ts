@@ -17847,35 +17847,51 @@ export function issueRoutes(
       .safeParse(req.query);
     if (!query.success) throw badRequest("Invalid interaction filters");
     const interactionsSvc = issueThreadInteractionService(db);
-    // Cheap conditional re-read (SYNA-5906): the etag is derived from aggregates
-    // over the issue's rows, never from a hydrated page, so an unchanged re-read
-    // serialises nothing.
-    const token = await interactionsSvc.changeTokenForIssue(issue);
-    const etag = interactionChangeEtag(token);
-    res.setHeader("ETag", etag);
-    res.setHeader("Cache-Control", "private, no-cache");
+    // Cheap conditional re-read (SYNA-5906), only for a client that presents a
+    // validator: one aggregate over the issue's rows decides whether the page
+    // changed, so an unchanged re-read never hydrates or serialises it. A plain
+    // read keeps the previous behaviour and pays no extra query.
+    const ifNoneMatch = req.headers["if-none-match"];
     const filtered = query.data.status !== undefined || query.data.limit !== undefined;
-    if (!filtered && req.actor.type === "agent" && req.actor.agentId && req.actor.runId) {
-      // Record the declined tool actions this run read even when the answer is a
-      // 304: a run that reuses a validator still read them, and the decline
-      // continuation must not schedule a duplicate. A bounded or filtered read
-      // did not show every declined card, so it records nothing.
-      const declined = await interactionsSvc.declinedToolActionsForIssue(issue.id);
+    const isAgentRun = req.actor.type === "agent" && req.actor.agentId && req.actor.runId;
+    let finalizedByRun: Map<string, boolean> | undefined;
+    if (ifNoneMatch !== undefined) {
+      const token = await interactionsSvc.changeTokenForIssue(issue);
+      finalizedByRun = token.workspace
+        ? new Map(token.workspace.map((entry) => [entry.run, entry.finalized]))
+        : undefined;
+      // A GitHub tool-action result is a projection of connection metadata that
+      // can change without an interaction revision change: that page never uses
+      // the aggregate token (the body-hash middleware etag stays authoritative).
+      if (!token.githubProjection) {
+        const etag = interactionChangeEtag(token);
+        res.setHeader("ETag", etag);
+        res.setHeader("Cache-Control", "private, no-cache");
+        if (matchesIfNoneMatch(ifNoneMatch, etag)) {
+          if (!filtered && isAgentRun) {
+            // A run that reuses a validator still read the declined actions; the
+            // decline continuation must not schedule a duplicate report.
+            const declined = await interactionsSvc.declinedToolActionsForIssue(issue.id);
+            await recordDeclinedInteractionRead(db, { companyId: issue.companyId, agentId: req.actor.agentId, runId: req.actor.runId,
+              issue, interactions: declined as Parameters<typeof recordDeclinedInteractionRead>[1]["interactions"] })
+              .catch(error => logger.warn({ err: error, runId: req.actor.runId }, "could not record the declined actions a run read"));
+          }
+          res.status(304).end();
+          return;
+        }
+      }
+    }
+    let interactions = finalizedByRun
+      ? await interactionsSvc.listForIssue(issue.id, issue, finalizedByRun)
+      : await interactionsSvc.listForIssue(issue.id, issue);
+    if (!filtered && isAgentRun) {
+      // Record from the rows actually returned, so a decline that lands while the
+      // page is being built is still seen as read. A bounded or filtered read did
+      // not show every declined card, so it records nothing.
       await recordDeclinedInteractionRead(db, { companyId: issue.companyId, agentId: req.actor.agentId, runId: req.actor.runId,
-        issue, interactions: declined as Parameters<typeof recordDeclinedInteractionRead>[1]["interactions"] })
+        issue, interactions: interactions as Parameters<typeof recordDeclinedInteractionRead>[1]["interactions"] })
         .catch(error => logger.warn({ err: error, runId: req.actor.runId }, "could not record the declined actions a run read"));
     }
-    // A GitHub tool-action result is a projection of connection metadata that can
-    // change without an interaction revision change; never answer 304 for it.
-    if (!token.githubProjection && matchesIfNoneMatch(req.headers["if-none-match"], etag)) {
-      res.status(304).end();
-      return;
-    }
-    const finalizedByRun = token.workspace
-      ? new Map(token.workspace.map((entry) => [entry.run, entry.finalized]))
-      : undefined;
-    let interactions =
-      await interactionsSvc.listForIssue(issue.id, issue, finalizedByRun);
     if (query.data.status) {
       interactions = interactions.filter((interaction) => interaction.status === query.data.status);
     }
