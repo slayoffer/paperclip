@@ -2,6 +2,11 @@
 # file under packages/shared/src and packages/plugins/sdk/src. generic-api-key
 # flags a couple of those 40-hex values by entropy; they are git object ids, not
 # credentials. Allowlist the generated file, not the hash pattern.
+#
+# A config file replaces the default rule set, so keep the built-in rules.
+[extend]
+useDefault = true
+
 [[allowlists]]
 description = "source-pin registry (git blob SHA-1s)"
 paths = ['''tests/runner-e2e/source-sdk-public-inputs\.json''']
