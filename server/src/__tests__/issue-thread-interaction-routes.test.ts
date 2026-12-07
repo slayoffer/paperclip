@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import express from "express";
 import { probeReviewApproval } from "../../../tests/runner-e2e/chat-catalog-domains/external-app-review-probe.js";
 import request from "supertest";
@@ -887,15 +888,17 @@ describe("issue thread interaction routes", () => {
       .set("If-None-Match", '"stale"');
 
     // The route sets no aggregate ETag for a projected page, so the response
-    // carries the body hash. Prove it against the body itself: a plain read of
-    // the same page must produce the same ETag, which a misclassified page (one
-    // that wrongly used a change token) could not do.
-    const plain = await request(await createApp())
-      .get("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions");
+    // carries the body hash. Assert the ETag computed independently from the
+    // body: a misclassified page (one that wrongly used a change token) could
+    // not produce this value.
+    const responseBody = JSON.stringify([{
+      id: "interaction-tool", kind: "request_confirmation", status: "pending",
+      sourceRunId: null, acceptanceBlocker: null,
+      payload: { toolAction: { connectionId: "connection-1" } },
+    }]);
+    const expectedBodyEtag = `"${createHash("sha256").update(responseBody).digest("base64url")}"`;
     expect(res.status).toBe(200);
-    expect(plain.status).toBe(200);
-    expect(res.headers.etag).toBeTruthy();
-    expect(res.headers.etag).toBe(plain.headers.etag);
+    expect(res.headers.etag).toBe(expectedBodyEtag);
     expect(mockInteractionService.listForIssue).toHaveBeenCalled();
   });
 
