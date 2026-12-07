@@ -2175,6 +2175,10 @@ export function assertNoPrototypeKeyInRawInput(value: unknown): void {
 // a caller's own drafts is content, not an audience request.
 export const createRequestConfirmationTargetSchema = z.discriminatedUnion("type", [
   requestConfirmationIssueDocumentTargetSchema.strict(),
+  // The read schema and the quality-review flow both carry attachment targets, and
+  // `getIssueAttachmentTargetSnapshot()` validates them: the create-only union must not
+  // reject a card the service supports (Codex P1 on #142).
+  requestConfirmationIssueAttachmentTargetSchema.strict(),
   requestConfirmationCustomTargetSchema.strict(),
 ]);
 
