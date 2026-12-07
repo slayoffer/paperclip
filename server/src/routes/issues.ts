@@ -1504,6 +1504,7 @@ export interface InteractionChangeToken {
   rows: number;
   revisions: string | null;
   workspace: Array<{ run: string; finalized: boolean }> | null;
+  githubProjection: boolean;
 }
 
 // A cheap change token for one issue's interaction page: the row count, a digest
@@ -17846,29 +17847,35 @@ export function issueRoutes(
       .safeParse(req.query);
     if (!query.success) throw badRequest("Invalid interaction filters");
     const interactionsSvc = issueThreadInteractionService(db);
-    // Cheap conditional re-read (SYNA-5906): the etag is derived from an aggregate
+    // Cheap conditional re-read (SYNA-5906): the etag is derived from aggregates
     // over the issue's rows, never from a hydrated page, so an unchanged re-read
-    // costs one aggregate query and serialises nothing.
-    const etag = interactionChangeEtag(
-      await interactionsSvc.changeTokenForIssue(issue),
-    );
+    // serialises nothing.
+    const token = await interactionsSvc.changeTokenForIssue(issue);
+    const etag = interactionChangeEtag(token);
     res.setHeader("ETag", etag);
-    res.setHeader("Cache-Control", "no-cache");
-    if (matchesIfNoneMatch(req.headers["if-none-match"], etag)) {
+    res.setHeader("Cache-Control", "private, no-cache");
+    const filtered = query.data.status !== undefined || query.data.limit !== undefined;
+    if (!filtered && req.actor.type === "agent" && req.actor.agentId && req.actor.runId) {
+      // Record the declined tool actions this run read even when the answer is a
+      // 304: a run that reuses a validator still read them, and the decline
+      // continuation must not schedule a duplicate. A bounded or filtered read
+      // did not show every declined card, so it records nothing.
+      const declined = await interactionsSvc.declinedToolActionsForIssue(issue.id);
+      await recordDeclinedInteractionRead(db, { companyId: issue.companyId, agentId: req.actor.agentId, runId: req.actor.runId,
+        issue, interactions: declined as Parameters<typeof recordDeclinedInteractionRead>[1]["interactions"] })
+        .catch(error => logger.warn({ err: error, runId: req.actor.runId }, "could not record the declined actions a run read"));
+    }
+    // A GitHub tool-action result is a projection of connection metadata that can
+    // change without an interaction revision change; never answer 304 for it.
+    if (!token.githubProjection && matchesIfNoneMatch(req.headers["if-none-match"], etag)) {
       res.status(304).end();
       return;
     }
-    const filtered = query.data.status !== undefined || query.data.limit !== undefined;
+    const finalizedByRun = token.workspace
+      ? new Map(token.workspace.map((entry) => [entry.run, entry.finalized]))
+      : undefined;
     let interactions =
-      await interactionsSvc.listForIssue(issue.id, issue);
-    // A bounded or filtered read did not show the caller every declined card, so
-    // it must not mark them as read; only a full read records the decline.
-
-    if (!filtered && req.actor.type === "agent" && req.actor.agentId && req.actor.runId) {
-      await recordDeclinedInteractionRead(db, { companyId: issue.companyId, agentId: req.actor.agentId, runId: req.actor.runId,
-        issue, interactions: interactions as Parameters<typeof recordDeclinedInteractionRead>[1]["interactions"] })
-        .catch(error => logger.warn({ err: error, runId: req.actor.runId }, "could not record the declined actions a run read"));
-    }
+      await interactionsSvc.listForIssue(issue.id, issue, finalizedByRun);
     if (query.data.status) {
       interactions = interactions.filter((interaction) => interaction.status === query.data.status);
     }

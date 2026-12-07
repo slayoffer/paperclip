@@ -2605,6 +2605,7 @@ export function issueThreadInteractionService(
   async function withAcceptanceReadiness(
     interactions: IssueThreadInteraction[],
     issueWorkspace?: { companyId: string; executionWorkspaceId: string | null },
+    finalizedByRun?: Map<string, boolean>,
   ): Promise<IssueThreadInteraction[]> {
     interactions = await projectGitHubInteractionErrors(db, interactions);
     const guarded = interactions.filter((interaction) =>
@@ -2636,7 +2637,11 @@ export function issueThreadInteractionService(
     const sourceRunIds = [...new Set(guarded.map((interaction) => interaction.sourceRunId!))];
     const pendingRunIds = new Set<string>();
     await Promise.all(sourceRunIds.map(async (runId) => {
-      if (!await runWorkspaceIsFinalized(db, companyId, executionWorkspaceId, runId)) {
+      // The conditional-read token already resolved these; reuse it instead of
+      // asking the workspace table twice for one response (SYNA-5906 review).
+      const finalized = finalizedByRun?.get(runId)
+        ?? await runWorkspaceIsFinalized(db, companyId, executionWorkspaceId, runId);
+      if (!finalized) {
         pendingRunIds.add(runId);
       }
     }));
@@ -4654,17 +4659,45 @@ export function issueThreadInteractionService(
           })));
         }
       }
+      // A GitHub tool-action result is a projection of connection/application
+      // metadata that can change without any interaction row changing, so a page
+      // containing one never answers a conditional read with a 304.
+      const [githubCandidate] = await db
+        .select({ id: sql<string | null>`min(${issueThreadInteractions.id}::text)` })
+        .from(issueThreadInteractions)
+        .where(and(
+          eq(issueThreadInteractions.issueId, issue.id),
+          eq(issueThreadInteractions.kind, "request_confirmation"),
+          sql`${issueThreadInteractions.payload} ? 'toolAction'`,
+        ));
       return {
         issueStatus: issue.status,
         rows: Number(summary?.rows ?? 0),
         revisions: summary?.revisions ?? null,
         workspace,
+        githubProjection: Boolean(githubCandidate?.id),
       };
     },
+
+    declinedToolActionsForIssue: async (issueId: string) =>
+      db
+        .select({
+          id: issueThreadInteractions.id,
+          kind: issueThreadInteractions.kind,
+          status: issueThreadInteractions.status,
+          payload: issueThreadInteractions.payload,
+        })
+        .from(issueThreadInteractions)
+        .where(and(
+          eq(issueThreadInteractions.issueId, issueId),
+          eq(issueThreadInteractions.kind, "request_confirmation"),
+          eq(issueThreadInteractions.status, "rejected"),
+        )) as Promise<Array<{ id: string; kind: string; status: string; payload: unknown }>>,
 
     listForIssue: async (
       issueId: string,
       known?: { status: string; companyId: string; executionWorkspaceId: string | null },
+      finalizedByRun?: Map<string, boolean>,
     ) => {
       const [rows, issue] = await Promise.all([
         db
@@ -4701,7 +4734,7 @@ export function issueThreadInteractionService(
             : row,
         ),
       );
-      return withAcceptanceReadiness(interactions, issue);
+      return withAcceptanceReadiness(interactions, issue, finalizedByRun);
     },
 
     getById: async (interactionId: string) => {

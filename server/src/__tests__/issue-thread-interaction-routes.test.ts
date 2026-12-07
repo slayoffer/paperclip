@@ -34,6 +34,7 @@ const mockProjectService = vi.hoisted(() => ({ getById: vi.fn() }));
 
 const mockInteractionService = vi.hoisted(() => ({
   listForIssue: vi.fn(),
+  changeTokenForIssue: vi.fn(),
   getForIssue: vi.fn(),
   create: vi.fn(),
   acceptInteraction: vi.fn(),
@@ -370,6 +371,7 @@ describe("issue thread interaction routes", () => {
     mockProjectService.getById.mockImplementation(async (id: string) => ({ id, companyId: "company-1" }));
     mockIssueService.listReviewAttention.mockResolvedValue(new Map());
     mockInteractionService.listForIssue.mockResolvedValue([]);
+    mockInteractionService.changeTokenForIssue.mockResolvedValue({ issueStatus: "in_progress", rows: 0, revisions: null, workspace: null });
     mockInteractionService.expireRequestConfirmationsSupersededByHistoricalComments.mockResolvedValue([]);
     mockInteractionService.expirePendingInteractionsForTerminalIssue.mockResolvedValue([]);
     mockInteractionService.getForIssue.mockResolvedValue({

@@ -6,6 +6,7 @@ const base = {
   rows: 3,
   revisions: "d41d8cd98f00b204e9800998ecf8427e",
   workspace: null as Array<{ run: string; finalized: boolean }> | null,
+  githubProjection: false,
 };
 
 describe("interactions conditional reads", () => {
