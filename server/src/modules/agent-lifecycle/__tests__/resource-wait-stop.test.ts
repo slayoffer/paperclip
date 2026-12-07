@@ -62,6 +62,19 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     } finally { await work.stop(); }
   });
 
+  it("finishes a stop for a run the dispatcher cancelled before it claimed an execution", async () => {
+    // heartbeat.legacyRepairDispatchBlock cancels with this code and returns dispatched:false, so no
+    // process ever started and no stop confirmation can ever follow (SYNA-5938: 291,657 pending
+    // stop checks on PM·Codex came from two such runs).
+    const { agent, run } = await fixture("legacy_disposition_repair_suppressed", "dispatching");
+    const [changed] = await db.update(heartbeatRuns).set({
+      resultJson: { cancellation: { source: "unknown", expected: false, reason: "Disposition repair suppressed: recorded_disposition" } },
+    }).where(eq(heartbeatRuns.id, run.id)).returning();
+    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(true);
+    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(true);
+    expect(changed.errorCode).toBe("legacy_disposition_repair_suppressed");
+  });
+
   it.each([
     { resultJson: {} },
     { resultJson: { executionRecovery: { kind: "workspace_wait", providerWorkStarted: true } } },
