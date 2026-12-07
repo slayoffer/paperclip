@@ -4612,6 +4612,25 @@ export function issueThreadInteractionService(
         woken,
       };
     },
+    changeTokenForIssue: async (issueId: string, issueStatus: string) => {
+      // One aggregate, no row hydration: enough to tell whether the hydrated page
+      // would differ (rows are only ever inserted or updated in place).
+      const [row] = await db
+        .select({
+          rows: sql<number>`count(*)::int`,
+          latestUpdatedAt: sql<string | null>`max(${issueThreadInteractions.updatedAt})::text`,
+          latestCreatedAt: sql<string | null>`max(${issueThreadInteractions.createdAt})::text`,
+        })
+        .from(issueThreadInteractions)
+        .where(eq(issueThreadInteractions.issueId, issueId));
+      return {
+        issueStatus,
+        rows: Number(row?.rows ?? 0),
+        latestUpdatedAt: row?.latestUpdatedAt ?? null,
+        latestCreatedAt: row?.latestCreatedAt ?? null,
+      };
+    },
+
     listForIssue: async (
       issueId: string,
       known?: { status: string; companyId: string; executionWorkspaceId: string | null },

@@ -48,7 +48,20 @@ async function parseResponseBody(response: Response): Promise<unknown> {
   }
 }
 
+interface ConditionalCacheEntry {
+  etag: string;
+  body: unknown;
+}
+
+// Bounded per-process cache of validated GET bodies. Only responses that carry an
+// ETag participate, so today that is the interactions route; the server answers a
+// matching If-None-Match with 304 and no body, and the client serves the body it
+// already has (SYNA-5906).
+const CONDITIONAL_CACHE_LIMIT = 256;
+
 export class PaperclipApiClient {
+  private readonly conditionalCache = new Map<string, ConditionalCacheEntry>();
+
   constructor(private readonly config: PaperclipMcpConfig) {}
 
   get defaults() {
@@ -91,22 +104,50 @@ export class PaperclipApiClient {
     if ((options.includeRunId ?? isWriteMethod(method)) && this.config.runId) {
       headers["X-Paperclip-Run-Id"] = this.config.runId;
     }
+    const upperMethod = method.toUpperCase();
+    const cacheKey = `${upperMethod} ${path}`;
+    const cached = upperMethod === "GET" ? this.conditionalCache.get(cacheKey) : undefined;
+    if (cached) {
+      headers["If-None-Match"] = cached.etag;
+    }
 
     const response = await fetch(url, {
       method,
       headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
     });
+    if (response.status === 304) {
+      if (cached) return cached.body as T;
+      throw new PaperclipApiError({
+        status: 304,
+        method: upperMethod,
+        path,
+        body: null,
+        message: `${upperMethod} ${path} failed with 304`,
+      });
+    }
     const parsedBody = await parseResponseBody(response);
 
     if (!response.ok) {
       throw new PaperclipApiError({
         status: response.status,
-        method: method.toUpperCase(),
+        method: upperMethod,
         path,
         body: parsedBody,
-        message: buildErrorMessage(method.toUpperCase(), path, response.status, parsedBody),
+        message: buildErrorMessage(upperMethod, path, response.status, parsedBody),
       });
+    }
+
+    if (upperMethod === "GET") {
+      const etag = response.headers.get("etag");
+      this.conditionalCache.delete(cacheKey);
+      if (etag) {
+        this.conditionalCache.set(cacheKey, { etag, body: parsedBody });
+        if (this.conditionalCache.size > CONDITIONAL_CACHE_LIMIT) {
+          const oldest = this.conditionalCache.keys().next().value;
+          if (oldest !== undefined) this.conditionalCache.delete(oldest);
+        }
+      }
     }
 
     return parsedBody as T;

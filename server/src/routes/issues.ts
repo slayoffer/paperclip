@@ -1499,6 +1499,37 @@ export function projectWakeDiagnosticReason(value: string | null) {
   return ISSUE_WAKE_DIAGNOSTIC_KNOWN_REASONS.has(value) ? value : "other";
 }
 
+export interface InteractionChangeToken {
+  issueStatus: string;
+  rows: number;
+  latestUpdatedAt: string | null;
+  latestCreatedAt: string | null;
+}
+
+// A cheap change token for one issue's interaction page: the row count plus the
+// newest updated/created stamps, and the issue status (a terminal issue projects
+// pending rows as expired). The token is derived without hydrating any row, so a
+// conditional re-read costs one aggregate query instead of a full page.
+export function interactionChangeEtag(token: InteractionChangeToken): string {
+  const digest = createHash("sha256")
+    .update(JSON.stringify([token.issueStatus, token.rows, token.latestUpdatedAt, token.latestCreatedAt]))
+    .digest("hex")
+    .slice(0, 32);
+  return `"${digest}"`;
+}
+
+export function matchesIfNoneMatch(
+  header: string | string[] | undefined,
+  etag: string,
+): boolean {
+  const raw = Array.isArray(header) ? header.join(",") : header;
+  if (!raw) return false;
+  return raw.split(",").some((candidate) => {
+    const value = candidate.trim();
+    return value === "*" || value === etag || value === `W/${etag}`;
+  });
+}
+
 function projectWakeDiagnosticStatus(value: string) {
   return ISSUE_WAKE_DIAGNOSTIC_KNOWN_STATUSES.has(value) ? value : "other";
 }
@@ -17806,12 +17837,39 @@ export function issueRoutes(
     );
     if (!issue) return;
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
-    const interactions =
-      await issueThreadInteractionService(db).listForIssue(issue.id, issue);
+    const query = z
+      .object({
+        limit: z.coerce.number().int().min(1).max(100).optional(),
+        status: z.string().max(64).optional(),
+      })
+      .strict()
+      .safeParse(req.query);
+    if (!query.success) throw badRequest("Invalid interaction filters");
+    const interactionsSvc = issueThreadInteractionService(db);
+    // Cheap conditional re-read (SYNA-5906): the etag is derived from an aggregate
+    // over the issue's rows, never from a hydrated page, so an unchanged re-read
+    // costs one aggregate query and serialises nothing.
+    const etag = interactionChangeEtag(
+      await interactionsSvc.changeTokenForIssue(issue.id, issue.status),
+    );
+    res.setHeader("ETag", etag);
+    res.setHeader("Cache-Control", "no-cache");
+    if (matchesIfNoneMatch(req.headers["if-none-match"], etag)) {
+      res.status(304).end();
+      return;
+    }
+    let interactions =
+      await interactionsSvc.listForIssue(issue.id, issue);
     if (req.actor.type === "agent" && req.actor.agentId && req.actor.runId) {
       await recordDeclinedInteractionRead(db, { companyId: issue.companyId, agentId: req.actor.agentId, runId: req.actor.runId,
         issue, interactions: interactions as Parameters<typeof recordDeclinedInteractionRead>[1]["interactions"] })
         .catch(error => logger.warn({ err: error, runId: req.actor.runId }, "could not record the declined actions a run read"));
+    }
+    if (query.data.status) {
+      interactions = interactions.filter((interaction) => interaction.status === query.data.status);
+    }
+    if (query.data.limit) {
+      interactions = interactions.slice(0, query.data.limit);
     }
     res.json(interactions);
   });
