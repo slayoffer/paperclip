@@ -2460,10 +2460,11 @@ async function findAcceptedPlanDocumentInteraction(
       row.payload,
       input.sourceIssueId,
     );
+    // UUIDs are case-insensitive: a bridge may send either spelling.
     if (
-      target?.issueId === input.sourceIssueId &&
+      target?.issueId.toLowerCase() === input.sourceIssueId.toLowerCase() &&
       target.key === "plan" &&
-      target.revisionId === input.acceptedPlanRevisionId
+      target.revisionId.toLowerCase() === input.acceptedPlanRevisionId.toLowerCase()
     ) {
       return { id: row.id };
     }
@@ -10220,6 +10221,9 @@ export function issueService(db: Db) {
       sourceIssueId: string,
       data: AcceptedPlanDecompositionInput,
     ) => {
+      // GUID spellings are case-insensitive; the fingerprint and every lookup
+      // use the lowercase form so a retry with another spelling is the same request.
+      data = { ...data, acceptedPlanRevisionId: data.acceptedPlanRevisionId.toLowerCase() };
       const sourceIssue = await db
         .select({
           id: issues.id,

@@ -27,6 +27,7 @@ import { readReleaseRun, type ReleaseRun } from "./release-run-read.js";
 import { isGovernancePauseStop } from "../../../services/governance-pause-stop.js";
 import { agentRunSupersededByFreshContinuation } from "../../../agent-run-cancellation.js";
 import { freshContinuationIsolatesRun } from "../../../services/fresh-continuation-fallback.js";
+import { canonicalJson } from "../../../services/canonical-json.js";
 import type { Db } from "@paperclipai/db";
 import { deliveredQueuedCommentIds, EXTERNAL_CHAT_MESSAGE_WAKE_MUTATION, EXTERNAL_CHAT_MESSAGE_WAKE_REASON } from "../../../services/queued-comment-delivery.js";
 import { extractIssueReferenceIdentifiers, isUuidLike } from "@paperclipai/shared";
@@ -1141,9 +1142,14 @@ export function createWakeAdmissionWriter(rawTx: IssueAdmissionDbTransaction, ad
         payload: withQueuedCommentIdsInWakePayload(primary.payload, commentIds, { preserveSource: true }), updatedAt: now,
       }).where(and(eq(agentWakeupRequests.id, primary.id), eq(agentWakeupRequests.companyId, input.companyId),
         eq(agentWakeupRequests.agentId, input.agentId), eq(agentWakeupRequests.runId, current.id), eq(agentWakeupRequests.status, primary.status)));
+      // SYNA-5712 (master): a coalesced merge that leaves the snapshot identical must not rewrite the
+      // column — it feeds expression indexes (a non-HOT update plus a fresh TOAST value). updated_at
+      // still advances; the orphan reaper's grace period reads it.
+      const mergedSnapshot = withRunRedactionHistory(input.mergedContextSnapshot, current.contextSnapshot);
+      const sameSnapshot = canonicalJson(mergedSnapshot) === canonicalJson(current.contextSnapshot);
       const mergedRun = await tx
         .update(heartbeatRuns)
-        .set({ contextSnapshot: withRunRedactionHistory(input.mergedContextSnapshot, current.contextSnapshot), updatedAt: now })
+        .set(sameSnapshot ? { updatedAt: now } : { contextSnapshot: mergedSnapshot, updatedAt: now })
         .where(
           and(
             eq(heartbeatRuns.id, input.activeExecutionRunId),

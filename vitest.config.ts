@@ -16,6 +16,7 @@ export default defineConfig({
       "packages/shared",
       "packages/skills-catalog",
       "packages/db",
+      "packages/mcp-server",
       "packages/adapter-utils",
       "packages/adapters/claude-local",
       "packages/adapters/codex-local",

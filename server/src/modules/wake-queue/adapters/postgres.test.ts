@@ -1792,6 +1792,27 @@ describeEmbeddedPostgres("wake-queue postgres adapter", () => {
         .toEqual({ taskKey: "issue-1", commentId: "fresh-input", ...history });
     });
 
+    // SYNA-5712: an identical merged snapshot must not rewrite the row (a rewrite re-TOASTs the snapshot and
+    // touches its expression indexes, which is what kept these updates non-HOT). Adapted to this branch's
+    // writer API (`createWakeAdmissionWriter(tx, companyId)`).
+    it("keeps an identical snapshot as a timestamp-only coalesce update (SYNA-5712)", async () => {
+      const companyId = await seedCompany();
+      const agentId = await seedAgent({ companyId });
+      const snapshot = { taskKey: "issue-1", commentId: "c1" };
+      const runId = await seedRun({ companyId, agentId, status: "running", contextSnapshot: snapshot });
+      const [before] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await db.transaction(async tx => createWakeAdmissionWriter(tx, companyId).coalesceIntoActiveExecutionRun({
+        companyId, activeExecutionRunId: runId, activeExecutionRunStatus: "running", mergedContextSnapshot: snapshot,
+        agentId, source: "on_demand", triggerDetail: null, payload: null,
+        requestedByActorType: "user", requestedByActorId: null, idempotencyKey: null,
+      }));
+      const [after] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, runId));
+      // updated_at still advances (the orphan reaper reads it); the snapshot content is unchanged.
+      expect(after.updatedAt.toISOString()).not.toBe(before.updatedAt.toISOString());
+      expect(after.contextSnapshot).toEqual(snapshot);
+    });
+
     // Review test (b), the coalesce write: a foreign company affects no row
     // on the active execution run either.
     it("refuses to coalesce into a run for a company that does not own it, and leaves the run and the wake table untouched", async () => {

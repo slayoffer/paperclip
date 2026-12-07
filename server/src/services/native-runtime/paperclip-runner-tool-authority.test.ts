@@ -880,6 +880,74 @@ describe("PaperclipRunnerToolAuthority", () => {
     },
   );
 
+  // SYNA-5429: request_human_input builds its create input from named fields, so a
+  // resolver policy would vanish there and the card would inherit `anyone`.
+  it.each([
+    ["at the top level", { requestedResolverPolicy: "human_only" }, "PRL"],
+    ["with a misspelling", { requested_resolver_policy: "human_only" }, "PRM"],
+    ["inside payload", { payload: { version: 1, requestedResolverPolicy: "human_only" } }, "PRP"],
+  ])("refuses a resolver policy field %s instead of dropping it", async (label, extra, prefix) => {
+    const binding = {
+      companyId: randomUUID(),
+      agentId: randomUUID(),
+      issueId: randomUUID(),
+      runId: randomUUID(),
+    };
+    await db.insert(companies).values({
+      id: binding.companyId,
+      name: "Policy refusal",
+      issuePrefix: prefix,
+    });
+    await db.insert(agents).values({
+      id: binding.agentId,
+      companyId: binding.companyId,
+      name: "Policy agent",
+      adapterType: "paperclip_runner",
+      status: "active",
+    });
+    await db.insert(issues).values({
+      id: binding.issueId,
+      companyId: binding.companyId,
+      title: "Policy on reviewed task",
+      status: "in_review",
+      workMode: "standard",
+      reviewPolicy: "human_only",
+      assigneeAgentId: binding.agentId,
+    });
+    await db.insert(heartbeatRuns).values({
+      id: binding.runId,
+      companyId: binding.companyId,
+      agentId: binding.agentId,
+      status: "running",
+      runtimeMode: "native",
+      nativeIssueId: binding.issueId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      contextSnapshot: { issueId: binding.issueId },
+    });
+    await db
+      .update(issues)
+      .set({ executionRunId: binding.runId })
+      .where(eq(issues.id, binding.issueId));
+    const authority = new PaperclipRunnerToolAuthority(db, binding);
+
+    const callId = `policy-refusal-${label.replace(/\W+/g, "-")}`;
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId,
+      arguments: {
+        idempotencyKey: callId,
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "wake_assignee",
+        ...extra,
+      },
+    })).rejects.toThrow(/requestedResolverPolicy|requested_resolver_policy|resolver policy|does not accept field/i);
+    expect(await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.issueId, binding.issueId))).toHaveLength(0);
+  });
+
   it.each(["choice", "text", "mixed"] as const)("executes the advertised %s question once on the bound reviewed task", async (answerMode) => {
     const binding = {
       companyId: randomUUID(),
@@ -946,6 +1014,8 @@ describe("PaperclipRunnerToolAuthority", () => {
     expect(payloadDescription).toContain("at least two meaningful options");
     expect(payloadDescription).toContain("questionSet");
     expect(payloadDescription).not.toContain("use exactly");
+    // The questions kind declares no payload-level prompt; the runner refuses a
+    // duplicate by name instead of removing it (SYNA-5429).
     const payload = answerMode === "choice"
       ? { version: 1, questions }
       : {
@@ -980,7 +1050,7 @@ describe("PaperclipRunnerToolAuthority", () => {
         kind: "ask_user_questions",
         status: "pending",
         continuationPolicy: "wake_assignee",
-        payload,
+        payload: answerMode === "choice" ? { version: 1, questions } : payload,
       },
     });
     await expect(
@@ -1012,6 +1082,357 @@ describe("PaperclipRunnerToolAuthority", () => {
         (entry) => entry.action === "issue.thread_interaction_created",
       ),
     ).toHaveLength(1);
+  });
+
+  it("refuses a duplicate payload prompt and a foreign payload version", async () => {
+    const binding = {
+      companyId: randomUUID(),
+      agentId: randomUUID(),
+      issueId: randomUUID(),
+      runId: randomUUID(),
+    };
+    await db.insert(companies).values({
+      id: binding.companyId,
+      name: "Undeclared payload",
+      issuePrefix: "RQX",
+    });
+    await db.insert(agents).values({
+      id: binding.agentId,
+      companyId: binding.companyId,
+      name: "Undeclared payload agent",
+      adapterType: "paperclip_runner",
+      status: "active",
+    });
+    await db.insert(issues).values({
+      id: binding.issueId,
+      companyId: binding.companyId,
+      title: "Undeclared payload on reviewed task",
+      status: "in_review",
+      workMode: "standard",
+      assigneeAgentId: binding.agentId,
+    });
+    await db.insert(heartbeatRuns).values({
+      id: binding.runId,
+      companyId: binding.companyId,
+      agentId: binding.agentId,
+      status: "running",
+      runtimeMode: "native",
+      nativeIssueId: binding.issueId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      contextSnapshot: { issueId: binding.issueId },
+    });
+    await db
+      .update(issues)
+      .set({ executionRunId: binding.runId })
+      .where(eq(issues.id, binding.issueId));
+    const authority = new PaperclipRunnerToolAuthority(db, binding);
+    const questions = [{
+      id: "color",
+      prompt: "Choose one color",
+      selectionMode: "single",
+      required: true,
+      options: [
+        { id: "amber", label: "Amber" },
+        { id: "cobalt", label: "Cobalt" },
+      ],
+    }];
+    const baseArguments = {
+      interactionKind: "questions",
+      title: "Choose one color",
+      prompt: "Choose one color",
+      continuationPolicy: "wake_assignee",
+    };
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "duplicate-payload-prompt",
+      arguments: {
+        ...baseArguments,
+        idempotencyKey: "duplicate-payload-prompt",
+        payload: { version: 1, questions, prompt: "Choose one color" },
+      },
+    })).rejects.toThrow(/payload\.prompt/);
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "foreign-payload-version",
+      arguments: {
+        ...baseArguments,
+        idempotencyKey: "foreign-payload-version",
+        payload: { version: 2, questions },
+      },
+    })).rejects.toThrow(/payload\.version/);
+    const firstRevision = "11111111-1111-4111-8111-111111111111";
+    const secondRevision = "22222222-2222-4222-8222-222222222222";
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "conflicting-revisions",
+      arguments: {
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        idempotencyKey: "conflicting-revisions",
+        targetRevisionId: firstRevision,
+        payload: { target: { type: "issue_document", key: "plan", revisionId: secondRevision } },
+      },
+    })).rejects.toThrow(/two different revisions/);
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "null-target-with-revision",
+      arguments: {
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        idempotencyKey: "null-target-with-revision",
+        targetRevisionId: firstRevision,
+        payload: { target: null },
+      },
+    })).rejects.toThrow(/payload\.target object, not null/);
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "conflicting-prompts",
+      arguments: {
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        idempotencyKey: "conflicting-prompts",
+        payload: { prompt: "Apply a different plan?" },
+      },
+    })).rejects.toThrow(/two different prompts/);
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "custom-target-with-revision",
+      arguments: {
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        idempotencyKey: "custom-target-with-revision",
+        targetRevisionId: firstRevision,
+        payload: { target: { type: "custom", key: "review" } },
+      },
+    })).rejects.toThrow(/not an issue document/);
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "null-target-revision",
+      arguments: {
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        idempotencyKey: "null-target-revision",
+        targetRevisionId: firstRevision,
+        payload: { target: { type: "issue_document", key: "plan", revisionId: null } },
+      },
+    })).rejects.toThrow(/document revision in payload\.target, not null/);
+    const protoArguments = JSON.parse(
+      '{"idempotencyKey":"proto-key","interactionKind":"questions","title":"Choose a color","prompt":"Choose a color","continuationPolicy":"wake_assignee","__proto__":"human_only","payload":{"version":1,"questions":[{"id":"color","prompt":"Choose a color","selectionMode":"single","options":[{"id":"amber","label":"Amber"},{"id":"cobalt","label":"Cobalt"}]}]}}',
+    );
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "proto-key",
+      arguments: protoArguments,
+    })).rejects.toThrow(/__proto__/);
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "null-target-issue",
+      arguments: {
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        idempotencyKey: "null-target-issue",
+        targetRevisionId: firstRevision,
+        payload: { target: { type: "issue_document", key: "plan", issueId: null } },
+      },
+    })).rejects.toThrow(/issueId as a GUID or omits it/);
+    await expect(authority.execute({
+      tool: "request_human_input",
+      callId: "null-payload",
+      arguments: {
+        idempotencyKey: "null-payload",
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        payload: null,
+      },
+    })).rejects.toThrow(/payload as an object, not null/);
+    expect(
+      await db
+        .select()
+        .from(issueThreadInteractions)
+        .where(eq(issueThreadInteractions.issueId, binding.issueId)),
+    ).toHaveLength(0);
+    // The same prompt with edge whitespace is not a conflict: both sides trim.
+    const spaced = await authority.execute({
+      tool: "request_human_input",
+      callId: "spaced-prompt",
+      arguments: {
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        idempotencyKey: "spaced-prompt",
+        payload: { prompt: "Apply the plan? " },
+      },
+    });
+    expect(spaced).toMatchObject({
+      interaction: { kind: "request_confirmation", payload: { prompt: "Apply the plan?" } },
+    });
+    const preserved = await authority.execute({
+      tool: "request_human_input",
+      callId: "explicit-null-label",
+      arguments: {
+        interactionKind: "confirmation",
+        title: "Apply the plan",
+        prompt: "Apply the plan?",
+        continuationPolicy: "none",
+        idempotencyKey: "explicit-null-label",
+        payload: { acceptLabel: null },
+      },
+    });
+    expect(preserved).toMatchObject({
+      interaction: { kind: "request_confirmation", payload: { acceptLabel: null } },
+    });
+  });
+
+  it("binds a planning confirmation to the requested plan revision", async () => {
+    const binding = {
+      companyId: randomUUID(),
+      agentId: randomUUID(),
+      issueId: randomUUID(),
+      runId: randomUUID(),
+    };
+    await db.insert(companies).values({
+      id: binding.companyId,
+      name: "Planning target",
+      issuePrefix: "RQP",
+    });
+    await db.insert(agents).values({
+      id: binding.agentId,
+      companyId: binding.companyId,
+      name: "Planning target agent",
+      adapterType: "paperclip_runner",
+      status: "active",
+    });
+    await db.insert(issues).values({
+      id: binding.issueId,
+      companyId: binding.companyId,
+      title: "Plan on the bound task",
+      status: "in_progress",
+      workMode: "planning",
+      assigneeAgentId: binding.agentId,
+    });
+    await db.insert(heartbeatRuns).values({
+      id: binding.runId,
+      companyId: binding.companyId,
+      agentId: binding.agentId,
+      status: "running",
+      runtimeMode: "native",
+      nativeIssueId: binding.issueId,
+      invocationSource: "assignment",
+      triggerDetail: "system",
+      contextSnapshot: { issueId: binding.issueId },
+    });
+    await db
+      .update(issues)
+      .set({ executionRunId: binding.runId })
+      .where(eq(issues.id, binding.issueId));
+    const service = documentService(db);
+    await service.upsertIssueDocument({
+      issueId: binding.issueId,
+      key: "plan",
+      format: "markdown",
+      body: "# Planning target",
+      baseRevisionId: null,
+      createdByAgentId: binding.agentId,
+      createdByRunId: binding.runId,
+    });
+    const plan = await service.getIssueDocumentByKey(binding.issueId, "plan");
+    expect(plan).not.toBeNull();
+    const authority = new PaperclipRunnerToolAuthority(db, binding);
+    const inferred = await authority.execute({
+      tool: "request_human_input",
+      callId: "planning-inferred-target",
+      arguments: {
+        idempotencyKey: "planning-inferred-target",
+        interactionKind: "confirmation",
+        title: "Approve the plan",
+        prompt: "Approve this plan revision?",
+        payload: {},
+        targetRevisionId: plan!.latestRevisionId,
+        continuationPolicy: "wake_assignee_on_accept",
+      },
+    });
+    expect(inferred).toMatchObject({
+      interaction: {
+        kind: "request_confirmation",
+        payload: {
+          target: {
+            type: "issue_document",
+            issueId: binding.issueId,
+            key: "plan",
+            revisionId: plan!.latestRevisionId,
+          },
+        },
+      },
+    });
+    const merged = await authority.execute({
+      tool: "request_human_input",
+      callId: "planning-merged-target",
+      arguments: {
+        idempotencyKey: "planning-merged-target",
+        interactionKind: "confirmation",
+        title: "Approve the plan",
+        prompt: "Approve this plan revision?",
+        payload: { target: { type: "issue_document", key: "plan" } },
+        targetRevisionId: plan!.latestRevisionId,
+        continuationPolicy: "wake_assignee_on_accept",
+      },
+    });
+    expect(merged).toMatchObject({
+      interaction: {
+        kind: "request_confirmation",
+        payload: {
+          target: {
+            type: "issue_document",
+            issueId: binding.issueId,
+            key: "plan",
+            revisionId: plan!.latestRevisionId,
+          },
+        },
+      },
+    });
+    // Two spellings of one UUID are one revision; the stored id is lowercase.
+    const mixedCase = await authority.execute({
+      tool: "request_human_input",
+      callId: "planning-mixed-case-revision",
+      arguments: {
+        idempotencyKey: "planning-mixed-case-revision",
+        interactionKind: "confirmation",
+        title: "Approve the plan",
+        prompt: "Approve this plan revision?",
+        payload: {
+          target: {
+            type: "issue_document",
+            key: "plan",
+            revisionId: plan!.latestRevisionId!.toUpperCase(),
+          },
+        },
+        targetRevisionId: plan!.latestRevisionId,
+        continuationPolicy: "wake_assignee_on_accept",
+      },
+    });
+    expect(mixedCase).toMatchObject({
+      interaction: {
+        payload: {
+          target: { revisionId: plan!.latestRevisionId },
+        },
+      },
+    });
   });
 
   it("does not project a foreign-company task through approval context", async () => {

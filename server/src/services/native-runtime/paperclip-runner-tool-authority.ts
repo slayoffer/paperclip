@@ -32,7 +32,7 @@ import { isConversation } from "../agent-conversations.js";
 import { setIssueTitle } from "../issue-title.js";
 import { externalObjectService } from "../external-objects.js";
 import { instanceSettingsService } from "../instance-settings.js";
-import { fastResponseHistoryBody, setIssueTitleSchema } from "@paperclipai/shared";
+import { fastResponseHistoryBody, findOwnPrototypeKeyInRawInput, setIssueTitleSchema } from "@paperclipai/shared";
 import { authorizeInstructionCommit } from "../agent-instruction-authorization.js";
 import { executeAgentInstructionTool } from "./agent-instruction-tools.js";
 import { createReadStream } from "node:fs";
@@ -150,6 +150,25 @@ import { logger } from "../../middleware/logger.js";
 // Artifacts are at most RUNNER_API_MAX_BYTES; a healthy read takes seconds.
 // Stay well inside the provider MCP client's five-minute request cutoff.
 const ARTIFACT_STORAGE_READ_TIMEOUT_MS = 60_000;
+// The fields the task_owner and task_runner `request_human_input` contracts declare.
+// The authority builds the create input from these names, so any other key would be
+// lost silently (SYNA-5429); every caller is refused instead.
+const REQUEST_HUMAN_INPUT_FIELDS = new Set([
+  "idempotencyKey",
+  "interactionKind",
+  "title",
+  "prompt",
+  "payload",
+  "targetRevisionId",
+  "continuationPolicy",
+]);
+// Interaction kinds whose create payload declares `prompt`. The other kinds carry
+// their text in `title`, the question set or the task list.
+const PAYLOAD_PROMPT_INTERACTION_KINDS = new Set([
+  "request_confirmation",
+  "request_checkbox_confirmation",
+  "request_item_verdicts",
+]);
 const EXTERNAL_WORKSPACE_OPERATIONS = new Set(["get_workspace", "list_workspaces", "select_workspace", "prepare_repository", "register_deliverable"]);
 const IMPLEMENTED_OPERATIONS = new Set([
   "send_chat_message",
@@ -3360,6 +3379,30 @@ export class PaperclipRunnerToolAuthority {
   }
 
   async #requestHumanInput(input: Record<string, unknown>, identityContextId: string | null, receiptOnly = false): Promise<unknown> {
+    // SYNA-5429: this operation builds its create input from named fields, so any
+    // other key would be dropped here and the card would inherit `anyone`. It takes
+    // only the fields its contract declares; refuse every other key by name.
+    // Undeclared keys inside `payload` reach the strict create payload and are refused there.
+    // Zod drops an own `__proto__` key by its pollution guard, so scan the raw input.
+    const prototypeKey = findOwnPrototypeKeyInRawInput(input);
+    if (prototypeKey) {
+      throw badRequest(
+        `request_human_input does not accept the key "__proto__" at ${prototypeKey.join(".")}.`,
+      );
+    }
+    const undeclaredFields = Object.keys(input).filter((key) => !REQUEST_HUMAN_INPUT_FIELDS.has(key));
+    if (undeclaredFields.length > 0) {
+      throw badRequest(
+        `request_human_input does not accept field ${undeclaredFields.map((field) => `"${field}"`).join(", ")}. ` +
+        `It takes ${[...REQUEST_HUMAN_INPUT_FIELDS].join(", ")}. ` +
+        "To choose the resolver audience, POST the interaction to /api/issues/{issueId}/interactions with requestedResolverPolicy.",
+      );
+    }
+    if (input.payload === null) {
+      throw badRequest(
+        "request_human_input takes payload as an object, not null. Omit it or send an object.",
+      );
+    }
     const interactionKind = requiredString(input.interactionKind);
     const interactionKinds = {
       confirmation: "request_confirmation",
@@ -3383,6 +3426,54 @@ export class PaperclipRunnerToolAuthority {
         const suppliedPayload = record(input.payload);
         const targetRevisionId = nullableProviderId(input.targetRevisionId);
         const suppliedTarget = record(suppliedPayload.target);
+        const suppliedTargetIsNull = suppliedPayload.target === null;
+        const suppliedTargetRevisionId = typeof suppliedTarget.revisionId === "string"
+          ? suppliedTarget.revisionId
+          : null;
+        if (targetRevisionId !== null && suppliedTargetIsNull) {
+          throw badRequest(
+            'request_human_input takes a payload.target object, not null, when targetRevisionId is set. ' +
+            'Send payload.target = { type: "issue_document", key: "plan", revisionId } or omit both.',
+          );
+        }
+        // A document revision binds only an issue-document target: the service checks
+        // that target against the current revision. A custom target would drop the
+        // requested revision silently (SYNA-5429).
+        if (
+          targetRevisionId !== null
+          && suppliedTarget.type !== undefined
+          && suppliedTarget.type !== "issue_document"
+        ) {
+          throw badRequest(
+            'request_human_input cannot bind targetRevisionId to a target that is not an issue document. ' +
+            'For a custom target, omit targetRevisionId.',
+          );
+        }
+        if ("issueId" in suppliedTarget && suppliedTarget.issueId === null) {
+          throw badRequest(
+            "request_human_input takes payload.target.issueId as a GUID or omits it; omit the field to mean the card's own issue, do not send null.",
+          );
+        }
+        if (
+          targetRevisionId !== null
+          && "revisionId" in suppliedTarget
+          && suppliedTarget.revisionId === null
+        ) {
+          throw badRequest(
+            'request_human_input takes the document revision in payload.target, not null, when targetRevisionId is set.',
+          );
+        }
+        // UUIDs are case-insensitive; the stored revision id is lowercase.
+        if (
+          targetRevisionId !== null
+          && suppliedTargetRevisionId !== null
+          && suppliedTargetRevisionId.toLowerCase() !== targetRevisionId.toLowerCase()
+        ) {
+          throw badRequest(
+            `request_human_input received two different revisions: targetRevisionId ${targetRevisionId} ` +
+            `and payload.target.revisionId ${suppliedTargetRevisionId}. Send one revision.`,
+          );
+        }
         const inferredPlanningTarget = targetRevisionId !== null
           && suppliedPayload.target === undefined
           && kind === "request_confirmation"
@@ -3391,12 +3482,40 @@ export class PaperclipRunnerToolAuthority {
               type: "issue_document",
               issueId: context.issue.id,
               key: "plan",
-              revisionId: targetRevisionId,
+              revisionId: targetRevisionId.toLowerCase(),
             }
           : null;
         if (targetRevisionId !== null && suppliedPayload.target === undefined && inferredPlanningTarget === null) {
           throw new Error('paperclip_runner_interaction_target_incomplete: targetRevisionId also requires payload.target = { type: "issue_document", key: "plan", revisionId: targetRevisionId }. Use the actual document key. If the source plan already authorized this scope, do not request approval again merely because the execution task has a new plan document.');
         }
+        // A payload-level `prompt` is declared only by the confirmation kinds; a
+        // duplicate for another kind is refused by name, never removed (SYNA-5429).
+        if (!PAYLOAD_PROMPT_INTERACTION_KINDS.has(kind) && "prompt" in suppliedPayload) {
+          throw badRequest(
+            `request_human_input does not accept "payload.prompt" for interactionKind "${interactionKind}". ` +
+            `It takes the top-level "prompt"${kind === "ask_user_questions" ? ", the question set" : ""}.`,
+          );
+        }
+        if (
+          "prompt" in suppliedPayload
+          && (typeof suppliedPayload.prompt !== "string" || suppliedPayload.prompt.trim() !== prompt)
+        ) {
+          throw badRequest(
+            'request_human_input received two different prompts: the top-level "prompt" and "payload.prompt". ' +
+            'Send the card prompt once, at the top level.',
+          );
+        }
+        if ("version" in suppliedPayload && suppliedPayload.version !== 1) {
+          throw badRequest(
+            `request_human_input takes payload.version 1, not ${JSON.stringify(suppliedPayload.version)}.`,
+          );
+        }
+        // UUIDs are case-insensitive and stored lowercase; normalize the one revision
+        // the card will carry, and keep a non-string value for the strict schema to refuse.
+        const mergedTargetRevisionId =
+          suppliedTarget.revisionId === undefined || suppliedTarget.revisionId === null
+            ? targetRevisionId
+            : suppliedTarget.revisionId;
         const normalizedPayload = inferredPlanningTarget !== null
           ? { ...suppliedPayload, target: inferredPlanningTarget }
           : suppliedTarget.type === "issue_document"
@@ -3405,7 +3524,9 @@ export class PaperclipRunnerToolAuthority {
               target: {
                 ...suppliedTarget,
                 issueId: suppliedTarget.issueId ?? context.issue.id,
-                revisionId: suppliedTarget.revisionId ?? targetRevisionId,
+                revisionId: typeof mergedTargetRevisionId === "string"
+                  ? mergedTargetRevisionId.toLowerCase()
+                  : mergedTargetRevisionId,
               },
             }
           : suppliedPayload;
@@ -3422,6 +3543,10 @@ export class PaperclipRunnerToolAuthority {
             ).map(response => response.interactionId);
           }
         } catch {}
+        // Defaults fill only an absent key: an explicit value, including null,
+        // reaches the strict create payload unchanged (SYNA-5429).
+        const withDefault = (key: string, fallback: unknown) =>
+          key in normalizedPayload ? {} : { [key]: fallback };
         const interaction = await issueThreadInteractionService(tx).create(context.issue, {
           kind,
           idempotencyKey,
@@ -3433,13 +3558,16 @@ export class PaperclipRunnerToolAuthority {
           payload: {
             ...normalizedPayload,
             version: 1,
-            prompt,
+            // The question, task and verdict kinds declare no payload-level prompt:
+            // their text lives in `title`, the question set or the task list. The
+            // create payload is strict (SYNA-5429), so it must not be added there.
+            ...(PAYLOAD_PROMPT_INTERACTION_KINDS.has(kind) ? { prompt } : {}),
             ...(kind === "request_confirmation" ? {
-              detailsMarkdown: normalizedPayload.detailsMarkdown ?? "",
-              acceptLabel: normalizedPayload.acceptLabel ?? "Confirm",
-              rejectLabel: normalizedPayload.rejectLabel ?? "Request changes",
-              rejectRequiresReason: normalizedPayload.rejectRequiresReason ?? false,
-              supersedeOnUserComment: normalizedPayload.supersedeOnUserComment ?? false,
+              ...withDefault("detailsMarkdown", ""),
+              ...withDefault("acceptLabel", "Confirm"),
+              ...withDefault("rejectLabel", "Request changes"),
+              ...withDefault("rejectRequiresReason", false),
+              ...withDefault("supersedeOnUserComment", false),
             } : {}),
           },
         } as never, { agentId: this.binding.agentId, runId: this.binding.runId, userId: null, identityContextId },

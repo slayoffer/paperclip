@@ -1,4 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
+import { canonicalJson } from "./canonical-json.js";
 import { heartbeatRuns, type Db } from "@paperclipai/db";
 import { conflict } from "../errors.js";
 import { withHumanDirectedWork } from "./human-directed-work.js";
@@ -55,13 +56,19 @@ export async function resolveAndRetainRunTrustPreset(
         trustBoundary: trustPreset.boundary,
       },
     };
-    await tx
-      .update(heartbeatRuns)
-      .set({
-        contextSnapshot: sql`jsonb_set(coalesce(${heartbeatRuns.contextSnapshot}, '{}'::jsonb), '{executionPolicy}', ${JSON.stringify(executionPolicy)}::jsonb, true)`,
-        updatedAt: new Date(),
-      })
-      .where(scope);
+    // SYNA-5712: rewriting the whole snapshot (and its expression indexes) is only justified by a real change.
+    // The retained policy is usually identical to the stored one, so compare first and skip the write.
+    // Order-independent comparison: jsonb ignores key order, and a driver-parsed value and a constructed one can
+    // differ in prototype, so neither JSON.stringify nor isDeepStrictEqual answers "same value" reliably.
+    if (canonicalJson(existingPolicy) !== canonicalJson(executionPolicy)) {
+      await tx
+        .update(heartbeatRuns)
+        .set({
+          contextSnapshot: sql`jsonb_set(coalesce(${heartbeatRuns.contextSnapshot}, '{}'::jsonb), '{executionPolicy}', ${JSON.stringify(executionPolicy)}::jsonb, true)`,
+          updatedAt: new Date(),
+        })
+        .where(scope);
+    }
     return { trustPreset: await withHumanDirectedWork(tx, trustPreset, {
       companyId: input.companyId, agentId: input.agentId,
       runId: input.runId,

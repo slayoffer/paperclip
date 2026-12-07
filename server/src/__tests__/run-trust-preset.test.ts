@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import {
   afterAll,
   beforeAll,
@@ -349,6 +349,38 @@ it("dispatch retains raw trust before workspace and broker setup", () => {
         env: {},
       });
       expect(credentials.resolveManagedGitHubCredential).not.toHaveBeenCalled();
+    });
+
+    it("does not rewrite the snapshot when the retained policy is already stored (SYNA-5712)", async () => {
+      const input = await seed();
+      const policy = {
+        enabled: false,
+        trustPreset: LOW_TRUST_REVIEW_PRESET,
+        authorizationPolicy: {
+          trustBoundary: {
+            mode: LOW_TRUST_REVIEW_PRESET,
+            companyId: input.companyId,
+            projectIds: [input.projectId],
+          },
+        },
+      };
+      await db
+        .update(projects)
+        .set({ executionWorkspacePolicy: policy })
+        .where(eq(projects.id, input.projectId));
+      // The resolver may tighten the boundary once when it first sees its own retained policy; the steady
+      // state is what matters for churn, so reach it first and then prove the next launch writes nothing.
+      await launch(input);
+      await launch(input);
+      const [before] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, input.runId));
+      await launch(input);
+      const [after] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, input.runId));
+      expect(after.updatedAt.toISOString()).toBe(before.updatedAt.toISOString());
+      expect(after.contextSnapshot).toEqual(before.contextSnapshot);
+      await db
+        .update(projects)
+        .set({ executionWorkspacePolicy: null })
+        .where(eq(projects.id, input.projectId));
     });
 
     it("fails closed for a wrong company, wrong agent, missing run, or inactive execution", async () => {

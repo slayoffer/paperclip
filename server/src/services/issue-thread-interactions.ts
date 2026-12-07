@@ -113,6 +113,7 @@ import {
   cancelIssueThreadInteractionSchema,
   connectionIntentPayloadSchema,
   connectionIntentResultSchema,
+  assertNoPrototypeKeyInRawInput,
   createIssueThreadInteractionSchema,
   legacyIssueThreadInteractionResolverPolicyAlias,
   normalizeIssueThreadInteractionResolverPolicy,
@@ -469,6 +470,10 @@ const RESOLVER_POLICY_RESTRICTION_RANK: Record<
   human_only: 2,
 };
 
+/**
+ * SYNA-5429: refuse a resolver policy field that no create input accepts, and name it.
+ * Must run on the raw input, before any schema parse strips the unknown key.
+ */
 export function resolveInteractionPolicy(args: {
   kind: IssueThreadInteractionKind;
   requested?: IssueThreadInteractionResolverPolicy;
@@ -2201,7 +2206,10 @@ async function getIssueDocumentTargetSnapshot(
   );
 
   if (!row) return null;
-  if (args.target.documentId && args.target.documentId !== row.documentId)
+  if (
+    args.target.documentId &&
+    args.target.documentId.toLowerCase() !== row.documentId.toLowerCase()
+  )
     return null;
   return row;
 }
@@ -2288,7 +2296,12 @@ async function assertRequestConfirmationTargetIsCurrent(
     target: args.target,
     lockForUpdate: args.lockForUpdate,
   });
-  if (!snapshot || snapshot.latestRevisionId !== args.target.revisionId) {
+  // UUIDs are case-insensitive, and a bridge may send either spelling.
+  if (
+    !snapshot ||
+    snapshot.latestRevisionId === null ||
+    snapshot.latestRevisionId.toLowerCase() !== args.target.revisionId.toLowerCase()
+  ) {
     throw unprocessable(
       "request_confirmation target must reference the current issue document revision",
     );
@@ -2329,7 +2342,8 @@ async function expireStaleRequestConfirmationTarget(
     ? await getIssueAttachmentTargetSnapshot(db, { companyId: args.row.companyId, issueId: args.row.issueId, target })
     :
     snapshot &&
-    snapshot.latestRevisionId === target.revisionId &&
+    snapshot.latestRevisionId !== null &&
+    snapshot.latestRevisionId.toLowerCase() === target.revisionId.toLowerCase() &&
     (!target.revisionNumber ||
       snapshot.latestRevisionNumber === target.revisionNumber);
   if (isCurrent) return null;
@@ -2440,6 +2454,49 @@ export function isAcceptClaimLost(error: unknown): boolean {
 
 function claimIdMatches(claimId: string) {
   return sql`${issueThreadInteractions.result} ->> 'claimId' = ${claimId}`;
+}
+
+/**
+ * GUID spellings are case-insensitive. Store one form (lowercase, as PostgreSQL
+ * writes UUIDs) so every later exact comparison — plan wake flags, the expiry
+ * sweep, the accepted-plan lookup, the UI preview — matches the stored row. The
+ * target ids are normalized only for an issue-document target; a custom
+ * target's revisionId is free-form text.
+ */
+function normalizeInteractionGuidSpellings<
+  T extends {
+    sourceRunId?: string | null;
+    sourceCommentId?: string | null;
+    addresseeAgentId?: string | null;
+  },
+>(interaction: T): T {
+  const payload = (interaction as { payload?: unknown }).payload;
+  const record = payload && typeof payload === "object" && !Array.isArray(payload)
+    ? payload as Record<string, unknown>
+    : null;
+  const target = record?.target && typeof record.target === "object" && !Array.isArray(record.target)
+    ? record.target as Record<string, unknown>
+    : null;
+  const lower = (value: unknown) => (typeof value === "string" ? value.toLowerCase() : value);
+  const lowerTarget = target?.type === "issue_document"
+    ? {
+        ...target,
+        ...(target.issueId !== undefined ? { issueId: lower(target.issueId) } : {}),
+        ...(target.documentId !== undefined ? { documentId: lower(target.documentId) } : {}),
+        revisionId: lower(target.revisionId),
+      }
+    : target;
+  return {
+    ...interaction,
+    ...(interaction.sourceRunId != null ? { sourceRunId: lower(interaction.sourceRunId) } : {}),
+    ...(interaction.sourceCommentId != null
+      ? { sourceCommentId: lower(interaction.sourceCommentId) }
+      : {}),
+    ...(interaction.addresseeAgentId != null
+      ? { addresseeAgentId: lower(interaction.addresseeAgentId) }
+      : {}),
+    ...(record && lowerTarget ? { payload: { ...record, target: lowerTarget } } : {}),
+  } as T;
 }
 
 export function issueThreadInteractionService(
@@ -2839,7 +2896,7 @@ export function issueThreadInteractionService(
       );
       const acceptedPlanStartsExecution =
         lockedCurrent.kind === "request_confirmation" &&
-        acceptedPlanTarget?.issueId === issueContext.id &&
+        acceptedPlanTarget?.issueId.toLowerCase() === issueContext.id.toLowerCase() &&
         acceptedPlanTarget.key === "plan" &&
         issueContext.workMode === "planning";
       if (lockedCurrent.kind === "request_confirmation" && acceptedPlanTarget?.issueId === issueContext.id
@@ -4913,9 +4970,33 @@ export function issueThreadInteractionService(
       actor: InteractionActor,
       options: CreateInteractionOptions = {},
     ) => {
-      const data = normalizeCreateInteractionInput(
+      // The create schema is strict (SYNA-5429): an unknown field is refused by name
+      // instead of being dropped, which used to let a card default to `anyone`.
+      // Zod drops an own `__proto__` key by its pollution guard; refuse it from the
+      // raw input, which the schema never sees.
+      assertNoPrototypeKeyInRawInput(input);
+      const parsed = normalizeInteractionGuidSpellings(
         createIssueThreadInteractionSchema.parse(input),
       );
+      const requestedPolicyInput =
+        parsed.requestedResolverPolicy ?? parsed.resolverPolicy;
+      if (
+        parsed.requestedResolverPolicy !== undefined &&
+        parsed.resolverPolicy !== undefined &&
+        normalizeIssueThreadInteractionResolverPolicy(parsed.resolverPolicy) !==
+          normalizeIssueThreadInteractionResolverPolicy(
+            parsed.requestedResolverPolicy,
+          )
+      ) {
+        throw unprocessable(
+          `requestedResolverPolicy "${parsed.requestedResolverPolicy}" contradicts resolverPolicy "${parsed.resolverPolicy}"; send only requestedResolverPolicy.`,
+          { code: "interaction_resolver_policy_conflict" },
+        );
+      }
+      const data = normalizeCreateInteractionInput({
+        ...parsed,
+        resolverPolicy: requestedPolicyInput,
+      });
       const qualityItems = data.kind === "request_confirmation" && data.payload.qualityReview
         ? [data.payload] : data.kind === "request_item_verdicts"
           ? data.payload.items.filter(item => item.qualityReview) : [];
@@ -6411,13 +6492,18 @@ export function issueThreadInteractionService(
         const target = interaction.payload.target;
         if (!target || target.type !== "issue_document") return false;
         const targetIssueId = target.issueId ?? issue.id;
-        if (targetIssueId !== issue.id) return false;
-        if (document && target.documentId && target.documentId !== document.id)
+        if (targetIssueId.toLowerCase() !== issue.id.toLowerCase()) return false;
+        if (
+          document &&
+          target.documentId &&
+          target.documentId.toLowerCase() !== document.id.toLowerCase()
+        )
           return false;
         if (document && target.key !== document.key) return false;
         if (!document) return true;
         return (
-          target.revisionId !== document.latestRevisionId ||
+          target.revisionId.toLowerCase() !==
+            (document.latestRevisionId ?? "").toLowerCase() ||
           (target.revisionNumber != null &&
             target.revisionNumber !== document.latestRevisionNumber)
         );

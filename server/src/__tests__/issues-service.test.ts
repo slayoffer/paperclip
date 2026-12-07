@@ -6142,6 +6142,31 @@ describeEmbeddedPostgres("accepted plan decomposition", () => {
       .then((rows) => rows[0] ?? null);
   }
 
+  it("decomposes with an uppercase spelling of the accepted plan revision", async () => {
+    const { companyId: _companyId, sourceIssueId, acceptedPlanRevisionId, assigneeAgentId } = await seedAcceptedPlanIssue();
+    const children = [{
+      title: "Uppercase revision child",
+      status: "todo" as const,
+      workMode: "standard" as const,
+      priority: "medium" as const,
+      assigneeAgentId,
+    }];
+    const result = await svc.decomposeAcceptedPlan(sourceIssueId, {
+      acceptedPlanRevisionId: acceptedPlanRevisionId.toUpperCase(),
+      children,
+      actorAgentId: assigneeAgentId,
+    });
+    expect(result.decomposition.status).toBe("completed");
+    // A retry with the other spelling is the same request, not a conflicting set.
+    const retry = await svc.decomposeAcceptedPlan(sourceIssueId, {
+      acceptedPlanRevisionId,
+      children,
+      actorAgentId: assigneeAgentId,
+    });
+    expect(retry.childIssueIds).toEqual(result.childIssueIds);
+    expect(retry.newlyCreatedIssues).toHaveLength(0);
+  });
+
   it("reuses the same child issue set on repeat decomposition attempts for an accepted plan revision", async () => {
     const { companyId, sourceIssueId, acceptedPlanRevisionId, assigneeAgentId } = await seedAcceptedPlanIssue();
 

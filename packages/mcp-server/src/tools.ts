@@ -3,16 +3,18 @@ import {
   CONNECTION_REQUEST_TOOL_DESCRIPTION,
   CONNECTIONS_SEARCH_TOOL_DESCRIPTION,
   addIssueCommentSchema,
-  askUserQuestionsPayloadSchema,
   checkoutIssueSchema,
   connectionRequestInputSchema,
   connectionsSearchInputSchema,
   createApprovalSchema,
   createIssueInputSchema,
+  createAskUserQuestionsPayloadSchema,
+  createRequestCheckboxConfirmationPayloadSchema,
+  createRequestConfirmationPayloadSchema,
+  createRequestItemVerdictsPayloadSchema,
+  createSuggestTasksPayloadSchema,
   issueThreadInteractionContinuationPolicySchema,
-  requestCheckboxConfirmationPayloadSchema,
-  requestConfirmationPayloadSchema,
-  suggestTasksPayloadSchema,
+  issueThreadInteractionResolverPolicySchema,
   updateIssueSchema,
   upsertIssueDocumentSchema,
   linkIssueApprovalSchema,
@@ -41,6 +43,8 @@ function makeTool<TSchema extends z.ZodRawShape>(
     schema,
     execute: async (input) => {
       try {
+        // Interaction-create schemas are strict (SYNA-5429), so an undeclared
+        // resolver policy field is refused here, not dropped and defaulted.
         const parsed = schema.parse(input);
         return formatTextResponse(await execute(parsed));
       } catch (error) {
@@ -146,49 +150,72 @@ const addCommentToolSchema = z.object({
   issueId: issueIdSchema,
 }).merge(addIssueCommentSchema);
 
+// SYNA-5429: without these fields the MCP schema dropped the caller's audience request
+// before the HTTP call, so a human_only card came out open to every agent.
+const interactionResolverPolicyToolFields = {
+  requestedResolverPolicy: issueThreadInteractionResolverPolicySchema
+    .optional()
+    .describe("Requested resolver audience: anyone, not_creator or human_only."),
+  resolverPolicy: issueThreadInteractionResolverPolicySchema
+    .optional()
+    .describe("Deprecated alias; send requestedResolverPolicy instead."),
+};
+
 const createSuggestTasksToolSchema = z.object({
   issueId: issueIdSchema,
+  ...interactionResolverPolicyToolFields,
   idempotencyKey: z.string().trim().max(255).nullable().optional(),
   sourceCommentId: z.string().guid().nullable().optional(),
   sourceRunId: z.string().guid().nullable().optional(),
+  addresseeAgentId: z.string().guid().nullable().optional(),
+  addresseeUserId: z.string().trim().min(1).nullable().optional(),
   title: z.string().trim().max(240).nullable().optional(),
   summary: z.string().trim().max(1000).nullable().optional(),
   continuationPolicy: issueThreadInteractionContinuationPolicySchema.optional().default("wake_assignee"),
-  payload: suggestTasksPayloadSchema,
-});
+  payload: createSuggestTasksPayloadSchema,
+}).strict();
 
 const createAskUserQuestionsToolSchema = z.object({
   issueId: issueIdSchema,
+  ...interactionResolverPolicyToolFields,
   idempotencyKey: z.string().trim().max(255).nullable().optional(),
   sourceCommentId: z.string().guid().nullable().optional(),
   sourceRunId: z.string().guid().nullable().optional(),
+  addresseeAgentId: z.string().guid().nullable().optional(),
+  addresseeUserId: z.string().trim().min(1).nullable().optional(),
   title: z.string().trim().max(240).nullable().optional(),
   summary: z.string().trim().max(1000).nullable().optional(),
   continuationPolicy: issueThreadInteractionContinuationPolicySchema.optional().default("wake_assignee"),
-  payload: askUserQuestionsPayloadSchema,
-});
+  payload: createAskUserQuestionsPayloadSchema,
+}).strict();
 
 const createRequestConfirmationToolSchema = z.object({
   issueId: issueIdSchema,
+  ...interactionResolverPolicyToolFields,
   idempotencyKey: z.string().trim().max(255).nullable().optional(),
   sourceCommentId: z.string().guid().nullable().optional(),
   sourceRunId: z.string().guid().nullable().optional(),
+  addresseeAgentId: z.string().guid().nullable().optional(),
+  addresseeUserId: z.string().trim().min(1).nullable().optional(),
   title: z.string().trim().max(240).nullable().optional(),
   summary: z.string().trim().max(1000).nullable().optional(),
   continuationPolicy: issueThreadInteractionContinuationPolicySchema.optional().default("none"),
-  payload: requestConfirmationPayloadSchema,
-});
+  payload: createRequestConfirmationPayloadSchema,
+}).strict();
 
 const createRequestCheckboxConfirmationToolSchema = z.object({
   issueId: issueIdSchema,
+  ...interactionResolverPolicyToolFields,
   idempotencyKey: z.string().trim().max(255).nullable().optional(),
   sourceCommentId: z.string().guid().nullable().optional(),
   sourceRunId: z.string().guid().nullable().optional(),
+  addresseeAgentId: z.string().guid().nullable().optional(),
+  addresseeUserId: z.string().trim().min(1).nullable().optional(),
   title: z.string().trim().max(240).nullable().optional(),
   summary: z.string().trim().max(1000).nullable().optional(),
   continuationPolicy: issueThreadInteractionContinuationPolicySchema.optional().default("wake_assignee"),
-  payload: requestCheckboxConfirmationPayloadSchema,
-});
+  payload: createRequestCheckboxConfirmationPayloadSchema,
+}).strict();
 
 const approvalDecisionSchema = z.object({
   approvalId: approvalIdSchema,

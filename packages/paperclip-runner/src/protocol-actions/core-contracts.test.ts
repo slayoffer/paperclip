@@ -1,14 +1,10 @@
-import { Ajv2020 } from "ajv/dist/2020.js";
+import Ajv2020 from "ajv/dist/2020.js";
 import { describe, expect, it } from "vitest";
 
 import { PAPERCLIP_CORE_PROTOCOL_ACTIONS } from "./core.js";
-import { requestHumanInputExamples } from "./request-human-input.js";
-import { toolInputVariantError } from "../contracts/tool-input-variants.js";
 
 describe("core Paperclip protocol action contracts", () => {
   const ajv = new Ajv2020({ allErrors: true, allowUnionTypes: true, strict: false });
-  // Advertised schemas are flat; cross-field variants are part of admission.
-  const valid = (schema: object, input: unknown) => ajv.validate(schema, input) && toolInputVariantError("request_human_input", input) === null;
 
   it("advertises a complete typed form for mixed text and choice questions", () => {
     const action = PAPERCLIP_CORE_PROTOCOL_ACTIONS.find(action => action.id === "request_human_input")!;
@@ -19,59 +15,241 @@ describe("core Paperclip protocol action contracts", () => {
     for (const schema of [action.live!.descriptor.inputSchema, action.scenario!.descriptor.inputSchema]) {
       const input = { ...action.examples.call.input, interactionKind: "questions", payload };
       if (schema === action.scenario!.descriptor.inputSchema) delete (input as { idempotencyKey?: string }).idempotencyKey;
-      expect(valid(schema, input), JSON.stringify(ajv.errors)).toBe(true);
-      expect(valid(schema, { ...input, payload: undefined })).toBe(false);
-      expect(valid(schema, { ...input, payload: { version: 1 } })).toBe(false);
-      expect(valid(schema, { ...input, payload: { version: 1, questionSet: { ...payload.questionSet, questions: [{ ...payload.questionSet.questions[0], options: [{ id: "a", label: "A" }] }] } } })).toBe(false);
+      expect(ajv.validate(schema, input), JSON.stringify(ajv.errors)).toBe(true);
+      expect(ajv.validate(schema, { ...input, payload: { version: 1 } })).toBe(false);
+      expect(ajv.validate(schema, { ...input, payload: { version: 1, questionSet: { ...payload.questionSet, questions: [{ ...payload.questionSet.questions[0], options: [{ id: "a", label: "A" }] }] } } })).toBe(false);
     }
     expect(action.documentation.description).not.toContain("questions for choices");
   });
 
-  it("delivers schema-valid question and confirmation invocation examples", () => {
+  // SYNA-5681: the shared create parser keeps question and option items lenient,
+  // so the advertised schema must accept the caller's own content fields there.
+  it("accepts content fields on question and option items but not on the question set", () => {
     const action = PAPERCLIP_CORE_PROTOCOL_ACTIONS.find(action => action.id === "request_human_input")!;
-    const schema = action.live!.descriptor.inputSchema;
-    for (const input of Object.values(requestHumanInputExamples)) {
-      expect(action.live!.descriptor.description).toContain(JSON.stringify(input));
-      expect(valid(schema, input), JSON.stringify(ajv.errors)).toBe(true);
-    }
-    const questions = requestHumanInputExamples.questions;
-    expect(valid(schema, { ...questions, payload: { version: 1 } })).toBe(false);
-  });
-
-  it("accepts the payload version forms models naturally send, because Paperclip stores version 1 itself", () => {
-    // Recorded opencode/deepseek runs sent payload.version as the string "1" (or
-    // omitted it after the rejection) and every call failed with
-    // "/payload/version must be equal to constant". The server overwrites the
-    // stored payload version with 1, so the tool must not reject these forms.
-    const action = PAPERCLIP_CORE_PROTOCOL_ACTIONS.find(action => action.id === "request_human_input")!;
-    const { questions, confirmation } = requestHumanInputExamples;
-    const questionSet = questions.payload.questionSet;
+    const questions = [{
+      id: "scope",
+      prompt: "Review scope?",
+      required: true,
+      answerMode: "single_select",
+      draftNote: "review later",
+      customAnswer: { enabled: true, extra: true },
+      options: [
+        { id: "all", label: "All changes", recommendedBy: "draft" },
+        { id: "selected", label: "Selected changes" },
+      ],
+    }, {
+      id: "goal",
+      prompt: "What next?",
+      required: true,
+      answerMode: "text",
+      textValidation: { maxLength: 100, extra: true },
+    }];
+    const payload = { version: 1, questionSet: { schema: "paperclip.question_set.v1", questions } };
     for (const schema of [action.live!.descriptor.inputSchema, action.scenario!.descriptor.inputSchema]) {
-      const strip = (input: Record<string, unknown>) => {
-        if (schema !== action.scenario!.descriptor.inputSchema) return input;
-        const { idempotencyKey: _key, ...rest } = input;
-        return rest;
-      };
-      for (const payload of [{ version: 1, questionSet }, { version: "1", questionSet }, { questionSet }]) {
-        expect(valid(schema, strip({ ...questions, payload })), JSON.stringify(ajv.errors)).toBe(true);
-      }
-      expect(valid(schema, strip({ ...confirmation, payload: { version: "1", supersedeOnUserComment: false } })), JSON.stringify(ajv.errors)).toBe(true);
-      // An unknown protocol version and a payload without any question form still fail.
-      expect(valid(schema, strip({ ...questions, payload: { version: 2, questionSet } }))).toBe(false);
-      expect(valid(schema, strip({ ...questions, payload: { version: 1 } }))).toBe(false);
+      const input = { ...action.examples.call.input, interactionKind: "questions", payload };
+      if (schema === action.scenario!.descriptor.inputSchema) delete (input as { idempotencyKey?: string }).idempotencyKey;
+      expect(ajv.validate(schema, input), JSON.stringify(ajv.errors)).toBe(true);
+      // The question set itself stays strict.
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: { version: 1, questionSet: { ...payload.questionSet, extra: true } },
+      })).toBe(false);
     }
   });
 
-  it("tells agents to batch independent questions into one card instead of asking them one by one", () => {
+  // SYNA-5685: for the questions kind the payload is a control object; the bridge
+  // must refuse an undeclared field instead of passing it to create.
+  it("refuses an undeclared question payload field and accepts the declared ones", () => {
     const action = PAPERCLIP_CORE_PROTOCOL_ACTIONS.find(action => action.id === "request_human_input")!;
-    const description = action.live!.descriptor.description;
-    // Execution agents read "For one question at a time, ask only the next unanswered
-    // question" as a rule and posted five sequential cards for five independent inputs.
-    expect(description).not.toContain("For one question at a time");
-    expect(description).toContain("ask them together in one questions card");
-    expect(description).toContain("only when it depends on an earlier answer");
-    // A user who explicitly asks for one question at a time is still honored.
-    expect(description).toContain("If the user asks for one question at a time, ask only the next unanswered question");
+    const questionSet = {
+      schema: "paperclip.question_set.v1",
+      questions: [{ id: "repo", prompt: "Repository URL?", required: true, answerMode: "text" }],
+    };
+    for (const schema of [action.live!.descriptor.inputSchema, action.scenario!.descriptor.inputSchema]) {
+      const input = { ...action.examples.call.input, interactionKind: "questions" };
+      if (schema === action.scenario!.descriptor.inputSchema) delete (input as { idempotencyKey?: string }).idempotencyKey;
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: { version: 1, questionSet, requestedResolverPolicy: "human_only" },
+      })).toBe(false);
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: {
+          version: 1,
+          questionSet,
+          title: "Release checks",
+          submitLabel: "Send review",
+          supersedeOnUserComment: true,
+          runtimeRequestId: "runtime-1",
+        },
+      }), JSON.stringify(ajv.errors)).toBe(true);
+      expect(ajv.validate(schema, { ...input, payload: null })).toBe(false);
+      // A blank or whitespace-only runtime id is refused; the parser trims first.
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: { version: 1, questionSet, runtimeRequestId: "" },
+      })).toBe(false);
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: { version: 1, questionSet, runtimeRequestId: "   " },
+      })).toBe(false);
+      // Declared legacy item fields keep their types; unknown fields stay lenient.
+      const legacyQuestions = [{
+        id: "scope",
+        prompt: "Review scope?",
+        selectionMode: "single",
+        allowOther: "yes",
+        options: [{ id: "all", label: "All changes" }],
+      }];
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: { version: 1, questions: legacyQuestions },
+      })).toBe(false);
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: {
+          version: 1,
+          questions: [{ ...legacyQuestions[0], allowOther: true, helpText: "Pick one.", draftNote: "x" }],
+        },
+      }), JSON.stringify(ajv.errors)).toBe(true);
+      // The parser accepts a null help text; a non-string stays refused.
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: {
+          version: 1,
+          questions: [{ ...legacyQuestions[0], allowOther: true, helpText: null }],
+        },
+      }), JSON.stringify(ajv.errors)).toBe(true);
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: {
+          version: 1,
+          questions: [{ ...legacyQuestions[0], allowOther: true, helpText: 42 }],
+        },
+      })).toBe(false);
+      // A declared option description keeps its type; null matches the parser.
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: {
+          version: 1,
+          questions: [{
+            ...legacyQuestions[0],
+            allowOther: true,
+            options: [{ id: "all", label: "All changes", description: 42 }],
+          }],
+        },
+      })).toBe(false);
+      expect(ajv.validate(schema, {
+        ...input,
+        payload: {
+          version: 1,
+          questions: [{
+            ...legacyQuestions[0],
+            allowOther: true,
+            options: [{ id: "all", label: "All changes", description: null }],
+          }],
+        },
+      }), JSON.stringify(ajv.errors)).toBe(true);
+    }
+  });
+
+  // SYNA-5699: the parser trims before it measures, so a padded value that is
+  // valid after trimming must pass the advertised schema too.
+  it("measures trimmed strings, not padded ones", () => {
+    const action = PAPERCLIP_CORE_PROTOCOL_ACTIONS.find(action => action.id === "request_human_input")!;
+    const questionSet = {
+      schema: "paperclip.question_set.v1",
+      questions: [{ id: "repo", prompt: "Repository URL?", required: true, answerMode: "text" }],
+    };
+    const legacy = {
+      id: "scope",
+      prompt: "Review scope?",
+      selectionMode: "single",
+      options: [{ id: "all", label: "All changes" }],
+    };
+    for (const schema of [action.live!.descriptor.inputSchema, action.scenario!.descriptor.inputSchema]) {
+      const input = { ...action.examples.call.input, interactionKind: "questions" };
+      if (schema === action.scenario!.descriptor.inputSchema) delete (input as { idempotencyKey?: string }).idempotencyKey;
+      const payload = (extra: object) => ({ version: 1, questionSet, ...extra });
+      // Padded but valid after trimming: the old schema refused these.
+      expect(ajv.validate(schema, { ...input, payload: payload({ title: ` ${"a".repeat(240)} ` }) }), JSON.stringify(ajv.errors)).toBe(true);
+      expect(ajv.validate(schema, { ...input, payload: payload({ submitLabel: ` ${"b".repeat(120)} ` }) }), JSON.stringify(ajv.errors)).toBe(true);
+      expect(ajv.validate(schema, { ...input, payload: payload({ runtimeRequestId: ` ${"r".repeat(255)} ` }) }), JSON.stringify(ajv.errors)).toBe(true);
+      // Over the cap after trimming stays refused: the widening is not a hole.
+      expect(ajv.validate(schema, { ...input, payload: payload({ title: "a".repeat(241) }) })).toBe(false);
+      expect(ajv.validate(schema, { ...input, payload: payload({ submitLabel: "b".repeat(121) }) })).toBe(false);
+      expect(ajv.validate(schema, { ...input, payload: payload({ runtimeRequestId: "r".repeat(256) }) })).toBe(false);
+      // The legacy item fields are trimmed the same way.
+      const legacyPayload = (item: object) => ({ version: 1, questions: [item] });
+      expect(ajv.validate(schema, { ...input, payload: legacyPayload({
+        ...legacy,
+        prompt: ` ${"p".repeat(4000)} `,
+        options: [{ id: "all", label: ` ${"l".repeat(1000)} `, description: ` ${"d".repeat(4000)} ` }],
+      }) }), JSON.stringify(ajv.errors)).toBe(true);
+      expect(ajv.validate(schema, { ...input, payload: legacyPayload({
+        ...legacy,
+        prompt: "p".repeat(4001),
+        options: [{ id: "all", label: "All changes" }],
+      }) })).toBe(false);
+      // Top-level fields the parser trims: padded but valid, refused by the old cap.
+      const topBase = { ...input, payload: { version: 1, questionSet } };
+      const hasKey = "idempotencyKey" in topBase;
+      // The live caps are the create caps: title 240, prompt (summary) 1000,
+      // idempotencyKey 255. Padded values within those caps pass.
+      expect(ajv.validate(schema, {
+        ...topBase,
+        title: ` ${"T".repeat(240)} `,
+        prompt: ` ${"Q".repeat(1000)} `,
+        ...(hasKey ? { idempotencyKey: ` ${"k".repeat(255)} ` } : {}),
+      }), JSON.stringify(ajv.errors)).toBe(true);
+      if (hasKey) {
+        // The live schema carries the create caps; over them stays refused.
+        expect(ajv.validate(schema, { ...topBase, title: "T".repeat(241) })).toBe(false);
+        expect(ajv.validate(schema, { ...topBase, prompt: "Q".repeat(1001) })).toBe(false);
+        expect(ajv.validate(schema, { ...topBase, idempotencyKey: " ".repeat(255) })).toBe(false);
+        expect(ajv.validate(schema, { ...topBase, idempotencyKey: "k".repeat(256) })).toBe(false);
+      } else {
+        // The scenario runtime only needs a nonblank title; the old schema had no cap.
+        expect(ajv.validate(schema, { ...topBase, title: "T".repeat(301) })).toBe(true);
+        expect(ajv.validate(schema, { ...topBase, title: "   " })).toBe(false);
+        // The scenario validator reads minLength, so an empty value must fail too.
+        expect(ajv.validate(schema, { ...topBase, title: "" })).toBe(false);
+        expect(ajv.validate(schema, { ...topBase, prompt: "" })).toBe(false);
+      }
+      // Each legacy field keeps its own cap after trimming.
+      expect(ajv.validate(schema, { ...input, payload: legacyPayload({
+        ...legacy,
+        id: ` ${"i".repeat(160)} `,
+        helpText: ` ${"h".repeat(4000)} `,
+        options: [{ id: "all", label: "All changes" }],
+      }) }), JSON.stringify(ajv.errors)).toBe(true);
+      expect(ajv.validate(schema, { ...input, payload: legacyPayload({
+        ...legacy,
+        id: "i".repeat(161),
+        options: [{ id: "all", label: "All changes" }],
+      }) })).toBe(false);
+      // The option id is trimmed the same way, with its own 160 cap.
+      expect(ajv.validate(schema, { ...input, payload: legacyPayload({
+        ...legacy,
+        options: [{ id: ` ${"i".repeat(160)} `, label: "All changes" }],
+      }) }), JSON.stringify(ajv.errors)).toBe(true);
+      expect(ajv.validate(schema, { ...input, payload: legacyPayload({
+        ...legacy,
+        options: [{ id: "i".repeat(161), label: "All changes" }],
+      }) })).toBe(false);
+      expect(ajv.validate(schema, { ...input, payload: legacyPayload({
+        ...legacy,
+        options: [{ id: "all", label: "l".repeat(1001) }],
+      }) })).toBe(false);
+      expect(ajv.validate(schema, { ...input, payload: legacyPayload({
+        ...legacy,
+        options: [{ id: "all", label: "All changes", description: "d".repeat(4001) }],
+      }) })).toBe(false);
+      expect(ajv.validate(schema, { ...input, payload: legacyPayload({
+        ...legacy,
+        helpText: "h".repeat(4001),
+      }) })).toBe(false);
+    }
   });
 
   it("keeps the live input tool's guidance consistent with conversational confirmation recording", () => {

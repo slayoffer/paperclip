@@ -117,6 +117,7 @@ import {
   companySearchExtractQuerySchema,
   companySearchQuerySchema,
   createIssueAttachmentMetadataSchema,
+  assertNoPrototypeKeyInRawInput,
   createIssueThreadInteractionSchema,
   createIssueWorkProductSchema,
   createIssueLabelSchema,
@@ -410,7 +411,9 @@ import {
   type IssueThreadInteractionResolverAudienceDecision,
   type IssueThreadInteractionResolverRestriction,
 } from "../services/issue-thread-interaction-resolution.js";
-import { resolveSelectedSuggestedTasks } from "../services/issue-thread-interactions.js";
+import {
+  resolveSelectedSuggestedTasks,
+} from "../services/issue-thread-interactions.js";
 import {
   crossIssueInfluenceLimitError,
   crossIssueInfluenceRunContextError,
@@ -17815,6 +17818,12 @@ export function issueRoutes(
 
   router.post(
     "/issues/:id/interactions",
+    // Zod drops an own `__proto__` key by its pollution guard; refuse it from the raw
+    // body, before `validate()` replaces the body with the parsed value (SYNA-5429).
+    (req, _res, next) => {
+      assertNoPrototypeKeyInRawInput(req.body);
+      next();
+    },
     validate(createIssueThreadInteractionSchema),
     async (req, res) => {
       const id = req.params.id as string;
@@ -17849,6 +17858,16 @@ export function issueRoutes(
       const agentSourceRunId =
         req.actor.type === "agent" ? requireAgentRunId(req, res) : null;
       if (req.actor.type === "agent" && !agentSourceRunId) return;
+      if (
+        req.actor.type === "agent" &&
+        "sourceRunId" in req.body &&
+        (req.body.sourceRunId === null ||
+          req.body.sourceRunId.toLowerCase() !== (agentSourceRunId ?? "").toLowerCase())
+      ) {
+        throw badRequest(
+          "sourceRunId cannot be null or name another run; the authenticated run stays authoritative.",
+        );
+      }
       if (
         req.body.kind === "request_confirmation" &&
         req.body.addresseeAgentId &&
