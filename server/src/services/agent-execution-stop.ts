@@ -96,6 +96,11 @@ export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Pro
     if (run.runtimeMode === "native" && !run.processPid && !run.processGroupId &&
         !await hasNativeLocalProcessStop(db, run.companyId, run.id) &&
         !await isCancelledNativeStartup(db, run, coordinators.find(row => row.runId === run.id))) return "native_stop_unproven";
+    // The dispatcher itself cancelled this run BEFORE it claimed an execution (heartbeat.ts
+    // legacyRepairDispatchBlock sets this code and returns dispatched:false), so no process ever started
+    // and no stop confirmation can ever follow. Demanding one parks the agent's stop forever (SYNA-5938:
+    // two such runs produced 291,657 pending stop checks on PM·Codex).
+    if (run.errorCode === "legacy_disposition_repair_suppressed") continue;
     if (run.runtimeMode === "legacy" && !run.processPid && !run.processGroupId &&
         (run.resultJson?.executionCancellation as Record<string, unknown> | undefined)?.state !== "acknowledged" &&
         !(run.executionStage === "settled" && !await runUsedConversationAdapter(db, run)) &&
