@@ -78,7 +78,9 @@ function storedToken(): ToolMcpGatewayToken {
     clientLabel: "research-client",
     ownerNote: "",
     allowedActions: ["tools/list", "tools/call"],
-    expiresAt: "2026-12-01T00:00:00.000Z",
+    // A pinned date turns the suite red on the calendar (SYNA-5825/#141 and SYNA-5922): once it passed,
+    // tokenStatus marked the fixture expired, the token list emptied and the copy button went disabled.
+    expiresAt: new Date(Date.now() + 90 * 24 * 60 * 60 * 1000).toISOString(),
     expiryOverrideReason: null,
     expiryOverrideByUserId: null,
     expiryOverrideByAgentId: null,
