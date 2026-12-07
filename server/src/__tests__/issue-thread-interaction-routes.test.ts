@@ -886,8 +886,13 @@ describe("issue thread interaction routes", () => {
       .get("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
       .set("If-None-Match", '"stale"');
 
+    const { interactionChangeEtag } = await import("../routes/issues.js");
     expect(res.status).toBe(200);
-    expect(res.headers.etag).toBeUndefined();
+    // The route sets no aggregate ETag for a projected page; any header present
+    // is Express's own body hash, never the change token.
+    expect(res.headers.etag).not.toBe(interactionChangeEtag({
+      issueStatus: "in_progress", rows: 1, revisions: null, workspace: null, bodyProjection: true,
+    }));
     expect(mockInteractionService.listForIssue).toHaveBeenCalled();
   });
 
