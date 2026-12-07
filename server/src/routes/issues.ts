@@ -17926,16 +17926,13 @@ export function issueRoutes(
       // A body projected at read time (GitHub tool-action result, secret-proposal
       // timestamps) can change without an interaction revision change: such a
       // page never uses the aggregate token (the body-hash etag stays
-      // authoritative). A 304 records no declined receipt: the caller sees a body
-      // that may predate the decline, so it cannot be said to have read it.
-      if (!token.bodyProjection) {
-        const etag = interactionChangeEtag(token);
-        res.setHeader("ETag", etag);
+      // authoritative). The headers are set only when the 304 is actually sent,
+      // so a later failure cannot attach this ETag to an error body.
+      if (!token.bodyProjection && matchesIfNoneMatch(ifNoneMatch, interactionChangeEtag(token))) {
+        res.setHeader("ETag", interactionChangeEtag(token));
         res.setHeader("Cache-Control", "private, no-cache");
-        if (matchesIfNoneMatch(ifNoneMatch, etag)) {
-          res.status(304).end();
-          return;
-        }
+        res.status(304).end();
+        return;
       }
     }
     let interactions = finalizedByRun
@@ -17954,20 +17951,17 @@ export function issueRoutes(
     const responseToken = interactionTokenFromInteractions(
       interactions, issue.status, issue.executionWorkspaceId ?? null,
     );
-    if (responseToken.bodyProjection) {
-      res.removeHeader("ETag");
-      res.removeHeader("Cache-Control");
-    } else {
+    if (!responseToken.bodyProjection) {
       res.setHeader("ETag", interactionChangeEtag(responseToken));
       res.setHeader("Cache-Control", "private, no-cache");
     }
-    if (agentId && runId && !(ifNoneMatch !== undefined && responseToken.bodyProjection)) {
-      // Record from the rows this response actually shows, so a decline that
-      // lands while the page is being built is still seen as read and a filtered
-      // read records exactly the declines it showed. On a projected page a
-      // conditional request may still be answered 304 by the body-hash
-      // middleware, so it records nothing: any decline it could show was already
-      // recorded by the earlier full read.
+    // A wildcard validator never delivers a body, so a projected page (the only
+    // kind the body-hash middleware can answer 304 for) records no receipt then.
+    // Every other read records from exactly the rows it shows; re-recording the
+    // same run's read is idempotent.
+    const wildcardValidator = typeof ifNoneMatch === "string"
+      && ifNoneMatch.split(",").some((candidate) => candidate.trim() === "*");
+    if (agentId && runId && !(wildcardValidator && responseToken.bodyProjection)) {
       await recordDeclinedInteractionRead(db, { companyId: issue.companyId, agentId, runId,
         issue, interactions: interactions as Parameters<typeof recordDeclinedInteractionRead>[1]["interactions"] })
         .catch(error => logger.warn({ err: error, runId }, "could not record the declined actions a run read"));

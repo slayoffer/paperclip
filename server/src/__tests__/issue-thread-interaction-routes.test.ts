@@ -846,6 +846,51 @@ describe("issue thread interaction routes", () => {
     expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
   });
 
+  it("answers a matching conditional interactions read with 304 and the token", async () => {
+    const { interactionChangeEtag } = await import("../routes/issues.js");
+    const token = { issueStatus: "in_progress", rows: 0, revisions: "d41d8cd98f00b204e9800998ecf8427e", workspace: null, bodyProjection: false };
+    mockInteractionService.changeTokenForIssue.mockResolvedValue(token);
+
+    const res = await request(await createApp())
+      .get("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .set("If-None-Match", interactionChangeEtag(token));
+
+    expect(res.status).toBe(304);
+    expect(res.headers.etag).toBe(interactionChangeEtag(token));
+    expect(mockInteractionService.listForIssue).not.toHaveBeenCalled();
+  });
+
+  it("answers a non-matching conditional read with a body and an etag derived from its rows", async () => {
+    mockInteractionService.changeTokenForIssue.mockResolvedValue({ issueStatus: "in_progress", rows: 0, revisions: "d41d8cd98f00b204e9800998ecf8427e", workspace: null, bodyProjection: false });
+    mockInteractionService.listForIssue.mockResolvedValue([]);
+
+    const res = await request(await createApp())
+      .get("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .set("If-None-Match", '"stale"');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual([]);
+    expect(String(res.headers.etag)).toMatch(/^"[0-9a-f]{32}"$/);
+    expect(res.headers["cache-control"]).toBe("private, no-cache");
+  });
+
+  it("keeps the body-hash etag for a page holding a read-time projection", async () => {
+    mockInteractionService.changeTokenForIssue.mockResolvedValue({ issueStatus: "in_progress", rows: 1, revisions: null, workspace: null, bodyProjection: true });
+    mockInteractionService.listForIssue.mockResolvedValue([{
+      id: "interaction-tool", kind: "request_confirmation", status: "pending",
+      sourceRunId: null, acceptanceBlocker: null,
+      payload: { toolAction: { connectionId: "connection-1" } },
+    }]);
+
+    const res = await request(await createApp())
+      .get("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .set("If-None-Match", '"stale"');
+
+    expect(res.status).toBe(200);
+    expect(res.headers.etag).toBeUndefined();
+    expect(mockInteractionService.listForIssue).toHaveBeenCalled();
+  });
+
   it("normalizes a canonical-only mixed question form at the HTTP boundary", async () => {
     const questionSet = { schema: "paperclip.question_set.v1", questions: [
       { id: "repo", prompt: "Repository URL?", required: true, answerMode: "text" },

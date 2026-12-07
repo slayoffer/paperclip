@@ -4627,57 +4627,62 @@ export function issueThreadInteractionService(
       // digest of each row's opaque `revision`, which every writer advances. Never
       // derive this from updated_at — several writes can share one millisecond
       // (see the revision trigger in migration 0503).
-      const [summary] = await db
-        .select({
-          rows: sql<number>`count(*)::int`,
-          revisions: sql<string | null>`md5(coalesce(string_agg(${issueThreadInteractions.id}::text || ':' || ${issueThreadInteractions.revision}::text, ',' order by ${issueThreadInteractions.id}), ''))`,
-        })
-        .from(issueThreadInteractions)
-        .where(eq(issueThreadInteractions.issueId, issue.id));
-      // acceptanceBlocker is projected from workspace state, which can change
-      // without any interaction row changing: include the finalization state of
-      // every pending guarded source run so a 304 cannot hide it.
-      let workspace: Array<{ run: string; finalized: boolean }> | null = null;
-      if (issue.executionWorkspaceId) {
-        const guardedRuns = [...new Set(
-          (await db
-            .select({ sourceRunId: issueThreadInteractions.sourceRunId })
-            .from(issueThreadInteractions)
-            .where(and(
-              eq(issueThreadInteractions.issueId, issue.id),
-              eq(issueThreadInteractions.status, "pending"),
-              isNotNull(issueThreadInteractions.sourceRunId),
-              inArray(issueThreadInteractions.kind, ["request_confirmation", "request_checkbox_confirmation"]),
-            )))
-            .map((row) => row.sourceRunId)
-            .filter((runId): runId is string => Boolean(runId)),
-        )].sort();
-        if (guardedRuns.length > 0) {
-          workspace = await Promise.all(guardedRuns.map(async (run) => ({
-            run,
-            finalized: await runWorkspaceIsFinalized(db, issue.companyId, issue.executionWorkspaceId!, run),
-          })));
+      // One read-only snapshot: the row digest and the workspace state must come
+      // from the same point in time, or a mixture could recreate a cached token
+      // for a page that differed throughout (SYNA-5906 review round 7).
+      return db.transaction(async (tx) => {
+        const [summary] = await tx
+          .select({
+            rows: sql<number>`count(*)::int`,
+            revisions: sql<string | null>`md5(coalesce(string_agg(${issueThreadInteractions.id}::text || ':' || ${issueThreadInteractions.revision}::text, ',' order by ${issueThreadInteractions.id}), ''))`,
+          })
+          .from(issueThreadInteractions)
+          .where(eq(issueThreadInteractions.issueId, issue.id));
+        // acceptanceBlocker is projected from workspace state, which can change
+        // without any interaction row changing: include the finalization state of
+        // every pending guarded source run so a 304 cannot hide it.
+        let workspace: Array<{ run: string; finalized: boolean }> | null = null;
+        if (issue.executionWorkspaceId) {
+          const guardedRuns = [...new Set(
+            (await tx
+              .select({ sourceRunId: issueThreadInteractions.sourceRunId })
+              .from(issueThreadInteractions)
+              .where(and(
+                eq(issueThreadInteractions.issueId, issue.id),
+                eq(issueThreadInteractions.status, "pending"),
+                isNotNull(issueThreadInteractions.sourceRunId),
+                inArray(issueThreadInteractions.kind, ["request_confirmation", "request_checkbox_confirmation"]),
+              )))
+              .map((row) => row.sourceRunId)
+              .filter((runId): runId is string => Boolean(runId)),
+          )].sort();
+          if (guardedRuns.length > 0) {
+            workspace = await Promise.all(guardedRuns.map(async (run) => ({
+              run,
+              finalized: await runWorkspaceIsFinalized(tx, issue.companyId, issue.executionWorkspaceId!, run),
+            })));
+          }
         }
-      }
-      // Rows whose body is projected at read time (a GitHub tool-action result
-      // from connection metadata, or secret-proposal timestamps) can change
-      // without any interaction row changing, so such a page never answers a
-      // conditional read with a 304.
-      const [projectedCandidate] = await db
-        .select({ id: sql<string | null>`min(${issueThreadInteractions.id}::text)` })
-        .from(issueThreadInteractions)
-        .where(and(
-          eq(issueThreadInteractions.issueId, issue.id),
-          eq(issueThreadInteractions.kind, "request_confirmation"),
-          sql`(${issueThreadInteractions.payload} ? 'toolAction' or ${issueThreadInteractions.payload} ? 'secretProposal')`,
-        ));
-      return {
-        issueStatus: issue.status,
-        rows: Number(summary?.rows ?? 0),
-        revisions: summary?.revisions ?? null,
-        workspace,
-        bodyProjection: Boolean(projectedCandidate?.id),
-      };
+        // Rows whose body is projected at read time (a GitHub tool-action result
+        // from connection metadata, or secret-proposal timestamps) can change
+        // without any interaction row changing, so such a page never answers a
+        // conditional read with a 304.
+        const [projectedCandidate] = await tx
+          .select({ id: sql<string | null>`min(${issueThreadInteractions.id}::text)` })
+          .from(issueThreadInteractions)
+          .where(and(
+            eq(issueThreadInteractions.issueId, issue.id),
+            eq(issueThreadInteractions.kind, "request_confirmation"),
+            sql`(${issueThreadInteractions.payload} ? 'toolAction' or ${issueThreadInteractions.payload} ? 'secretProposal')`,
+          ));
+        return {
+          issueStatus: issue.status,
+          rows: Number(summary?.rows ?? 0),
+          revisions: summary?.revisions ?? null,
+          workspace,
+          bodyProjection: Boolean(projectedCandidate?.id),
+        };
+      }, { isolationLevel: "repeatable read", accessMode: "read only" });
     },
 
     listForIssue: async (
