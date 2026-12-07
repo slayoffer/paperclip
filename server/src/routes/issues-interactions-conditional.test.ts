@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { interactionChangeEtag, matchesIfNoneMatch } from "./issues.js";
+import { interactionChangeEtag, interactionTokenFromInteractions, matchesIfNoneMatch } from "./issues.js";
 
 const base = {
   issueStatus: "in_progress",
@@ -36,6 +36,30 @@ describe("interactions conditional reads", () => {
     const blocked = interactionChangeEtag({ ...base, workspace: [{ run: "run-1", finalized: false }] });
     const ready = interactionChangeEtag({ ...base, workspace: [{ run: "run-1", finalized: true }] });
     expect(blocked).not.toBe(ready);
+  });
+
+  it("derives the same token from hydrated rows as from the aggregate scan", () => {
+    const rows = [
+      { id: "00000000-0000-4000-8000-000000000001", kind: "request_confirmation", status: "accepted", revision: "a" },
+      { id: "00000000-0000-4000-8000-000000000002", kind: "request_confirmation", status: "pending", revision: "b", sourceRunId: "run-1", acceptanceBlocker: "workspace_sync_pending" },
+    ];
+    const token = interactionTokenFromInteractions(rows, "in_progress");
+    expect(token.rows).toBe(2);
+    expect(token.workspace).toEqual([{ run: "run-1", finalized: false }]);
+    expect(token.githubProjection).toBe(false);
+    const ready = interactionTokenFromInteractions(
+      [{ ...rows[1], acceptanceBlocker: null }],
+      "in_progress",
+    );
+    expect(ready.workspace).toEqual([{ run: "run-1", finalized: true }]);
+  });
+
+  it("marks a page holding a tool-action confirmation as a GitHub projection", () => {
+    const token = interactionTokenFromInteractions(
+      [{ id: "id-1", kind: "request_confirmation", status: "pending", payload: { toolAction: { connectionId: "c-1" } } }],
+      "in_progress",
+    );
+    expect(token.githubProjection).toBe(true);
   });
 
   it("matches If-None-Match exactly, in lists, and on the wildcard", () => {

@@ -223,4 +223,37 @@ describe("paperclip MCP dispatch", () => {
     expect(result.isError).toBeFalsy();
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it("re-reads an unchanged interactions page conditionally through the registered tool", async () => {
+    const seen: Array<string | null> = [];
+    const fetchMock = vi.fn(async (_url: URL, init: RequestInit | undefined) => {
+      seen.push(new Headers(init?.headers).get("if-none-match"));
+      if (seen.length === 1) {
+        return new Response(JSON.stringify([{ id: "interaction-1" }]), {
+          status: 200,
+          headers: { "Content-Type": "application/json", ETag: '"agg-1"' },
+        });
+      }
+      return new Response(null, { status: 304, headers: { ETag: '"agg-1"' } });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { client, close } = await openClient();
+    let second;
+    try {
+      await client.callTool({
+        name: "paperclipApiRequest",
+        arguments: { method: "GET", path: "/issues/PAP-1/interactions" },
+      });
+      second = await client.callTool({
+        name: "paperclipApiRequest",
+        arguments: { method: "GET", path: "/issues/PAP-1/interactions" },
+      });
+    } finally {
+      await close();
+    }
+
+    expect(seen).toEqual([null, '"agg-1"']);
+    expect(second.isError).toBeFalsy();
+    expect(String(second.content?.[0] && (second.content[0] as { text?: string }).text)).toContain("interaction-1");
+  });
 });

@@ -1519,6 +1519,54 @@ export function interactionChangeEtag(token: InteractionChangeToken): string {
   return `"${digest}"`;
 }
 
+// The same token, built from the hydrated rows a response actually contains, so
+// the ETag sent with a body always describes that body (the aggregate scan can
+// race a write; the rows cannot).
+export function interactionTokenFromInteractions(
+  interactions: Array<{
+    id: string;
+    kind: string;
+    status: string;
+    sourceRunId?: string | null;
+    acceptanceBlocker?: string | null;
+    payload?: unknown;
+    revision?: string;
+  }>,
+  issueStatus: string,
+): InteractionChangeToken {
+  const revisions = createHash("md5")
+    .update(
+      [...interactions]
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        .map((interaction) => `${interaction.id}:${interaction.revision ?? ""}`)
+        .join(","),
+    )
+    .digest("hex");
+  const guarded = interactions
+    .filter((interaction) =>
+      interaction.status === "pending"
+      && interaction.sourceRunId
+      && (interaction.kind === "request_confirmation"
+        || interaction.kind === "request_checkbox_confirmation"))
+    .map((interaction) => ({
+      run: interaction.sourceRunId!,
+      finalized: interaction.acceptanceBlocker !== "workspace_sync_pending",
+    }))
+    .sort((a, b) => (a.run < b.run ? -1 : a.run > b.run ? 1 : 0));
+  const githubProjection = interactions.some((interaction) => {
+    if (interaction.kind !== "request_confirmation") return false;
+    const payload = interaction.payload as { toolAction?: unknown } | null | undefined;
+    return Boolean(payload?.toolAction);
+  });
+  return {
+    issueStatus,
+    rows: interactions.length,
+    revisions,
+    workspace: guarded.length > 0 ? guarded : null,
+    githubProjection,
+  };
+}
+
 export function matchesIfNoneMatch(
   header: string | string[] | undefined,
   etag: string,
@@ -17847,15 +17895,15 @@ export function issueRoutes(
       .safeParse(req.query);
     if (!query.success) throw badRequest("Invalid interaction filters");
     const interactionsSvc = issueThreadInteractionService(db);
-    // Cheap conditional re-read (SYNA-5906), only for a client that presents a
-    // validator: one aggregate over the issue's rows decides whether the page
-    // changed, so an unchanged re-read never hydrates or serialises it. A plain
-    // read keeps the previous behaviour and pays no extra query.
-    const ifNoneMatch = req.headers["if-none-match"];
+    const agentId = req.actor.type === "agent" ? req.actor.agentId : null;
+    const runId = req.actor.type === "agent" ? req.actor.runId : null;
     const filtered = query.data.status !== undefined || query.data.limit !== undefined;
-    const isAgentRun = req.actor.type === "agent" && req.actor.agentId && req.actor.runId;
+    // Cheap conditional re-read (SYNA-5906), unfiltered only: one aggregate over
+    // the issue's rows decides whether the page changed, so an unchanged re-read
+    // never hydrates or serialises it. A plain read pays no extra query.
+    const ifNoneMatch = req.headers["if-none-match"];
     let finalizedByRun: Map<string, boolean> | undefined;
-    if (ifNoneMatch !== undefined) {
+    if (ifNoneMatch !== undefined && !filtered) {
       const token = await interactionsSvc.changeTokenForIssue(issue);
       finalizedByRun = token.workspace
         ? new Map(token.workspace.map((entry) => [entry.run, entry.finalized]))
@@ -17863,40 +17911,43 @@ export function issueRoutes(
       // A GitHub tool-action result is a projection of connection metadata that
       // can change without an interaction revision change: that page never uses
       // the aggregate token (the body-hash middleware etag stays authoritative).
-      if (!token.githubProjection) {
-        const etag = interactionChangeEtag(token);
-        res.setHeader("ETag", etag);
-        res.setHeader("Cache-Control", "private, no-cache");
-        if (matchesIfNoneMatch(ifNoneMatch, etag)) {
-          if (!filtered && isAgentRun) {
-            // A run that reuses a validator still read the declined actions; the
-            // decline continuation must not schedule a duplicate report.
-            const declined = await interactionsSvc.declinedToolActionsForIssue(issue.id);
-            await recordDeclinedInteractionRead(db, { companyId: issue.companyId, agentId: req.actor.agentId, runId: req.actor.runId,
-              issue, interactions: declined as Parameters<typeof recordDeclinedInteractionRead>[1]["interactions"] })
-              .catch(error => logger.warn({ err: error, runId: req.actor.runId }, "could not record the declined actions a run read"));
-          }
-          res.status(304).end();
-          return;
+      if (!token.githubProjection && matchesIfNoneMatch(ifNoneMatch, interactionChangeEtag(token))) {
+        if (agentId && runId) {
+          // A run that reuses a validator still read the declined actions; the
+          // decline continuation must not schedule a duplicate report.
+          const declined = await interactionsSvc.declinedToolActionsForIssue(issue.id);
+          await recordDeclinedInteractionRead(db, { companyId: issue.companyId, agentId, runId,
+            issue, interactions: declined as Parameters<typeof recordDeclinedInteractionRead>[1]["interactions"] })
+            .catch(error => logger.warn({ err: error, runId }, "could not record the declined actions a run read"));
         }
+        res.status(304).end();
+        return;
       }
     }
     let interactions = finalizedByRun
       ? await interactionsSvc.listForIssue(issue.id, issue, finalizedByRun)
       : await interactionsSvc.listForIssue(issue.id, issue);
-    if (!filtered && isAgentRun) {
-      // Record from the rows actually returned, so a decline that lands while the
-      // page is being built is still seen as read. A bounded or filtered read did
-      // not show every declined card, so it records nothing.
-      await recordDeclinedInteractionRead(db, { companyId: issue.companyId, agentId: req.actor.agentId, runId: req.actor.runId,
-        issue, interactions: interactions as Parameters<typeof recordDeclinedInteractionRead>[1]["interactions"] })
-        .catch(error => logger.warn({ err: error, runId: req.actor.runId }, "could not record the declined actions a run read"));
-    }
     if (query.data.status) {
       interactions = interactions.filter((interaction) => interaction.status === query.data.status);
     }
     if (query.data.limit) {
       interactions = interactions.slice(0, query.data.limit);
+    }
+    if (agentId && runId) {
+      // Record from the rows this response actually shows, so a decline that
+      // lands while the page is being built is still seen as read and a filtered
+      // read records exactly the declines it showed.
+      await recordDeclinedInteractionRead(db, { companyId: issue.companyId, agentId, runId,
+        issue, interactions: interactions as Parameters<typeof recordDeclinedInteractionRead>[1]["interactions"] })
+        .catch(error => logger.warn({ err: error, runId }, "could not record the declined actions a run read"));
+    }
+    // Derive the response ETag from the rows that were actually returned, so the
+    // token always describes this body. Pages holding a GitHub projection keep
+    // the middleware body-hash etag instead.
+    const responseToken = interactionTokenFromInteractions(interactions, issue.status);
+    if (!responseToken.githubProjection) {
+      res.setHeader("ETag", interactionChangeEtag(responseToken));
+      res.setHeader("Cache-Control", "private, no-cache");
     }
     res.json(interactions);
   });
