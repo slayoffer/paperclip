@@ -1504,7 +1504,10 @@ export interface InteractionChangeToken {
   rows: number;
   revisions: string | null;
   workspace: Array<{ run: string; finalized: boolean }> | null;
-  githubProjection: boolean;
+  // A row whose body is projected at read time (GitHub tool-action result,
+  // secret-proposal timestamps) can differ while its revision does not: such a
+  // page keeps the body-hash middleware etag and never uses the aggregate one.
+  bodyProjection: boolean;
 }
 
 // A cheap change token for one issue's interaction page: the row count, a digest
@@ -1533,7 +1536,17 @@ export function interactionTokenFromInteractions(
     revision?: string;
   }>,
   issueStatus: string,
+  executionWorkspaceId: string | null,
 ): InteractionChangeToken {
+  const projected = interactions.some((interaction) => {
+    if (interaction.kind !== "request_confirmation") return false;
+    const payload = interaction.payload as { toolAction?: unknown; secretProposal?: unknown } | null | undefined;
+    return Boolean(payload?.toolAction) || Boolean(payload?.secretProposal);
+  });
+  if (projected) {
+    // No stable token exists; do not spend the hash.
+    return { issueStatus, rows: interactions.length, revisions: null, workspace: null, bodyProjection: true };
+  }
   const revisions = createHash("md5")
     .update(
       [...interactions]
@@ -1542,28 +1555,30 @@ export function interactionTokenFromInteractions(
         .join(","),
     )
     .digest("hex");
-  const guarded = interactions
-    .filter((interaction) =>
-      interaction.status === "pending"
-      && interaction.sourceRunId
-      && (interaction.kind === "request_confirmation"
-        || interaction.kind === "request_checkbox_confirmation"))
-    .map((interaction) => ({
-      run: interaction.sourceRunId!,
-      finalized: interaction.acceptanceBlocker !== "workspace_sync_pending",
-    }))
+  // Mirror the aggregate scan exactly: dedupe by run, and no workspace entry when
+  // the issue has no execution workspace (the projection cannot apply there).
+  const guardedRuns = new Map<string, boolean>();
+  if (executionWorkspaceId) {
+    for (const interaction of interactions) {
+      if (
+        interaction.status !== "pending"
+        || !interaction.sourceRunId
+        || (interaction.kind !== "request_confirmation"
+          && interaction.kind !== "request_checkbox_confirmation")
+      ) continue;
+      const finalized = interaction.acceptanceBlocker !== "workspace_sync_pending";
+      guardedRuns.set(interaction.sourceRunId, (guardedRuns.get(interaction.sourceRunId) ?? true) && finalized);
+    }
+  }
+  const workspace = [...guardedRuns.entries()]
+    .map(([run, finalized]) => ({ run, finalized }))
     .sort((a, b) => (a.run < b.run ? -1 : a.run > b.run ? 1 : 0));
-  const githubProjection = interactions.some((interaction) => {
-    if (interaction.kind !== "request_confirmation") return false;
-    const payload = interaction.payload as { toolAction?: unknown } | null | undefined;
-    return Boolean(payload?.toolAction);
-  });
   return {
     issueStatus,
     rows: interactions.length,
     revisions,
-    workspace: guarded.length > 0 ? guarded : null,
-    githubProjection,
+    workspace: workspace.length > 0 ? workspace : null,
+    bodyProjection: false,
   };
 }
 
@@ -17908,20 +17923,19 @@ export function issueRoutes(
       finalizedByRun = token.workspace
         ? new Map(token.workspace.map((entry) => [entry.run, entry.finalized]))
         : undefined;
-      // A GitHub tool-action result is a projection of connection metadata that
-      // can change without an interaction revision change: that page never uses
-      // the aggregate token (the body-hash middleware etag stays authoritative).
-      if (!token.githubProjection && matchesIfNoneMatch(ifNoneMatch, interactionChangeEtag(token))) {
-        if (agentId && runId) {
-          // A run that reuses a validator still read the declined actions; the
-          // decline continuation must not schedule a duplicate report.
-          const declined = await interactionsSvc.declinedToolActionsForIssue(issue.id);
-          await recordDeclinedInteractionRead(db, { companyId: issue.companyId, agentId, runId,
-            issue, interactions: declined as Parameters<typeof recordDeclinedInteractionRead>[1]["interactions"] })
-            .catch(error => logger.warn({ err: error, runId }, "could not record the declined actions a run read"));
+      // A body projected at read time (GitHub tool-action result, secret-proposal
+      // timestamps) can change without an interaction revision change: such a
+      // page never uses the aggregate token (the body-hash etag stays
+      // authoritative). A 304 records no declined receipt: the caller sees a body
+      // that may predate the decline, so it cannot be said to have read it.
+      if (!token.bodyProjection) {
+        const etag = interactionChangeEtag(token);
+        res.setHeader("ETag", etag);
+        res.setHeader("Cache-Control", "private, no-cache");
+        if (matchesIfNoneMatch(ifNoneMatch, etag)) {
+          res.status(304).end();
+          return;
         }
-        res.status(304).end();
-        return;
       }
     }
     let interactions = finalizedByRun
@@ -17942,10 +17956,12 @@ export function issueRoutes(
         .catch(error => logger.warn({ err: error, runId }, "could not record the declined actions a run read"));
     }
     // Derive the response ETag from the rows that were actually returned, so the
-    // token always describes this body. Pages holding a GitHub projection keep
+    // token always describes this body. Pages holding a read-time projection keep
     // the middleware body-hash etag instead.
-    const responseToken = interactionTokenFromInteractions(interactions, issue.status);
-    if (!responseToken.githubProjection) {
+    const responseToken = interactionTokenFromInteractions(
+      interactions, issue.status, issue.executionWorkspaceId ?? null,
+    );
+    if (!responseToken.bodyProjection) {
       res.setHeader("ETag", interactionChangeEtag(responseToken));
       res.setHeader("Cache-Control", "private, no-cache");
     }

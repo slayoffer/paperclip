@@ -6,7 +6,7 @@ const base = {
   rows: 3,
   revisions: "d41d8cd98f00b204e9800998ecf8427e",
   workspace: null as Array<{ run: string; finalized: boolean }> | null,
-  githubProjection: false,
+  bodyProjection: false,
 };
 
 describe("interactions conditional reads", () => {
@@ -43,23 +43,43 @@ describe("interactions conditional reads", () => {
       { id: "00000000-0000-4000-8000-000000000001", kind: "request_confirmation", status: "accepted", revision: "a" },
       { id: "00000000-0000-4000-8000-000000000002", kind: "request_confirmation", status: "pending", revision: "b", sourceRunId: "run-1", acceptanceBlocker: "workspace_sync_pending" },
     ];
-    const token = interactionTokenFromInteractions(rows, "in_progress");
+    const token = interactionTokenFromInteractions(rows, "in_progress", "ws-1");
     expect(token.rows).toBe(2);
     expect(token.workspace).toEqual([{ run: "run-1", finalized: false }]);
-    expect(token.githubProjection).toBe(false);
+    expect(token.bodyProjection).toBe(false);
     const ready = interactionTokenFromInteractions(
       [{ ...rows[1], acceptanceBlocker: null }],
       "in_progress",
+      "ws-1",
     );
     expect(ready.workspace).toEqual([{ run: "run-1", finalized: true }]);
   });
 
-  it("marks a page holding a tool-action confirmation as a GitHub projection", () => {
-    const token = interactionTokenFromInteractions(
+  it("marks a page with a read-time projection (tool action or secret proposal)", () => {
+    const tool = interactionTokenFromInteractions(
       [{ id: "id-1", kind: "request_confirmation", status: "pending", payload: { toolAction: { connectionId: "c-1" } } }],
       "in_progress",
+      null,
     );
-    expect(token.githubProjection).toBe(true);
+    expect(tool.bodyProjection).toBe(true);
+    const secret = interactionTokenFromInteractions(
+      [{ id: "id-2", kind: "request_confirmation", status: "pending", payload: { secretProposal: { key: "k" } } }],
+      "in_progress",
+      null,
+    );
+    expect(secret.bodyProjection).toBe(true);
+  });
+
+  it("dedupes a run with several pending cards and drops workspace entries without a workspace", () => {
+    const two = interactionTokenFromInteractions([
+      { id: "id-1", kind: "request_confirmation", status: "pending", revision: "a", sourceRunId: "run-1", acceptanceBlocker: "workspace_sync_pending" },
+      { id: "id-2", kind: "request_confirmation", status: "pending", revision: "b", sourceRunId: "run-1" },
+    ], "in_progress", "ws-1");
+    expect(two.workspace).toEqual([{ run: "run-1", finalized: false }]);
+    const noWorkspace = interactionTokenFromInteractions([
+      { id: "id-1", kind: "request_confirmation", status: "pending", revision: "a", sourceRunId: "run-1" },
+    ], "in_progress", null);
+    expect(noWorkspace.workspace).toBeNull();
   });
 
   it("matches If-None-Match exactly, in lists, and on the wildcard", () => {

@@ -4659,40 +4659,26 @@ export function issueThreadInteractionService(
           })));
         }
       }
-      // A GitHub tool-action result is a projection of connection/application
-      // metadata that can change without any interaction row changing, so a page
-      // containing one never answers a conditional read with a 304.
-      const [githubCandidate] = await db
+      // Rows whose body is projected at read time (a GitHub tool-action result
+      // from connection metadata, or secret-proposal timestamps) can change
+      // without any interaction row changing, so such a page never answers a
+      // conditional read with a 304.
+      const [projectedCandidate] = await db
         .select({ id: sql<string | null>`min(${issueThreadInteractions.id}::text)` })
         .from(issueThreadInteractions)
         .where(and(
           eq(issueThreadInteractions.issueId, issue.id),
           eq(issueThreadInteractions.kind, "request_confirmation"),
-          sql`${issueThreadInteractions.payload} ? 'toolAction'`,
+          sql`(${issueThreadInteractions.payload} ? 'toolAction' or ${issueThreadInteractions.payload} ? 'secretProposal')`,
         ));
       return {
         issueStatus: issue.status,
         rows: Number(summary?.rows ?? 0),
         revisions: summary?.revisions ?? null,
         workspace,
-        githubProjection: Boolean(githubCandidate?.id),
+        bodyProjection: Boolean(projectedCandidate?.id),
       };
     },
-
-    declinedToolActionsForIssue: async (issueId: string) =>
-      db
-        .select({
-          id: issueThreadInteractions.id,
-          kind: issueThreadInteractions.kind,
-          status: issueThreadInteractions.status,
-          payload: issueThreadInteractions.payload,
-        })
-        .from(issueThreadInteractions)
-        .where(and(
-          eq(issueThreadInteractions.issueId, issueId),
-          eq(issueThreadInteractions.kind, "request_confirmation"),
-          eq(issueThreadInteractions.status, "rejected"),
-        )) as Promise<Array<{ id: string; kind: string; status: string; payload: unknown }>>,
 
     listForIssue: async (
       issueId: string,
