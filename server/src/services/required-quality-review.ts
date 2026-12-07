@@ -67,7 +67,11 @@ export async function currentQualityReviewTarget(db: Db, companyId: string, issu
       .innerJoin(assets, and(eq(assets.id, issueAttachments.assetId), eq(assets.companyId, companyId)))
       .where(and(eq(issueAttachments.companyId, companyId), eq(issueAttachments.issueId, issueId), eq(issueAttachments.id, value.attachmentId))).limit(1);
     const [row] = await (lock ? query.for("update", { of: [issueAttachments, assets] }) : query);
-    return Boolean(row && row.assetId === value.assetId && row.sha256 === value.sha256);
+    // The target comes from a JSONB payload whose assetId the shared schema accepts in any GUID case
+    // (Postgres uuid equality is case-insensitive, so creation and approval both succeed); compare the
+    // same way here or an uppercase id marks the approval stale and blocks completion (Codex review of #142).
+    const assetId = typeof value.assetId === "string" ? value.assetId.toLowerCase() : value.assetId;
+    return Boolean(row && row.assetId.toLowerCase() === assetId && row.sha256 === value.sha256);
   }
   return false;
 }

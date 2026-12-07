@@ -74,6 +74,13 @@ const support = await getEmbeddedPostgresTestSupport();
     const [before] = await db.select().from(issues).where(eq(issues.id, f.issueId)); expect(before.status).toBe("in_progress");
     expect(await issueService(db).update(f.issueId, { status: "done", actorAgentId: f.agentId })).toMatchObject({ status: "done" });
   });
+  it("treats an uppercase attachment assetId as the same asset after approval", async () => {
+    // UUID case is ignored by the schema and Postgres; the gate must follow (Codex review of #142).
+    const f = await fixture(); await f.approve("copy");
+    await f.approve("visual", { ...f.visual, assetId: f.visual.assetId.toUpperCase() });
+    expect(await readRequiredQualityReview(db, f.task)).toMatchObject({ satisfied: true });
+    expect(await issueService(db).update(f.issueId, { status: "done", actorAgentId: f.agentId })).toMatchObject({ status: "done" });
+  });
   it("protects accepted requirements from agent removal or weakening and permits audited human edits", async () => {
     const f = await fixture();
     for (const executionPolicy of [null, executionPolicyRecord({ requiredQualityReview: { version: 1, deliverables: [requirement.deliverables[0]] } })]) {
