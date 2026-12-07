@@ -876,29 +876,27 @@ describe("issue thread interaction routes", () => {
   });
 
   it("keeps the body-hash etag for a page holding a read-time projection", async () => {
-    mockInteractionService.changeTokenForIssue.mockResolvedValue({ issueStatus: "in_progress", rows: 1, revisions: null, workspace: null, bodyProjection: true });
+    const { interactionChangeEtag } = await import("../routes/issues.js");
+    const token = { issueStatus: "in_progress", rows: 1, revisions: null, workspace: null, bodyProjection: true };
+    mockInteractionService.changeTokenForIssue.mockResolvedValue(token);
     mockInteractionService.listForIssue.mockResolvedValue([{
       id: "interaction-tool", kind: "request_confirmation", status: "pending",
       sourceRunId: null, acceptanceBlocker: null,
       payload: { toolAction: { connectionId: "connection-1" } },
     }]);
 
+    // Present the aggregate token itself as the validator: a route that wrongly
+    // treated the projected page as token-eligible would answer 304 here.
     const res = await request(await createApp())
       .get("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
-      .set("If-None-Match", '"stale"');
+      .set("If-None-Match", interactionChangeEtag(token));
 
-    // The route sets no aggregate ETag for a projected page, so the response
-    // carries the body hash. Assert the ETag computed independently from the
-    // body: a misclassified page (one that wrongly used a change token) could
-    // not produce this value.
-    const responseBody = JSON.stringify([{
-      id: "interaction-tool", kind: "request_confirmation", status: "pending",
-      sourceRunId: null, acceptanceBlocker: null,
-      payload: { toolAction: { connectionId: "connection-1" } },
-    }]);
-    const expectedBodyEtag = `"${createHash("sha256").update(responseBody).digest("base64url")}"`;
+    // The route sets no aggregate ETag for a projected page, so the response is
+    // a 200 whose ETag is the hash of the bytes it actually sent.
     expect(res.status).toBe(200);
-    expect(res.headers.etag).toBe(expectedBodyEtag);
+    expect(res.headers.etag).toBeTruthy();
+    expect(res.headers.etag).not.toBe(interactionChangeEtag(token));
+    expect(res.headers.etag).toBe(`"${createHash("sha256").update(res.text).digest("base64url")}"`);
     expect(mockInteractionService.listForIssue).toHaveBeenCalled();
   });
 
