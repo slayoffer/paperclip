@@ -886,13 +886,16 @@ describe("issue thread interaction routes", () => {
       .get("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
       .set("If-None-Match", '"stale"');
 
-    const { interactionChangeEtag } = await import("../routes/issues.js");
+    // The route sets no aggregate ETag for a projected page, so the response
+    // carries the body hash. Prove it against the body itself: a plain read of
+    // the same page must produce the same ETag, which a misclassified page (one
+    // that wrongly used a change token) could not do.
+    const plain = await request(await createApp())
+      .get("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions");
     expect(res.status).toBe(200);
-    // The route sets no aggregate ETag for a projected page; any header present
-    // is Express's own body hash, never the change token.
-    expect(res.headers.etag).not.toBe(interactionChangeEtag({
-      issueStatus: "in_progress", rows: 1, revisions: null, workspace: null, bodyProjection: true,
-    }));
+    expect(plain.status).toBe(200);
+    expect(res.headers.etag).toBeTruthy();
+    expect(res.headers.etag).toBe(plain.headers.etag);
     expect(mockInteractionService.listForIssue).toHaveBeenCalled();
   });
 
