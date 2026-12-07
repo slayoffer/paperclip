@@ -17947,23 +17947,30 @@ export function issueRoutes(
     if (query.data.limit) {
       interactions = interactions.slice(0, query.data.limit);
     }
-    if (agentId && runId) {
-      // Record from the rows this response actually shows, so a decline that
-      // lands while the page is being built is still seen as read and a filtered
-      // read records exactly the declines it showed.
-      await recordDeclinedInteractionRead(db, { companyId: issue.companyId, agentId, runId,
-        issue, interactions: interactions as Parameters<typeof recordDeclinedInteractionRead>[1]["interactions"] })
-        .catch(error => logger.warn({ err: error, runId }, "could not record the declined actions a run read"));
-    }
     // Derive the response ETag from the rows that were actually returned, so the
-    // token always describes this body. Pages holding a read-time projection keep
-    // the middleware body-hash etag instead.
+    // token always describes this body. A page holding a read-time projection
+    // drops any aggregate ETag set by the scan and keeps the middleware body-hash
+    // etag instead.
     const responseToken = interactionTokenFromInteractions(
       interactions, issue.status, issue.executionWorkspaceId ?? null,
     );
-    if (!responseToken.bodyProjection) {
+    if (responseToken.bodyProjection) {
+      res.removeHeader("ETag");
+      res.removeHeader("Cache-Control");
+    } else {
       res.setHeader("ETag", interactionChangeEtag(responseToken));
       res.setHeader("Cache-Control", "private, no-cache");
+    }
+    if (agentId && runId && !(ifNoneMatch !== undefined && responseToken.bodyProjection)) {
+      // Record from the rows this response actually shows, so a decline that
+      // lands while the page is being built is still seen as read and a filtered
+      // read records exactly the declines it showed. On a projected page a
+      // conditional request may still be answered 304 by the body-hash
+      // middleware, so it records nothing: any decline it could show was already
+      // recorded by the earlier full read.
+      await recordDeclinedInteractionRead(db, { companyId: issue.companyId, agentId, runId,
+        issue, interactions: interactions as Parameters<typeof recordDeclinedInteractionRead>[1]["interactions"] })
+        .catch(error => logger.warn({ err: error, runId }, "could not record the declined actions a run read"));
     }
     res.json(interactions);
   });
