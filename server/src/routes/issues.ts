@@ -895,6 +895,18 @@ function issueWriteAuthorizationReason(
     : "allow_board_actor";
 }
 
+/**
+ * SYNA-5911: a board-key write lands in activity_log as the shared board owner
+ * (`actor_type=user`, one user id for every client), so a burst of status changes
+ * cannot be attributed to a script, cron or bot. The key id the request already
+ * carries is recorded on the write, so board_api_keys names the client later.
+ */
+export function boardActorAuditDetails(req: Request): Record<string, string> {
+  const actor = req.actor;
+  if (!actor || actor.type !== "board" || actor.source !== "board_key" || !actor.keyId) return {};
+  return { actorSource: "board_key", actorKeyId: actor.keyId };
+}
+
 function readPlanConfirmationTargetForIssue(payload: unknown, issueId: string) {
   const target = readObject(readObject(payload).target);
   if (target.type !== "issue_document" || target.key !== "plan") return null;
@@ -15795,6 +15807,7 @@ export function issueRoutes(
               ...parentAdjustedActivityDetails,
               identifier: updated.identifier,
               authorizationReason: issueMutationAuthorizationReason,
+              ...boardActorAuditDetails(req),
               changes,
               ...(reviewInteractionId ? { reviewInteractionId } : {}),
               ...(commentBody ? { source: "comment" } : {}),
@@ -15898,6 +15911,7 @@ export function issueRoutes(
                   clientRequestId: actor.actorType === "user" ? commentClientRequestId : undefined,
                   mirrorToSlack: actor.actorType === "user",
                   authorizationReason: issueMutationAuthorizationReason,
+                  ...boardActorAuditDetails(req),
                   sourceTrust: transactionalCommentSourceTrust,
                 },
                 tx,
@@ -16188,6 +16202,7 @@ export function issueRoutes(
             ...parentAdjustedActivityDetails,
             identifier: issue.identifier,
             authorizationReason: issueMutationAuthorizationReason,
+            ...boardActorAuditDetails(req),
             changes: issueChanges,
             ...(reviewInteractionId ? { reviewInteractionId } : {}),
             ...(commentBody ? { source: "comment" } : {}),
@@ -16514,6 +16529,7 @@ export function issueRoutes(
           },
           {
             authorizationReason: issueMutationAuthorizationReason,
+            ...boardActorAuditDetails(req),
             clientRequestId: actor.actorType === "user" ? commentClientRequestId : undefined,
             mirrorToSlack: actor.actorType === "user",
             sourceTrust: await sourceTrustForActorWrite(issue, actor),
@@ -16569,6 +16585,7 @@ export function issueRoutes(
             identifier: issue.identifier,
             issueTitle: issue.title,
             authorizationReason: issueMutationAuthorizationReason,
+            ...boardActorAuditDetails(req),
             ...(resumeRequested === true
               ? { resumeIntent: true, followUpRequested: true }
               : {}),
