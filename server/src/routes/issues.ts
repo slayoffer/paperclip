@@ -9225,10 +9225,10 @@ export function issueRoutes(
     const hasPlanDocument = parseOptionalBooleanQuery(
       req.query.hasPlanDocument,
     );
-    if (attention !== "blocked") {
+    if (attention !== undefined && attention !== "blocked") {
       res
         .status(400)
-        .json({ error: "issues/count currently requires attention=blocked" });
+        .json({ error: "attention must be 'blocked' when provided" });
       return;
     }
     if (req.query.limit !== undefined || req.query.offset !== undefined) {
@@ -9251,9 +9251,9 @@ export function issueRoutes(
     }
     const countUuidFilters = countUuidQuery.values;
 
-    const blockedCountFilters = {
+    const countFilters = {
       readCondition: await issueReadSqlCondition(db, req.actor),
-      attention: "blocked",
+      attention: attention === "blocked" ? "blocked" : undefined,
       status: req.query.status as string | string[] | undefined,
       displayStatus: req.query.displayStatus as string | string[] | undefined,
       assigneeAgentId: req.query.assigneeAgentId as string | undefined,
@@ -9278,8 +9278,10 @@ export function issueRoutes(
       includePluginOperations:
         req.query.includePluginOperations === "true" ||
         req.query.includePluginOperations === "1",
-      includeBlockedBy: true,
-      includeBlockedInboxAttention: true,
+      // Only the blocked count needs the per-row attention/blocked-by reads; an
+      // ordinary filtered count is a single COUNT(*) over the same WHERE.
+      includeBlockedBy: attention === "blocked",
+      includeBlockedInboxAttention: attention === "blocked",
       hasPlanDocument,
       q: req.query.q as string | undefined,
     } as const;
@@ -9301,7 +9303,7 @@ export function issueRoutes(
       }
       if (trustResolution?.kind === "low_trust_review") {
         const count = await svc.count(companyId, {
-          ...blockedCountFilters,
+          ...countFilters,
           lowTrustBoundary: trustResolution.boundary,
         });
         res.json({ count });
@@ -9312,7 +9314,7 @@ export function issueRoutes(
       let visibleCount = 0;
       while (true) {
         const rows = await svc.list(companyId, {
-          ...blockedCountFilters,
+          ...countFilters,
           limit: ISSUE_LIST_MAX_LIMIT,
           offset,
         });
@@ -9324,7 +9326,7 @@ export function issueRoutes(
       return;
     }
 
-    const count = await svc.count(companyId, blockedCountFilters);
+    const count = await svc.count(companyId, countFilters);
     res.json({ count });
   });
 
