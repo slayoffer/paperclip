@@ -8981,6 +8981,13 @@ export function issueService(db: Db) {
 
       const conditions = [eq(issues.companyId, companyId), visibleIssueCondition()];
       if (filters?.readCondition) conditions.push(filters.readCondition);
+      // The list applies the low-trust boundary; a count that skipped it would report issues the
+      // agent may not read (CodeRabbit P1 on PR #150).
+      const lowTrustCondition = lowTrustBoundaryIssueCondition(
+        companyId,
+        filters?.lowTrustBoundary,
+      );
+      if (lowTrustCondition) conditions.push(lowTrustCondition);
       const creationCondition = creationVisibilityCondition(companyId, filters);
       if (creationCondition) conditions.push(creationCondition);
       if (!filters?.q?.trim()) {
@@ -9035,6 +9042,54 @@ export function issueService(db: Db) {
         conditions.push(
           hasPlanDocumentCondition(companyId, filters.hasPlanDocument),
         );
+      }
+      if (filters?.participantAgentId)
+        conditions.push(
+          participatedByAgentCondition(companyId, filters.participantAgentId),
+        );
+      if (filters?.descendantOf) {
+        conditions.push(sql`${issues.id} IN (
+          WITH RECURSIVE descendants AS (
+            SELECT id FROM ${issues}
+            WHERE ${issues.parentId} = ${filters.descendantOf}
+              AND ${issues.companyId} = ${companyId}
+            UNION ALL
+            SELECT child.id FROM ${issues} child
+            JOIN descendants ON child.parent_id = descendants.id
+            WHERE child.company_id = ${companyId}
+          )
+          SELECT id FROM descendants
+        )`);
+      }
+      if (filters?.createdFromIssueId) {
+        conditions.push(
+          createdFromIssueCondition(companyId, filters.createdFromIssueId),
+        );
+      }
+      if (filters?.labelId) {
+        const labeledIssueIds = await db
+          .select({ issueId: issueLabels.issueId })
+          .from(issueLabels)
+          .where(
+            and(
+              eq(issueLabels.companyId, companyId),
+              eq(issueLabels.labelId, filters.labelId),
+            ),
+          );
+        if (labeledIssueIds.length === 0) return 0;
+        conditions.push(
+          inArray(
+            issues.id,
+            labeledIssueIds.map((row: { issueId: string }) => row.issueId),
+          ),
+        );
+      }
+      if (
+        filters?.excludeRoutineExecutions &&
+        !filters?.originKind &&
+        !filters?.originId
+      ) {
+        conditions.push(ne(issues.originKind, "routine_execution"));
       }
       if (!shouldIncludePluginOperationIssues(filters))
         conditions.push(nonPluginOperationIssueCondition());
