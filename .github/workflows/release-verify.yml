@@ -567,7 +567,7 @@ jobs:
   runner_binary_targets:
     if: inputs.runner_binaries_only
     name: Read exact-source daemon targets
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 5
     permissions:
       contents: read

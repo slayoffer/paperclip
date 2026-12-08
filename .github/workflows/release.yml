@@ -163,7 +163,7 @@ jobs:
     name: Publish preview migrator
     needs: [plan_preview, package_preview]
     if: github.ref == 'refs/heads/master' && needs.plan_preview.outputs.packages == 'true' && needs.package_preview.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 30
     # A manual preview and a merge-triggered migrator may compile in parallel.
     # Serialize only publication so they cannot race an immutable npm version,
@@ -199,7 +199,7 @@ jobs:
     name: Build preview cloud image
     needs: plan_preview
     if: needs.plan_preview.outputs.image == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 60
     permissions:
       contents: read
@@ -259,7 +259,7 @@ jobs:
     name: Publish preview cloud image
     needs: [plan_preview, image_preview]
     if: github.ref == 'refs/heads/master' && needs.plan_preview.outputs.image == 'true' && needs.image_preview.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 30
     # This existing environment has an external master-only branch policy.
     environment: npm-canary
@@ -294,7 +294,7 @@ jobs:
       always() && inputs.channel == 'preview' && needs.plan_preview.result == 'success' &&
       (needs.publish_image_preview.result == 'success' || needs.plan_preview.outputs.image == 'false') &&
       (needs.publish_preview.result == 'success' || needs.plan_preview.outputs.packages == 'false')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     permissions:
       contents: read
     steps:
@@ -321,7 +321,7 @@ jobs:
   verify_canary:
     name: Reuse exact-source verification
     if: github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064' && github.event_name == 'push' && github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     # The source wait allows 90 minutes: a deferred full readiness run plus two
     # retries of jobs whose Spot runner was reclaimed.
     timeout-minutes: 100
@@ -351,7 +351,7 @@ jobs:
         (github.event_name == 'push' && github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064' && github.ref == 'refs/heads/master') ||
         (needs.select_nightly.result == 'success' && needs.select_nightly.outputs.proceed == 'true') ||
         needs.select_beta.result == 'success' || needs.preflight_stable.result == 'success')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 5
     permissions:
       contents: read
@@ -390,7 +390,7 @@ jobs:
   publish_canary:
     if: ${{ !cancelled() && github.event_name == 'push' && needs.verify_canary.result == 'success' && needs.release_runner_source.result == 'success' && (needs.release_runner_source.outputs.required == 'false' || needs.release_runner_binaries.result == 'success') }}
     needs: [verify_canary, release_runner_source, release_runner_binaries]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 150
     environment: npm-canary
     outputs:
@@ -530,7 +530,7 @@ jobs:
 
   select_nightly:
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.channel == 'nightly')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 10
     permissions:
       contents: read
@@ -637,7 +637,7 @@ jobs:
       (needs.release_runner_source.outputs.required == 'false' || needs.release_runner_binaries.result == 'success') &&
       (needs.smoke_nightly.result == 'success' ||
        (needs.smoke_nightly.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.dry_run))
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 170
     environment: npm-canary
     # The workflow-level concurrency group is per event, so a forced dispatch
@@ -782,7 +782,7 @@ jobs:
 
   select_beta:
     if: github.event_name == 'workflow_dispatch' && inputs.channel == 'beta'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 10
     permissions:
       contents: read
@@ -926,7 +926,7 @@ jobs:
       (needs.release_runner_source.outputs.required == 'false' || needs.release_runner_binaries.result == 'success') &&
       (needs.verify_beta_candidate.result == 'success' ||
        (needs.verify_beta_candidate.result == 'skipped' && needs.select_beta.outputs.mode == 'promote'))
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 170
     environment: npm-beta
     # Serialize beta publishes so two dispatches cannot race to the same next
@@ -1075,7 +1075,7 @@ jobs:
   draft_stable_notes:
     needs: [select_beta, publish_beta]
     if: ${{ !cancelled() && !inputs.dry_run && needs.publish_beta.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 10
     permissions:
       contents: write
@@ -1163,7 +1163,7 @@ jobs:
   # published at another.
   preflight_stable:
     if: github.event_name == 'workflow_dispatch' && inputs.channel == 'stable'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 10
     permissions:
       contents: read
@@ -1328,7 +1328,7 @@ jobs:
   preview_stable:
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.channel == 'stable' && inputs.dry_run && needs.preflight_stable.result == 'success' && needs.verify_stable.result == 'success' && needs.release_runner_source.result == 'success' && (needs.release_runner_source.outputs.required == 'false' || needs.release_runner_binaries.result == 'success') }}
     needs: [preflight_stable, verify_stable, release_runner_source, release_runner_binaries]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 45
     permissions:
       contents: read
@@ -1391,7 +1391,7 @@ jobs:
   publish_stable:
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.channel == 'stable' && !inputs.dry_run && needs.preflight_stable.result == 'success' && needs.verify_stable.result == 'success' && needs.release_runner_source.result == 'success' && (needs.release_runner_source.outputs.required == 'false' || needs.release_runner_binaries.result == 'success') }}
     needs: [preflight_stable, verify_stable, release_runner_source, release_runner_binaries]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 170
     environment: npm-stable
     permissions:
@@ -1562,7 +1562,7 @@ jobs:
   canonicalize_stable_notes:
     needs: [preflight_stable, publish_stable]
     if: ${{ needs.preflight_stable.outputs.notes_mode == 'master_beta' && needs.publish_stable.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 10
     permissions:
       contents: write

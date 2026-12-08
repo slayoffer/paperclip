@@ -46,7 +46,7 @@ concurrency:
 jobs:
   authorize_manual:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     permissions:
       contents: read
     timeout-minutes: 5
@@ -96,7 +96,7 @@ jobs:
     name: Build and verify on Linux
     needs: authorize_manual
     # Keep maintainer authorization below; use a native hosted Linux builder.
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 90
     permissions:
       contents: read

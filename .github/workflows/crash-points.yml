@@ -44,7 +44,7 @@ jobs:
   # No secrets here: refuse the wrong branch, actor or input before the paid job starts.
   authorize:
     name: Authorize crash-point run
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 5
     permissions:
       contents: read
@@ -96,7 +96,7 @@ jobs:
   suite:
     name: Crash points (${{ inputs.points || 'all' }})
     needs: authorize
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 300
     permissions:
       contents: read

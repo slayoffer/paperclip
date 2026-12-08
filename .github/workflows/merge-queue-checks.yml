@@ -28,14 +28,14 @@ concurrency:
 jobs:
   verify:
     name: ci / verify
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 2
     steps:
       - run: echo "ci / verify passed on every pull request in this merge group before it was queued."
 
   e2e:
     name: ci / e2e
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 2
     steps:
       - run: echo "ci / e2e passed on every pull request in this merge group before it was queued."
