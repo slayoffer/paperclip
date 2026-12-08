@@ -932,6 +932,74 @@ describeEmbeddedPostgres("issue list routes assigneeAgentId filter", () => {
     expect(res.body).toMatchObject({ error: `${param} must be a UUID` });
   });
 
+  // SYNA-5982: a board sweep counts the filters it already lists by; the count
+  // route used to answer only for attention=blocked, so a cheap status count
+  // was impossible without a full page read.
+  it("counts issues for any wired filter, not only attention=blocked", async () => {
+    const companyId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Counts", issuePrefix: uniqueIssuePrefix() });
+    await seedCloudTenantMember(companyId);
+    await db.insert(issues).values([
+      { id: randomUUID(), companyId, title: "One", status: "todo" },
+      { id: randomUUID(), companyId, title: "Two", status: "todo" },
+      { id: randomUUID(), companyId, title: "Three", status: "done" },
+      { id: randomUUID(), companyId, title: "Mine", status: "todo", assigneeUserId: "cloud-user-1" },
+    ]);
+
+    const app = createApp(companyId);
+    const todoList = await request(app)
+      .get(`/api/companies/${companyId}/issues`)
+      .query({ status: "todo" });
+    expect(todoList.status, JSON.stringify(todoList.body)).toBe(200);
+    expect(todoList.body).toHaveLength(3);
+
+    const todo = await request(app)
+      .get(`/api/companies/${companyId}/issues/count`)
+      .query({ status: "todo" });
+    expect(todo.status, JSON.stringify(todo.body)).toBe(200);
+    expect(todo.body).toEqual({ count: todoList.body.length });
+
+    const allList = await request(app).get(`/api/companies/${companyId}/issues`);
+    expect(allList.status, JSON.stringify(allList.body)).toBe(200);
+    const all = await request(app).get(`/api/companies/${companyId}/issues/count`);
+    expect(all.status, JSON.stringify(all.body)).toBe(200);
+    expect(all.body).toEqual({ count: allList.body.length });
+
+    const blocked = await request(app)
+      .get(`/api/companies/${companyId}/issues/count`)
+      .query({ attention: "blocked" });
+    expect(blocked.status, JSON.stringify(blocked.body)).toBe(200);
+
+    const mineList = await request(app)
+      .get(`/api/companies/${companyId}/issues`)
+      .query({ assigneeUserId: "me" });
+    expect(mineList.status, JSON.stringify(mineList.body)).toBe(200);
+    const mine = await request(app)
+      .get(`/api/companies/${companyId}/issues/count`)
+      .query({ assigneeUserId: "me" });
+    expect(mine.status, JSON.stringify(mine.body)).toBe(200);
+    expect(mine.body).toEqual({ count: mineList.body.length });
+
+    // A non-blocked filter the count query does not apply is refused, not
+    // silently dropped; the same filter is a valid blocked count.
+    const labelId = randomUUID();
+    const labelCount = await request(app)
+      .get(`/api/companies/${companyId}/issues/count`)
+      .query({ labelId });
+    expect(labelCount.status).toBe(400);
+    expect(String(labelCount.body.error)).toContain("labelId");
+    const labelBlocked = await request(app)
+      .get(`/api/companies/${companyId}/issues/count`)
+      .query({ labelId, attention: "blocked" });
+    expect(labelBlocked.status, JSON.stringify(labelBlocked.body)).toBe(200);
+
+    const bad = await request(app)
+      .get(`/api/companies/${companyId}/issues/count`)
+      .query({ attention: "stalled" });
+    expect(bad.status).toBe(400);
+    expect(bad.body).toMatchObject({ error: "attention must be 'blocked' when provided" });
+  });
+
   it("returns opt-in live descendant counts for offscreen live descendants only", async () => {
     const companyId = randomUUID();
     const otherCompanyId = randomUUID();
