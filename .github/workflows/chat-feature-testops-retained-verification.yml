@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 10
     environment: runner-e2e-testops-reporting
     steps:

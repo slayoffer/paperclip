@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   refresh:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 10
     # Holds the lockfile bot key. Restrict this environment to master so no
     # other branch or workflow can mint a token that bypasses master rules.
