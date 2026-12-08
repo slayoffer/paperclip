@@ -1980,6 +1980,9 @@ type IssueWithLabels = IssueRow & {
   labels: IssueLabelRow[];
   labelIds: string[];
   watchdog?: IssueWatchdogSummary | null;
+  /** Actor of the last activity entry (SYNA-5929): who last changed the issue. */
+  updatedBy?: string | null;
+  lastActor?: IssueLastActor | null;
 };
 type IssueWithLabelsAndRun = IssueWithLabels & {
   activeRun: IssueActiveRunRow | null;
@@ -3408,19 +3411,58 @@ async function withIssueLabels(
 ): Promise<IssueWithLabels[]> {
   if (rows.length === 0) return [];
   const issueIds = rows.map((row) => row.id);
-  const [labelsByIssueId, watchdogByIssueId] = await Promise.all([
+  const [labelsByIssueId, watchdogByIssueId, lastActorByIssueId] = await Promise.all([
     labelMapForIssues(dbOrTx, issueIds),
     watchdogMapForIssues(dbOrTx, rows),
+    lastActorMapForIssues(dbOrTx, issueIds),
   ]);
   return rows.map((row) => {
     const issueLabels = labelsByIssueId.get(row.id) ?? [];
+    const lastActor = lastActorByIssueId.get(row.id) ?? null;
     return {
       ...row,
       labels: issueLabels,
       labelIds: issueLabels.map((label) => label.id),
       watchdog: watchdogByIssueId.get(row.id) ?? null,
+      updatedBy: lastActor?.actorId ?? null,
+      lastActor,
     };
   });
+}
+
+type IssueLastActor = {
+  actorType: string;
+  actorId: string;
+  agentId: string | null;
+  runId: string | null;
+  at: Date;
+};
+
+/** Latest activity actor per issue, in one query (SYNA-5929): attribution rides on the issue object. */
+async function lastActorMapForIssues(
+  dbOrTx: any,
+  issueIds: readonly string[],
+): Promise<Map<string, IssueLastActor>> {
+  const map = new Map<string, IssueLastActor>();
+  if (issueIds.length === 0) return map;
+  const rows: Array<IssueLastActor & { entityId: string }> = await dbOrTx.execute(sql`
+    SELECT DISTINCT ON (entity_id)
+      entity_id AS "entityId", actor_type AS "actorType", actor_id AS "actorId",
+      agent_id AS "agentId", run_id AS "runId", created_at AS "at"
+    FROM ${activityLog}
+    WHERE entity_type = 'issue' AND entity_id IN (${sql.join(issueIds.map((id) => sql`${id}`), sql`, `)})
+    ORDER BY entity_id, created_at DESC
+  `).then((result: any) => result.rows ?? result);
+  for (const row of rows) {
+    map.set(String(row.entityId), {
+      actorType: String(row.actorType),
+      actorId: String(row.actorId),
+      agentId: row.agentId === null ? null : String(row.agentId),
+      runId: row.runId === null ? null : String(row.runId),
+      at: new Date(row.at),
+    });
+  }
+  return map;
 }
 
 async function watchdogMapForIssues(
