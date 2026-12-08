@@ -74,7 +74,7 @@ jobs:
     # A fork's own pushes do not run this workflow. Pull requests and manual
     # runs are not affected.
     if: (github.event_name != 'push' && github.event_name != 'schedule') || (github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 15
     permissions:
       contents: read
@@ -456,7 +456,7 @@ jobs:
     name: Publish and attest
     needs: [identity, build]
     if: github.repository == 'paperclipai/paperclip' && github.repository_id == '1170821064' && github.event_name == 'push' && github.ref == 'refs/heads/master' && needs.identity.outputs.lock == 'current' && needs.identity.outputs.exists != 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 30
     permissions:
       contents: read

@@ -84,7 +84,7 @@ jobs:
   authorize:
     name: Authorize paid campaign
     if: github.event_name != 'schedule' || (vars.RUNNER_FULL_STACK_E2E_NIGHTLY_ENABLED == 'true' && vars.RUNNER_FULL_STACK_E2E_OPERATIONS_ENABLED == 'true')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 5
     permissions:
       contents: read
@@ -259,7 +259,7 @@ jobs:
   target_lock:
     name: Resolve target pnpm lockfile
     needs: authorize
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 10
     permissions:
       contents: read
@@ -315,7 +315,7 @@ jobs:
     name: Bind TestOps plan selection
     needs: authorize
     if: github.event_name == 'workflow_dispatch' && (inputs.ALLURE_JOB_RUN_ID != '' || inputs.testops_case != '')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 5
     environment: runner-e2e-testops-reporting
     permissions:
@@ -374,7 +374,7 @@ jobs:
       always() && needs.authorize.result == 'success' && needs.target_lock.result == 'success' &&
       (needs.testops_selection.result == 'success' || needs.testops_selection.result == 'skipped') &&
       (github.event_name != 'schedule' || (vars.RUNNER_FULL_STACK_E2E_NIGHTLY_ENABLED == 'true' && vars.RUNNER_FULL_STACK_E2E_OPERATIONS_ENABLED == 'true'))
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 10
     permissions:
       contents: read
@@ -871,7 +871,7 @@ jobs:
       !cancelled() && needs.catalog.result == 'success' && needs.daytona_image.result == 'success' &&
       needs.build_runner_artifacts.result == 'success' && inputs.image_only != true &&
       (github.event_name != 'schedule' || (vars.RUNNER_FULL_STACK_E2E_NIGHTLY_ENABLED == 'true' && vars.RUNNER_FULL_STACK_E2E_OPERATIONS_ENABLED == 'true'))
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 15
     permissions:
       contents: read
@@ -1562,7 +1562,7 @@ jobs:
     needs: [authorize, catalog, daytona_image, test, test_recurring, test_manual_private]
     outputs:
       history_source_ready: ${{ steps.history_source_ready.outputs.ready }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 15
     permissions:
       actions: read
@@ -2111,7 +2111,7 @@ jobs:
     name: Publish bound TestOps plan results
     needs: [authorize, testops_selection, catalog, report]
     if: always() && needs.testops_selection.outputs.job_run_started == 'true' && inputs.image_only != true
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 10
     environment: runner-e2e-testops-reporting
     permissions:
@@ -2174,7 +2174,7 @@ jobs:
     name: Publish S3 history and Pages bundle with declared screenshots
     needs: [authorize, catalog, report]
     if: always() && needs.catalog.result == 'success' && needs.catalog.outputs.operations_cadence == '' && needs.authorize.outputs.evidence_retention == 'actions' && needs.report.outputs.history_source_ready == 'true' && inputs.image_only != true
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 15
     outputs:
       pages_artifact_name: ${{ steps.pages_artifact_name.outputs.name }}
@@ -2252,7 +2252,7 @@ jobs:
     name: Publish latest dashboard with declared screenshots
     needs: [report, publish_history]
     if: always() && needs.report.outputs.history_source_ready == 'true' && needs.publish_history.result == 'success' && vars.RUNNER_FULL_STACK_E2E_PUBLISH_PAGES == 'true' && inputs.image_only != true
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     permissions:
       pages: write
       id-token: write

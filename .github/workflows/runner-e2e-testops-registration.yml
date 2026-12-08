@@ -28,7 +28,7 @@ concurrency:
 jobs:
   authorize:
     name: Authorize registration
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 5
     permissions:
       contents: read
@@ -73,7 +73,7 @@ jobs:
   register:
     name: Register the Reliability plan in TestOps
     needs: authorize
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 15
     environment: runner-e2e-testops-reporting
     permissions:

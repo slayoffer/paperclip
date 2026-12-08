@@ -18,7 +18,7 @@ permissions:
 jobs:
   probe:
     if: github.repository == 'paperclipai/paperclip'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 5
     # This job has no environment or private webhook secrets. It proves that
     # the notifier's status query works with the actual read-only Actions token.

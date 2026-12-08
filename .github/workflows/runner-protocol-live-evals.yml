@@ -63,7 +63,7 @@ jobs:
   authorize:
     name: Authorize paid direct eval campaign
     if: github.event_name != 'schedule' || vars.RUNNER_PROTOCOL_EVAL_NIGHTLY_ENABLED == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 5
     permissions:
       contents: read
@@ -215,7 +215,7 @@ jobs:
   target_lock:
     name: Resolve target pnpm lockfile
     needs: authorize
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 10
     permissions:
       contents: read
@@ -267,7 +267,7 @@ jobs:
     name: Bind the current TestOps protocol selection before provider work
     needs: authorize
     if: needs.authorize.outputs.testops_enabled == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 8
     environment: runner-e2e-testops-reporting
     permissions:
@@ -326,7 +326,7 @@ jobs:
     name: Pin and fan out the direct Evalbook roster
     needs: [authorize, testops_selection]
     if: always() && needs.authorize.result == 'success' && (needs.testops_selection.result == 'success' || needs.testops_selection.result == 'skipped')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 10
     permissions:
       contents: read
@@ -546,7 +546,7 @@ jobs:
   build_controller:
     name: Build trusted controller without private archive access
     needs: [authorize]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 15
     permissions:
       contents: read
@@ -616,7 +616,7 @@ jobs:
   prepare_controller:
     name: Prepare one shared cost and trace manifest
     needs: [authorize, catalog, build_runner, build_controller]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 15
     permissions:
       contents: read
@@ -1094,7 +1094,7 @@ jobs:
     name: Merge attempts and render canonical Evalbook
     if: always() && !cancelled() && needs.catalog.result == 'success' && needs.build_runner.result == 'success' && needs.prepare_controller.result == 'success'
     needs: [authorize, testops_selection, catalog, build_runner, prepare_controller, eval_shard_0, eval_shard_1]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 30
     permissions:
       actions: read
@@ -1395,7 +1395,7 @@ jobs:
     name: Publish and verify every selected protocol result in TestOps
     if: always() && !cancelled() && needs.authorize.outputs.testops_enabled == 'true' && needs.testops_selection.result == 'success'
     needs: [authorize, testops_selection, catalog, build_runner, prepare_controller, eval_shard_0, eval_shard_1, report]
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 8
     environment: runner-e2e-testops-reporting
     env:
@@ -1461,7 +1461,7 @@ jobs:
     name: Publish immutable Evalbook and mutable campaign index
     needs: [authorize, catalog, report]
     if: always() && needs.report.outputs.public_report_ready == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 15
     concurrency:
       group: runner-protocol-eval-history-publish

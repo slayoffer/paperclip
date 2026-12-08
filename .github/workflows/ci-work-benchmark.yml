@@ -28,7 +28,7 @@ jobs:
     if: >-
       contains(github.event.pull_request.labels.*.name, 'profile-ci') &&
       (github.event.action != 'labeled' || github.event.label.name == 'profile-ci')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 25
     defaults:
       run:
@@ -177,7 +177,7 @@ jobs:
     if: >-
       contains(github.event.pull_request.labels.*.name, 'profile-ci') &&
       (github.event.action != 'labeled' || github.event.label.name == 'profile-ci')
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -222,7 +222,7 @@ jobs:
 
   rust_restore:
     needs: rust_prime
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

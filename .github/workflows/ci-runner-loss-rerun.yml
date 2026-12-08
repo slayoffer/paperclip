@@ -36,7 +36,7 @@ jobs:
       github.event.workflow_run.conclusion == 'cancelled') &&
       github.event.workflow_run.run_attempt == 1
     # GitHub-hosted on purpose: this job must not depend on the fleet it repairs.
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 10
     steps:
       # workflow_run is privileged. Never check out its head SHA or run code

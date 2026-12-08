@@ -19,7 +19,7 @@ concurrency:
 jobs:
   runner_path:
     name: Build the Runner path of the application image
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, slayoffer-ci]
     timeout-minutes: 60
     permissions:
       contents: read
