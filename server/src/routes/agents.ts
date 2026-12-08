@@ -1,4 +1,5 @@
 import { resolveLoginEnvironmentTarget } from "../services/login-environment.js";
+import { buildBoardSelfView } from "../lib/board-self-view.js";
 import { checkAgentProtectedEnvironmentKeys } from "../services/protected-environment-keys.js";
 import { assertProviderApiPlacementPolicy, managedCursorApiDefaultEnabled, resolveProviderApiPlacement } from "../services/native-runtime/provider-api-placement.js";
 import { isObjectJournalBusyError } from "../services/object-byte-journal.js";
@@ -4148,6 +4149,13 @@ export function agentRoutes(
   });
 
   router.get("/agents/me", async (req, res) => {
+    // SYNA-5939: `paperclipMe` called this route with a board key and always got
+    // 401, so a board client could not ask "who am I". A board actor has a
+    // well-defined self view; return it instead of refusing.
+    if (req.actor.type === "board" && req.actor.userId) {
+      res.json(buildBoardSelfView(req.actor));
+      return;
+    }
     if (req.actor.type !== "agent" || !req.actor.agentId) {
       res.status(401).json({ error: "Agent authentication required" });
       return;
