@@ -38,7 +38,7 @@ concurrency:
 jobs:
   rust:
     name: Runner Rust (Windows x64)
-    runs-on: windows-2025
+    runs-on: [self-hosted, windows]
     timeout-minutes: 60
     permissions:
       contents: read
