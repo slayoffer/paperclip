@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import request from "supertest";
 import { expect, it } from "vitest";
-import { issues } from "@paperclipai/db";
+import { issueLabels, issues, labels } from "@paperclipai/db";
 import { issueRoutes } from "../routes/issues.js";
 import {
   describeEmbeddedPostgres,
@@ -19,13 +19,17 @@ describeEmbeddedPostgres("issue count filters", () => {
   async function seed() {
     const company = await seedCompanyWithBoardAccess(ctx.db, "Count filters");
     const { companyId } = company;
+    const todoOne = randomUUID();
     await ctx.db.insert(issues).values([
-      { id: randomUUID(), companyId, title: "Todo one", status: "todo", priority: "medium" },
+      { id: todoOne, companyId, title: "Todo one", status: "todo", priority: "medium" },
       { id: randomUUID(), companyId, title: "Todo two", status: "todo", priority: "medium" },
       { id: randomUUID(), companyId, title: "Blocked", status: "blocked", priority: "medium" },
       { id: randomUUID(), companyId, title: "Done", status: "done", priority: "medium" },
     ]);
-    return company;
+    const labelId = randomUUID();
+    await ctx.db.insert(labels).values({ id: labelId, companyId, name: "count-test", color: "#000000" });
+    await ctx.db.insert(issueLabels).values({ companyId, issueId: todoOne, labelId });
+    return { ...company, labelId };
   }
 
   type Seeded = Awaited<ReturnType<typeof seed>>;
@@ -64,5 +68,19 @@ describeEmbeddedPostgres("issue count filters", () => {
     const seeded = await seed();
     const res = await count(seeded, { attention: "blocked" }).expect(200);
     expect(res.body).toEqual({ count: 1 });
+  });
+
+  it("counts a label filter, and an unused label counts zero", async () => {
+    const seeded = await seed();
+    expect((await count(seeded, { labelId: seeded.labelId }).expect(200)).body).toEqual({ count: 1 });
+    expect((await count(seeded, { labelId: randomUUID() }).expect(200)).body).toEqual({ count: 0 });
+  });
+
+  it("refuses a text search without attention=blocked instead of returning the whole company", async () => {
+    const seeded = await seed();
+    const res = await count(seeded, { q: "Todo one" }).expect(400);
+    expect(res.body).toEqual({
+      error: "issues/count does not support q without attention=blocked",
+    });
   });
 });

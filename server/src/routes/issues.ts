@@ -9231,6 +9231,14 @@ export function issueRoutes(
         .json({ error: "attention must be 'blocked' when provided" });
       return;
     }
+    // The ordinary count is a single COUNT(*) over the list WHERE; a text search needs the list's
+    // ranking predicates, so it is refused rather than silently counted as the whole company.
+    if (attention !== "blocked" && typeof req.query.q === "string" && req.query.q.trim()) {
+      res
+        .status(400)
+        .json({ error: "issues/count does not support q without attention=blocked" });
+      return;
+    }
     if (req.query.limit !== undefined || req.query.offset !== undefined) {
       res
         .status(400)
