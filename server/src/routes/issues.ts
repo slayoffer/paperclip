@@ -1499,6 +1499,101 @@ export function projectWakeDiagnosticReason(value: string | null) {
   return ISSUE_WAKE_DIAGNOSTIC_KNOWN_REASONS.has(value) ? value : "other";
 }
 
+export interface InteractionChangeToken {
+  issueStatus: string;
+  rows: number;
+  revisions: string | null;
+  workspace: Array<{ run: string; finalized: boolean }> | null;
+  // A row whose body is projected at read time (GitHub tool-action result,
+  // secret-proposal timestamps) can differ while its revision does not: such a
+  // page keeps the body-hash middleware etag and never uses the aggregate one.
+  bodyProjection: boolean;
+}
+
+// A cheap change token for one issue's interaction page: the row count, a digest
+// of every row's opaque revision, the issue status (a terminal issue projects
+// pending rows as expired), and the workspace-finalization state behind every
+// pending acceptance blocker. Derived without hydrating any row.
+export function interactionChangeEtag(token: InteractionChangeToken): string {
+  const digest = createHash("sha256")
+    .update(JSON.stringify(token))
+    .digest("hex")
+    .slice(0, 32);
+  return `"${digest}"`;
+}
+
+// The same token, built from the hydrated rows a response actually contains, so
+// the ETag sent with a body always describes that body (the aggregate scan can
+// race a write; the rows cannot).
+export function interactionTokenFromInteractions(
+  interactions: Array<{
+    id: string;
+    kind: string;
+    status: string;
+    sourceRunId?: string | null;
+    acceptanceBlocker?: string | null;
+    payload?: unknown;
+    revision?: string;
+  }>,
+  issueStatus: string,
+  executionWorkspaceId: string | null,
+): InteractionChangeToken {
+  const projected = interactions.some((interaction) => {
+    if (interaction.kind !== "request_confirmation") return false;
+    const payload = interaction.payload as { toolAction?: unknown; secretProposal?: unknown } | null | undefined;
+    return Boolean(payload?.toolAction) || Boolean(payload?.secretProposal);
+  });
+  if (projected) {
+    // No stable token exists; do not spend the hash.
+    return { issueStatus, rows: interactions.length, revisions: null, workspace: null, bodyProjection: true };
+  }
+  const revisions = createHash("md5")
+    .update(
+      [...interactions]
+        .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        .map((interaction) => `${interaction.id}:${interaction.revision ?? ""}`)
+        .join(","),
+    )
+    .digest("hex");
+  // Mirror the aggregate scan exactly: dedupe by run, and no workspace entry when
+  // the issue has no execution workspace (the projection cannot apply there).
+  const guardedRuns = new Map<string, boolean>();
+  if (executionWorkspaceId) {
+    for (const interaction of interactions) {
+      if (
+        interaction.status !== "pending"
+        || !interaction.sourceRunId
+        || (interaction.kind !== "request_confirmation"
+          && interaction.kind !== "request_checkbox_confirmation")
+      ) continue;
+      const finalized = interaction.acceptanceBlocker !== "workspace_sync_pending";
+      guardedRuns.set(interaction.sourceRunId, (guardedRuns.get(interaction.sourceRunId) ?? true) && finalized);
+    }
+  }
+  const workspace = [...guardedRuns.entries()]
+    .map(([run, finalized]) => ({ run, finalized }))
+    .sort((a, b) => (a.run < b.run ? -1 : a.run > b.run ? 1 : 0));
+  return {
+    issueStatus,
+    rows: interactions.length,
+    revisions,
+    workspace: workspace.length > 0 ? workspace : null,
+    bodyProjection: false,
+  };
+}
+
+export function matchesIfNoneMatch(
+  header: string | string[] | undefined,
+  etag: string,
+): boolean {
+  const raw = Array.isArray(header) ? header.join(",") : header;
+  if (!raw) return false;
+  return raw.split(",").some((candidate) => {
+    const value = candidate.trim();
+    return value === "*" || value === etag || value === `W/${etag}`;
+  });
+}
+
 function projectWakeDiagnosticStatus(value: string) {
   return ISSUE_WAKE_DIAGNOSTIC_KNOWN_STATUSES.has(value) ? value : "other";
 }
@@ -17806,12 +17901,70 @@ export function issueRoutes(
     );
     if (!issue) return;
     if (!(await assertIssueReadAllowed(req, res, issue))) return;
-    const interactions =
-      await issueThreadInteractionService(db).listForIssue(issue.id, issue);
-    if (req.actor.type === "agent" && req.actor.agentId && req.actor.runId) {
-      await recordDeclinedInteractionRead(db, { companyId: issue.companyId, agentId: req.actor.agentId, runId: req.actor.runId,
+    const query = z
+      .object({
+        limit: z.coerce.number().int().min(1).max(100).optional(),
+        status: z.string().max(64).optional(),
+      })
+      .strict()
+      .safeParse(req.query);
+    if (!query.success) throw badRequest("Invalid interaction filters");
+    const interactionsSvc = issueThreadInteractionService(db);
+    const agentId = req.actor.type === "agent" ? req.actor.agentId : null;
+    const runId = req.actor.type === "agent" ? req.actor.runId : null;
+    const filtered = query.data.status !== undefined || query.data.limit !== undefined;
+    // Cheap conditional re-read (SYNA-5906), unfiltered only: one aggregate over
+    // the issue's rows decides whether the page changed, so an unchanged re-read
+    // never hydrates or serialises it. A plain read pays no extra query.
+    const ifNoneMatch = req.headers["if-none-match"];
+    let finalizedByRun: Map<string, boolean> | undefined;
+    if (ifNoneMatch !== undefined && !filtered) {
+      const token = await interactionsSvc.changeTokenForIssue(issue);
+      finalizedByRun = token.workspace
+        ? new Map(token.workspace.map((entry) => [entry.run, entry.finalized]))
+        : undefined;
+      // A body projected at read time (GitHub tool-action result, secret-proposal
+      // timestamps) can change without an interaction revision change: such a
+      // page never uses the aggregate token (the body-hash etag stays
+      // authoritative). The headers are set only when the 304 is actually sent,
+      // so a later failure cannot attach this ETag to an error body.
+      if (!token.bodyProjection && matchesIfNoneMatch(ifNoneMatch, interactionChangeEtag(token))) {
+        res.setHeader("ETag", interactionChangeEtag(token));
+        res.setHeader("Cache-Control", "private, no-cache");
+        res.status(304).end();
+        return;
+      }
+    }
+    let interactions = finalizedByRun
+      ? await interactionsSvc.listForIssue(issue.id, issue, finalizedByRun)
+      : await interactionsSvc.listForIssue(issue.id, issue);
+    if (query.data.status) {
+      interactions = interactions.filter((interaction) => interaction.status === query.data.status);
+    }
+    if (query.data.limit) {
+      interactions = interactions.slice(0, query.data.limit);
+    }
+    // Derive the response ETag from the rows that were actually returned, so the
+    // token always describes this body. A page holding a read-time projection
+    // drops any aggregate ETag set by the scan and keeps the middleware body-hash
+    // etag instead.
+    const responseToken = interactionTokenFromInteractions(
+      interactions, issue.status, issue.executionWorkspaceId ?? null,
+    );
+    if (!responseToken.bodyProjection) {
+      res.setHeader("ETag", interactionChangeEtag(responseToken));
+      res.setHeader("Cache-Control", "private, no-cache");
+    }
+    // A wildcard validator never delivers a body, so a projected page (the only
+    // kind the body-hash middleware can answer 304 for) records no receipt then.
+    // Every other read records from exactly the rows it shows; re-recording the
+    // same run's read is idempotent.
+    const wildcardValidator = typeof ifNoneMatch === "string"
+      && ifNoneMatch.split(",").some((candidate) => candidate.trim() === "*");
+    if (agentId && runId && !(wildcardValidator && responseToken.bodyProjection)) {
+      await recordDeclinedInteractionRead(db, { companyId: issue.companyId, agentId, runId,
         issue, interactions: interactions as Parameters<typeof recordDeclinedInteractionRead>[1]["interactions"] })
-        .catch(error => logger.warn({ err: error, runId: req.actor.runId }, "could not record the declined actions a run read"));
+        .catch(error => logger.warn({ err: error, runId }, "could not record the declined actions a run read"));
     }
     res.json(interactions);
   });
