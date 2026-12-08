@@ -3451,6 +3451,12 @@ async function lastActorMapForIssues(
       agent_id AS "agentId", run_id AS "runId", created_at AS "at"
     FROM ${activityLog}
     WHERE entity_type = 'issue' AND entity_id IN (${sql.join(issueIds.map((id) => sql`${id}`), sql`, `)})
+      -- Personal read-state and read receipts are not changes to the issue (codex P2):
+      -- a person marking an issue read must not replace the actor who changed it.
+      AND action NOT IN (
+        'issue.read_marked', 'issue.read_unmarked', 'issue.attachment.read',
+        'issue.file_resource_content_read', 'issue.break_glass_read', 'issue.conversation_opened'
+      )
     ORDER BY entity_id, created_at DESC
   `).then((result: any) => result.rows ?? result);
   for (const row of rows) {

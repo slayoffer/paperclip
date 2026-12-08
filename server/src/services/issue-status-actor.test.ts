@@ -63,6 +63,19 @@ describe.skipIf(!support.supported)("issue status attribution", () => {
       entityId: issue.id,
       details: { changes: { status: { from: "in_progress", to: "done" } } },
     });
+    // A person marking the issue read is not a change: attribution stays (codex P2).
+    const [reader] = await db.insert(agents).values({ companyId: company.id, name: "Reader" }).returning();
+    await db.insert(activityLog).values({
+      companyId: company.id,
+      actorType: "agent",
+      actorId: reader.id,
+      action: "issue.read_marked",
+      entityType: "issue",
+      entityId: issue.id,
+    });
+    const afterRead = await service.getById(issue.id);
+    expect(afterRead?.updatedBy).toBe(agent.id);
+
     const again = await service.getById(issue.id);
     expect(again?.updatedBy).toBe(agent.id);
     expect(again?.lastActor).toMatchObject({ actorType: "agent", agentId: agent.id });
