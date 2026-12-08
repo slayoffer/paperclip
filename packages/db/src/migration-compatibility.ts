@@ -4,7 +4,8 @@
 // This file is loaded with Node's built-in type stripping by the release and
 // policy scripts, which run before dependencies are installed. Keep it free of
 // imports and of TypeScript syntax that needs transpiling (enums, namespaces,
-// parameter properties).
+// parameter properties). migration-compatibility.load.test.ts fails when an
+// import appears or the public surface changes.
 
 export type MigrationCompatibility = "online_compatible" | "requires_staging" | "unknown";
 

@@ -3,3 +3,9 @@
 # every file under packages/shared/src and packages/plugins/sdk/src, so it grows
 # with every source file. Never hand-edit it.
 tests/runner-e2e/source-sdk-public-inputs.json
+
+# Must stay import-free: three release/policy scripts load this module as
+# TypeScript under plain Node type stripping, before dependencies are installed.
+# Splitting it adds imports and breaks that load path. Guarded by
+# packages/db/src/migration-compatibility.load.test.ts.
+packages/db/src/migration-compatibility.ts
