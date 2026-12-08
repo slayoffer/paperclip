@@ -19848,6 +19848,7 @@ export function issueRoutes(
               ? { resumeIntent: true, followUpRequested: true }
               : {}),
             identifier: currentIssue.identifier,
+            ...boardActorAuditDetails(req),
           },
         });
       }
