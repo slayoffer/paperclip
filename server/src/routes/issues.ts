@@ -9130,10 +9130,14 @@ export function issueRoutes(
     const hasPlanDocument = parseOptionalBooleanQuery(
       req.query.hasPlanDocument,
     );
-    if (attention !== "blocked") {
+    // SYNA-5982: a board sweep needs cheap counts for the filters it already
+    // uses on the list route, not only the blocked-attention count. The value
+    // keeps the list route's contract: absent is allowed, and anything other
+    // than "blocked" is refused rather than silently ignored.
+    if (attention !== undefined && attention !== "blocked") {
       res
         .status(400)
-        .json({ error: "issues/count currently requires attention=blocked" });
+        .json({ error: "attention must be 'blocked' when provided" });
       return;
     }
     if (req.query.limit !== undefined || req.query.offset !== undefined) {
@@ -9149,47 +9153,120 @@ export function issueRoutes(
       return;
     }
 
+    if (Array.isArray(req.query.assigneeAgentId)) {
+      res.status(422).json({ error: "assigneeAgentId must be a UUID" });
+      return;
+    }
+
     const countUuidQuery = parseIssueListUuidQueryParams(req.query);
     if (!countUuidQuery.ok) {
       res.status(422).json({ error: countUuidQuery.error });
       return;
     }
     const countUuidFilters = countUuidQuery.values;
+    const assigneeUserIdRaw = req.query.assigneeUserId as string | undefined;
+    if (assigneeUserIdRaw === "me" && req.actor.type !== "board") {
+      // The list route requires a signed-in board user for this filter; a
+      // literal "me" from an agent must not answer with a count of zero.
+      res.status(403).json({
+        error: "assigneeUserId=me requires board authentication",
+      });
+      return;
+    }
+    const resolveMe = (
+      value: unknown,
+    ): string | undefined =>
+      value === "me" && req.actor.type === "board"
+        ? req.actor.userId
+        : (value as string | undefined);
+    const assigneeUserId = resolveMe(assigneeUserIdRaw);
 
-    const blockedCountFilters = {
+    const includeAgentCreatedTasks = parseOptionalBooleanQuery(
+      req.query.includeAgentCreatedTasks,
+    );
+    if (includeAgentCreatedTasks === null) {
+      res.status(400).json({
+        error: "includeAgentCreatedTasks must be true or false when provided",
+      });
+      return;
+    }
+
+    // SYNA-5982: the non-blocked count query applies only the filters listed
+    // in the service; the rest of the list route's filters are refused rather
+    // than silently dropped, because a count that ignores a filter reads as a
+    // smaller board. The blocked-attention query applies all of them.
+    const unsupportedCountFilters: string[] = [];
+    if (attention !== "blocked") {
+      const nonEmpty = (name: string) => {
+        const value = req.query[name];
+        return value !== undefined && value !== "";
+      };
+      unsupportedCountFilters.push(
+        ...[
+          "labelId",
+          "participantAgentId",
+          "descendantOf",
+          "createdFromIssueId",
+          "parentIds",
+          "ids",
+          "issueIds",
+          "updatedSince",
+          "touchedByUserId",
+          "unreadForUserId",
+          "inboxArchivedByUserId",
+          "afterId",
+        ].filter(nonEmpty),
+      );
+      if (typeof req.query.q === "string" && req.query.q.trim() !== "") {
+        unsupportedCountFilters.push("q");
+      }
+      if (
+        req.query.excludeRoutineExecutions === "true" ||
+        req.query.excludeRoutineExecutions === "1" ||
+        req.query.includeRoutineExecutions === "true" ||
+        req.query.includeRoutineExecutions === "1" ||
+        req.query.includeParticipatedTasks === "true" ||
+        req.query.includeParticipatedTasks === "1"
+      ) {
+        unsupportedCountFilters.push("routine-execution and participation filters");
+      }
+    }
+    if (unsupportedCountFilters.length) {
+      res.status(400).json({
+        error: `issues/count does not support: ${unsupportedCountFilters.join(", ")}`,
+      });
+      return;
+    }
+
+    const countFilters = {
       readCondition: await issueReadSqlCondition(db, req.actor),
-      attention: "blocked",
+      attention: attention === "blocked" ? ("blocked" as const) : undefined,
       status: req.query.status as string | string[] | undefined,
       displayStatus: req.query.displayStatus as string | string[] | undefined,
       assigneeAgentId: req.query.assigneeAgentId as string | undefined,
-      participantAgentId: countUuidFilters.participantAgentId,
-      assigneeUserId: req.query.assigneeUserId as string | undefined,
+      assigneeUserId,
       projectId: countUuidFilters.projectId,
       workspaceId: countUuidFilters.workspaceId,
       executionWorkspaceId: countUuidFilters.executionWorkspaceId,
       parentId: countUuidFilters.parentId ?? countUuidFilters.parentIssueId,
-      descendantOf: countUuidFilters.descendantOf,
-      createdFromIssueId: countUuidFilters.createdFromIssueId,
-      labelId: countUuidFilters.labelId,
       originKind: req.query.originKind as string | undefined,
       originKindPrefix: req.query.originKindPrefix as string | undefined,
       originId: req.query.originId as string | undefined,
-      includeRoutineExecutions:
-        req.query.includeRoutineExecutions === "true" ||
-        req.query.includeRoutineExecutions === "1",
-      excludeRoutineExecutions:
-        req.query.excludeRoutineExecutions === "true" ||
-        req.query.excludeRoutineExecutions === "1",
+      includeAgentCreatedTasks: includeAgentCreatedTasks ?? undefined,
       includePluginOperations:
         req.query.includePluginOperations === "true" ||
         req.query.includePluginOperations === "1",
       includeBlockedBy: true,
       includeBlockedInboxAttention: true,
       hasPlanDocument,
-      q: req.query.q as string | undefined,
     } as const;
 
-    if (!(await actorCanReadCompanyScope(req, companyId))) {
+    // The blocked-attention query applies every filter, including the ones
+    // the non-blocked count refuses, and it must obey the same actor boundary
+    // as the list: resolve trust before the branch, never after it.
+    const scoped = await actorCanReadCompanyScope(req, companyId);
+    let lowTrustBoundary: IssueFilters["lowTrustBoundary"];
+    if (!scoped) {
       const trustResolution =
         req.actor.type === "agent"
           ? await resolveAgentTrustForIssue(
@@ -9205,32 +9282,104 @@ export function issueRoutes(
         throw forbidden(trustResolution.detail);
       }
       if (trustResolution?.kind === "low_trust_review") {
-        const count = await svc.count(companyId, {
-          ...blockedCountFilters,
-          lowTrustBoundary: trustResolution.boundary,
-        });
-        res.json({ count });
-        return;
+        lowTrustBoundary = trustResolution.boundary;
       }
+    }
 
-      let offset = 0;
-      let visibleCount = 0;
-      while (true) {
-        const rows = await svc.list(companyId, {
-          ...blockedCountFilters,
-          limit: ISSUE_LIST_MAX_LIMIT,
-          offset,
-        });
-        visibleCount += (await filterIssuesForActor(req, rows)).length;
-        if (rows.length < ISSUE_LIST_MAX_LIMIT) break;
-        offset += rows.length;
-      }
-      res.json({ count: visibleCount });
+    // Filters the blocked-inbox query does not apply fall back to the list
+    // loop, which applies everything.
+    const blockedUsesExtraFilters =
+      typeof req.query.q === "string" && req.query.q.trim() !== "" ||
+      [
+        "labelId",
+        "participantAgentId",
+        "descendantOf",
+        "createdFromIssueId",
+        "parentIds",
+        "ids",
+        "issueIds",
+        "updatedSince",
+        "touchedByUserId",
+        "unreadForUserId",
+        "inboxArchivedByUserId",
+        "afterId",
+      ].some((name) => {
+        const value = req.query[name];
+        return value !== undefined && value !== "";
+      }) ||
+      req.query.includeParticipatedTasks === "true" ||
+      req.query.includeParticipatedTasks === "1";
+
+    if (scoped && attention === "blocked" && !blockedUsesExtraFilters) {
+      const count = await svc.count(companyId, {
+        ...countFilters,
+        participantAgentId: countUuidFilters.participantAgentId,
+        descendantOf: countUuidFilters.descendantOf,
+        createdFromIssueId: countUuidFilters.createdFromIssueId,
+        labelId: countUuidFilters.labelId,
+        includeRoutineExecutions:
+          req.query.includeRoutineExecutions === "true" ||
+          req.query.includeRoutineExecutions === "1",
+        excludeRoutineExecutions:
+          req.query.excludeRoutineExecutions === "true" ||
+          req.query.excludeRoutineExecutions === "1",
+        q: req.query.q as string | undefined,
+        ...(lowTrustBoundary
+          ? { lowTrustBoundary: lowTrustBoundary as IssueFilters["lowTrustBoundary"] }
+          : {}),
+      });
+      res.json({ count });
       return;
     }
 
-    const count = await svc.count(companyId, blockedCountFilters);
-    res.json({ count });
+    if (scoped && attention !== "blocked") {
+      const count = await svc.count(companyId, countFilters);
+      res.json({ count });
+      return;
+    }
+
+    // A non-company-scope actor counts exactly the rows the list route shows
+    // it: the page loop applies the same boundary and the same per-task read
+    // check.
+    let offset = 0;
+    let visibleCount = 0;
+    while (true) {
+      const rows = await svc.list(companyId, {
+        ...countFilters,
+        ...(attention === "blocked"
+          ? {
+              participantAgentId: countUuidFilters.participantAgentId,
+              descendantOf: countUuidFilters.descendantOf,
+              createdFromIssueId: countUuidFilters.createdFromIssueId,
+              labelId: countUuidFilters.labelId,
+              includeRoutineExecutions:
+                req.query.includeRoutineExecutions === "true" ||
+                req.query.includeRoutineExecutions === "1",
+              excludeRoutineExecutions:
+                req.query.excludeRoutineExecutions === "true" ||
+                req.query.excludeRoutineExecutions === "1",
+              q: req.query.q as string | undefined,
+              touchedByUserId: resolveMe(req.query.touchedByUserId),
+              unreadForUserId: resolveMe(req.query.unreadForUserId),
+              inboxArchivedByUserId: resolveMe(
+                req.query.inboxArchivedByUserId,
+              ),
+              includeParticipatedTasks:
+                req.query.includeParticipatedTasks === "true" ||
+                req.query.includeParticipatedTasks === "1",
+            }
+          : {}),
+        // No SQL boundary here: the list route does not apply one either, and
+        // a task a human assigned or mentioned can fall outside the static
+        // boundary while the per-task check still allows it.
+        limit: ISSUE_LIST_MAX_LIMIT,
+        offset,
+      } as Parameters<typeof svc.list>[1]);
+      visibleCount += (await filterIssuesForActor(req, rows)).length;
+      if (rows.length < ISSUE_LIST_MAX_LIMIT) break;
+      offset += rows.length;
+    }
+    res.json({ count: visibleCount });
   });
 
   router.get("/companies/:companyId/labels", async (req, res) => {
