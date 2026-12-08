@@ -349,6 +349,12 @@ import {
   type IssuePostCommitAction,
 } from "../services/issues.js";
 import {
+  STATUS_BURST_HARD_LIMIT,
+  STATUS_BURST_LOG_LIMIT,
+  STATUS_BURST_WINDOW_MINUTES,
+  statusChangesInWindow,
+} from "../services/status-change-burst.js";
+import {
   loadParentChainWith,
   placeTaskParent,
   planParentChange,
@@ -431,6 +437,8 @@ import {
 const MAX_ISSUE_COMMENT_LIMIT = 500;
 const updateIssueRouteSchema = updateIssueSchema.extend({
   interrupt: z.boolean().optional(),
+  // SYNA-5911: the deliberate-bulk override the burst guard's 429 names.
+  allowStatusBurst: z.boolean().optional(),
 });
 function queuedCommentDiscardDenial(issue: { identifier?: string | null }, comment: { authorAgentId: string | null }) {
   const identifier = issue.identifier ?? null;
@@ -14890,6 +14898,40 @@ export function issueRoutes(
       const parentAdjustedActivityDetails = parentAdjusted
         ? { parentId: plannedParentId ?? null, requestedParentId: parentAdjusted.requestedParent?.id ?? null, parentAdjusted }
         : {};
+      // SYNA-5911: a burst of status changes by one actor is logged and, above the
+      // hard ceiling, refused unless the caller declares it. The measured case was
+      // 42 in_progress -> todo writes in 13 minutes, unattributable and unstoppable.
+      let statusBurst: { count: number; windowMinutes: number } | null = null;
+      if (
+        typeof updateFields.status === "string" &&
+        updateFields.status !== existing.status
+      ) {
+        const prior =
+          (await statusChangesInWindow(
+            db,
+            existing.companyId,
+            actor.actorType,
+            actor.actorId,
+            STATUS_BURST_WINDOW_MINUTES,
+          )) + 1;
+        if (prior >= STATUS_BURST_HARD_LIMIT && req.body.allowStatusBurst !== true) {
+          if (!res.headersSent) {
+            res.status(429).json({
+              error:
+                `Status burst: ${prior} status changes by this actor in ` +
+                `${STATUS_BURST_WINDOW_MINUTES} minutes. Resend with allowStatusBurst: true ` +
+                `when this is deliberate.`,
+            });
+          }
+          return;
+        }
+        if (prior >= STATUS_BURST_LOG_LIMIT) {
+          statusBurst = { count: prior, windowMinutes: STATUS_BURST_WINDOW_MINUTES };
+          console.warn(
+            `status burst: actor=${actor.actorType}:${actor.actorId} count=${prior} issue=${existing.identifier}`,
+          );
+        }
+      }
     if (req.body.visibility === "private" && !existing.projectId && updateFields.projectId === undefined) {
       const responsibleUserId = existing.responsibleUserId ?? (req.actor.type === "board"
         ? req.actor.userId ?? null
@@ -15808,6 +15850,7 @@ export function issueRoutes(
               identifier: updated.identifier,
               authorizationReason: issueMutationAuthorizationReason,
               ...boardActorAuditDetails(req),
+              ...(statusBurst ? { statusBurst } : {}),
               changes,
               ...(reviewInteractionId ? { reviewInteractionId } : {}),
               ...(commentBody ? { source: "comment" } : {}),
@@ -16203,6 +16246,7 @@ export function issueRoutes(
             identifier: issue.identifier,
             authorizationReason: issueMutationAuthorizationReason,
             ...boardActorAuditDetails(req),
+            ...(statusBurst ? { statusBurst } : {}),
             changes: issueChanges,
             ...(reviewInteractionId ? { reviewInteractionId } : {}),
             ...(commentBody ? { source: "comment" } : {}),
