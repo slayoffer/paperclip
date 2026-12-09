@@ -17,6 +17,45 @@ export const STATUS_BURST_LOG_LIMIT = 20;
 /** From here the route refuses unless the caller sets allowStatusBurst. */
 export const STATUS_BURST_HARD_LIMIT = 60;
 
+export type StatusBurstVerdict = {
+  /** Set when the actor is at the hard ceiling and did not declare the burst. */
+  refuse?: string;
+  /** Set from the log limit up, so the caller records the marker on its activity row. */
+  marker?: { count: number; windowMinutes: number };
+};
+
+/**
+ * The one verdict both handlers share (SYNA-1866): the PATCH route and the comments route each
+ * move an issue to `todo` through a different path, so the ceiling must be asked once, with the
+ * EFFECTIVE planned status, from whichever handler is about to write.
+ */
+export async function statusBurstVerdict(
+  db: Db,
+  opts: {
+    companyId: string;
+    actorType: string;
+    actorId: string;
+    allow: boolean;
+    windowMinutes?: number;
+  },
+): Promise<StatusBurstVerdict> {
+  const windowMinutes = opts.windowMinutes ?? STATUS_BURST_WINDOW_MINUTES;
+  const prior =
+    (await statusChangesInWindow(db, opts.companyId, opts.actorType, opts.actorId, windowMinutes)) + 1;
+  if (prior >= STATUS_BURST_HARD_LIMIT && !opts.allow) {
+    return {
+      refuse:
+        `Status burst: ${prior} status changes by this actor in ` +
+        `${windowMinutes} minutes. Resend with allowStatusBurst: true ` +
+        `when this is deliberate.`,
+    };
+  }
+  if (prior >= STATUS_BURST_LOG_LIMIT) {
+    return { marker: { count: prior, windowMinutes } };
+  }
+  return {};
+}
+
 export async function statusChangesInWindow(
   db: Db,
   companyId: string,
