@@ -36,7 +36,12 @@ export async function statusChangesInWindow(
         eq(activityLog.actorId, actorId),
         eq(activityLog.action, "issue.updated"),
         gt(activityLog.createdAt, since),
-        sql`${activityLog.details}->'changes'->'status' is not null`,
+        // A comment that lands on a done issue reopens it with the status at the TOP level of the
+        // details (`{source:"comment", status:"todo", reopened:true}`), not under `changes` — that
+        // shape bypassed this guard (SYNA-1866, measured 2026-12-09: a post-then-delete comment
+        // reopened the key minutes after it was closed). Both shapes are status changes.
+        sql`(${activityLog.details}->'changes'->'status' is not null
+             or (${activityLog.details}->>'reopened' = 'true' and ${activityLog.details}->>'status' is not null))`,
       ),
     );
   return row?.count ?? 0;
