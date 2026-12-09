@@ -19846,33 +19846,24 @@ export function issueRoutes(
       let commentDecisionStageWakeup: ReturnType<
         typeof buildExecutionStageWakeup
       > | null = null;
+      let commentStatusBurst: { count: number; windowMinutes: number } | null = null;
       const commentReferenceSummaryBefore =
         await issueReferencesSvc.listIssueReferenceSummary(issue.id);
 
-      let scheduledRetrySupersededByComment = false;
-      let cancelledScheduledRetryRunId: string | null = null;
-      if (effectiveMoveToTodoRequested && shouldResumeInProgressScheduledRetry) {
-        cancelledScheduledRetryRunId = await cancelScheduledRetrySupersededByComment({
-          scheduledRetryRunId: scheduledRetryForHumanComment?.runId,
-          issue,
-          actor,
-        });
-        shouldResumeInProgressScheduledRetry = cancelledScheduledRetryRunId !== null;
-      }
-      let commentStatusBurst: { count: number; windowMinutes: number } | null = null;
+      // SYNA-1866: this handler reopens through its own write, so the ceiling is asked with the
+      // EFFECTIVE status it is about to write - and BEFORE the scheduled-retry cancellation below,
+      // so a refusal leaves nothing cancelled and no comment created (codex P1 on #162).
       if (
         effectiveMoveToTodoRequested &&
         (isClosed ||
           (isBlocked && !hasUnresolvedFirstClassBlockers) ||
           shouldResumeInProgressScheduledRetry)
       ) {
-        // SYNA-1866: this handler reopens through its own write, so the ceiling is asked here,
-        // with the EFFECTIVE status it is about to write, before any state changes.
         const verdict = await statusBurstVerdict(db, {
           companyId: issue.companyId,
           actorType: actor.actorType,
           actorId: actor.actorId,
-          allow: (req.body as { allowStatusBurst?: boolean }).allowStatusBurst === true,
+          allow: req.body.allowStatusBurst === true,
         });
         if (verdict.refuse) {
           res.status(429).json({ error: verdict.refuse });
@@ -19884,6 +19875,23 @@ export function issueRoutes(
             `status burst: actor=${actor.actorType}:${actor.actorId} count=${verdict.marker.count} issue=${issue.identifier}`,
           );
         }
+      }
+      let scheduledRetrySupersededByComment = false;
+      let cancelledScheduledRetryRunId: string | null = null;
+      if (effectiveMoveToTodoRequested && shouldResumeInProgressScheduledRetry) {
+        cancelledScheduledRetryRunId = await cancelScheduledRetrySupersededByComment({
+          scheduledRetryRunId: scheduledRetryForHumanComment?.runId,
+          issue,
+          actor,
+        });
+        shouldResumeInProgressScheduledRetry = cancelledScheduledRetryRunId !== null;
+      }
+      if (
+        effectiveMoveToTodoRequested &&
+        (isClosed ||
+          (isBlocked && !hasUnresolvedFirstClassBlockers) ||
+          shouldResumeInProgressScheduledRetry)
+      ) {
         scheduledRetrySupersededByComment =
           shouldResumeInProgressScheduledRetry &&
           issue.status === "in_progress";

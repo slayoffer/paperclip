@@ -1215,6 +1215,8 @@ export const addIssueCommentSchema = z.object({
   reopen: z.boolean().optional(),
   resume: z.boolean().optional(),
   interrupt: z.boolean().optional(),
+  // SYNA-1866: a comment can reopen a closed issue; the burst ceiling honours this door here too.
+  allowStatusBurst: z.boolean().optional(),
 });
 
 export type AddIssueComment = z.infer<typeof addIssueCommentSchema>;
