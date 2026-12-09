@@ -349,10 +349,7 @@ import {
   type IssuePostCommitAction,
 } from "../services/issues.js";
 import {
-  STATUS_BURST_HARD_LIMIT,
-  STATUS_BURST_LOG_LIMIT,
-  STATUS_BURST_WINDOW_MINUTES,
-  statusChangesInWindow,
+  statusBurstVerdict,
 } from "../services/status-change-burst.js";
 import {
   loadParentChainWith,
@@ -14902,33 +14899,26 @@ export function issueRoutes(
       // hard ceiling, refused unless the caller declares it. The measured case was
       // 42 in_progress -> todo writes in 13 minutes, unattributable and unstoppable.
       let statusBurst: { count: number; windowMinutes: number } | null = null;
+      let statusBurstChecked = false;
       if (
         typeof updateFields.status === "string" &&
         updateFields.status !== existing.status
       ) {
-        const prior =
-          (await statusChangesInWindow(
-            db,
-            existing.companyId,
-            actor.actorType,
-            actor.actorId,
-            STATUS_BURST_WINDOW_MINUTES,
-          )) + 1;
-        if (prior >= STATUS_BURST_HARD_LIMIT && req.body.allowStatusBurst !== true) {
-          if (!res.headersSent) {
-            res.status(429).json({
-              error:
-                `Status burst: ${prior} status changes by this actor in ` +
-                `${STATUS_BURST_WINDOW_MINUTES} minutes. Resend with allowStatusBurst: true ` +
-                `when this is deliberate.`,
-            });
-          }
+        statusBurstChecked = true;
+        const verdict = await statusBurstVerdict(db, {
+          companyId: existing.companyId,
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          allow: req.body.allowStatusBurst === true,
+        });
+        if (verdict.refuse) {
+          if (!res.headersSent) res.status(429).json({ error: verdict.refuse });
           return;
         }
-        if (prior >= STATUS_BURST_LOG_LIMIT) {
-          statusBurst = { count: prior, windowMinutes: STATUS_BURST_WINDOW_MINUTES };
+        if (verdict.marker) {
+          statusBurst = verdict.marker;
           console.warn(
-            `status burst: actor=${actor.actorType}:${actor.actorId} count=${prior} issue=${existing.identifier}`,
+            `status burst: actor=${actor.actorType}:${actor.actorId} count=${verdict.marker.count} issue=${existing.identifier}`,
           );
         }
       }
@@ -15762,6 +15752,31 @@ export function issueRoutes(
         actorRunStopId: actor.agentId && interruptedRunId === actor.runId ? issueMutationStopId : null,
         actorUserId: actor.actorType === "user" ? actor.actorId : null,
       };
+      // SYNA-1866: the early guard tests the REQUESTED status; a comment-only PATCH synthesizes
+      // `status: "todo"` later, so the EFFECTIVE status must face the ceiling too. Checked here,
+      // where issueUpdateData is final and before any write, only when the early guard did not run.
+      if (
+        !statusBurstChecked &&
+        typeof issueUpdateData.status === "string" &&
+        issueUpdateData.status !== existing.status
+      ) {
+        const verdict = await statusBurstVerdict(db, {
+          companyId: existing.companyId,
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          allow: req.body.allowStatusBurst === true,
+        });
+        if (verdict.refuse) {
+          if (!res.headersSent) res.status(429).json({ error: verdict.refuse });
+          return;
+        }
+        if (verdict.marker) {
+          statusBurst = verdict.marker;
+          console.warn(
+            `status burst: actor=${actor.actorType}:${actor.actorId} count=${verdict.marker.count} issue=${existing.identifier}`,
+          );
+        }
+      }
       const shouldCollectCompletionPublication =
         actor.actorType === "user" &&
         existing.status !== "done" &&
@@ -19844,12 +19859,31 @@ export function issueRoutes(
         });
         shouldResumeInProgressScheduledRetry = cancelledScheduledRetryRunId !== null;
       }
+      let commentStatusBurst: { count: number; windowMinutes: number } | null = null;
       if (
         effectiveMoveToTodoRequested &&
         (isClosed ||
           (isBlocked && !hasUnresolvedFirstClassBlockers) ||
           shouldResumeInProgressScheduledRetry)
       ) {
+        // SYNA-1866: this handler reopens through its own write, so the ceiling is asked here,
+        // with the EFFECTIVE status it is about to write, before any state changes.
+        const verdict = await statusBurstVerdict(db, {
+          companyId: issue.companyId,
+          actorType: actor.actorType,
+          actorId: actor.actorId,
+          allow: (req.body as { allowStatusBurst?: boolean }).allowStatusBurst === true,
+        });
+        if (verdict.refuse) {
+          res.status(429).json({ error: verdict.refuse });
+          return;
+        }
+        if (verdict.marker) {
+          commentStatusBurst = verdict.marker;
+          console.warn(
+            `status burst: actor=${actor.actorType}:${actor.actorId} count=${verdict.marker.count} issue=${issue.identifier}`,
+          );
+        }
         scheduledRetrySupersededByComment =
           shouldResumeInProgressScheduledRetry &&
           issue.status === "in_progress";
@@ -19874,6 +19908,7 @@ export function issueRoutes(
           entityId: currentIssue.id,
           details: {
             status: "todo",
+            ...(commentStatusBurst ? { statusBurst: commentStatusBurst } : {}),
             ...(reopened
               ? { reopened: true, reopenedFrom: reopenFromStatus }
               : {}),

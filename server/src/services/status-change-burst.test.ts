@@ -3,6 +3,7 @@ import { activityLog, companies, createDb, issues } from "@paperclipai/db";
 import {
   STATUS_BURST_HARD_LIMIT,
   STATUS_BURST_LOG_LIMIT,
+  statusBurstVerdict,
   statusChangesInWindow,
 } from "./status-change-burst.js";
 import {
@@ -78,6 +79,32 @@ describe.skipIf(!support.supported)("status change burst", () => {
     ]);
     expect(await statusChangesInWindow(db, company.id, "user", "board-owner", 10, now)).toBe(1);
   });
+
+  it("gives both handlers one verdict for the same window", async () => {
+    const [company] = await db.insert(companies).values({ name: "Verdict", issuePrefix: "VRD" }).returning();
+    const [issue] = await db.insert(issues).values({ companyId: company.id, title: "v", status: "done" }).returning();
+    const now = new Date();
+    const row = () => ({
+      companyId: company.id,
+      actorType: "user",
+      actorId: "board-owner",
+      action: "issue.updated",
+      entityType: "issue",
+      entityId: issue.id,
+      details: { status: "todo", reopened: true, source: "comment" },
+      createdAt: new Date(now.getTime() - 60_000),
+    });
+    // Below the log limit: no marker, no refusal.
+    await db.insert(activityLog).values([row()]);
+    expect(await statusBurstVerdict(db, { companyId: company.id, actorType: "user", actorId: "board-owner", allow: false })).toEqual({});
+    // At the hard ceiling: refused unless the caller declares the burst; the refusal names the way out.
+    await db.insert(activityLog).values(Array.from({ length: STATUS_BURST_HARD_LIMIT - 1 }, () => row()));
+    const refused = await statusBurstVerdict(db, { companyId: company.id, actorType: "user", actorId: "board-owner", allow: false });
+    expect(refused.refuse).toContain("allowStatusBurst: true");
+    const allowed = await statusBurstVerdict(db, { companyId: company.id, actorType: "user", actorId: "board-owner", allow: true });
+    expect(allowed.refuse).toBeUndefined();
+    expect(allowed.marker?.windowMinutes).toBe(10);
+  }, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS);
 
   it("logs before it refuses", () => {
     expect(STATUS_BURST_LOG_LIMIT).toBeLessThan(STATUS_BURST_HARD_LIMIT);
