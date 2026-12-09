@@ -56,6 +56,29 @@ describe.skipIf(!support.supported)("status change burst", () => {
     expect(await statusChangesInWindow(db, company.id, "user", "someone-else", 10, now)).toBe(1);
   });
 
+  it("counts a comment-driven reopen, which carries its status at the top level", async () => {
+    const [company] = await db.insert(companies).values({ name: "Reopen", issuePrefix: "RPN" }).returning();
+    const [issue] = await db.insert(issues).values({ companyId: company.id, title: "r", status: "todo" }).returning();
+    const now = new Date("2026-12-09T05:00:00Z");
+    const row = (details: Record<string, unknown>) => ({
+      companyId: company.id,
+      actorType: "user",
+      actorId: "board-owner",
+      action: "issue.updated",
+      entityType: "issue",
+      entityId: issue.id,
+      details,
+      createdAt: new Date(now.getTime() - 60_000),
+    });
+    await db.insert(activityLog).values([
+      // The measured bypass (SYNA-1866): a comment on a done issue reopens it with top-level status.
+      row({ source: "comment", status: "todo", reopened: true, reopenedFrom: "done" }),
+      // A comment update that changes no status must still not count.
+      row({ source: "comment", identifier: "RPN-1" }),
+    ]);
+    expect(await statusChangesInWindow(db, company.id, "user", "board-owner", 10, now)).toBe(1);
+  });
+
   it("logs before it refuses", () => {
     expect(STATUS_BURST_LOG_LIMIT).toBeLessThan(STATUS_BURST_HARD_LIMIT);
     // The measured burst (42 in 13 min) crossed the log line, not the hard ceiling:
