@@ -6,6 +6,53 @@ import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } fro
 import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
 import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
 import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
+import { isRunDispatchRefusalCode } from "../modules/run-dispatch/domain/refusal-codes.js";
+
+/**
+ * A legacy run the dispatcher refused before it handed work to an adapter. The skip needs POSITIVE
+ * evidence, never a missing marker (four review rounds on #164: the claim marker, the absence of a
+ * marker and the error code alone each failed as discriminators). The only evidence that survived
+ * is the dispatch gate's own record: it stamps usageJson.budgetDispatch under the run lock and adds
+ * handedOffAt immediately before calling the adapter. Read that record through ONE accessor so the
+ * tri-state cannot be misread:
+ *
+ *   handedOffAt set     -> dispatched: full stop proof stays required, whatever the code
+ *   present, field null -> the gate refused before hand-off: pre-dispatch, the stop can finish
+ *   no record           -> nothing is proven: the stop stays pending
+ *
+ * legacy_disposition_repair_suppressed is the one unconditional skip: the dispatcher itself writes
+ * it and returns dispatched:false. SYNA-5938: demanding a proof that never comes from these runs
+ * parked an agent's stop forever (two runs, 291,657 pending checks).
+ */
+type PreDispatchRunEvidence = {
+  runtimeMode: string | null;
+  status: string;
+  processPid: number | null;
+  processGroupId: number | null;
+  errorCode: string | null;
+  resultJson: Record<string, unknown> | null | undefined;
+  usageJson?: Record<string, unknown> | null;
+};
+
+type DispatchGateState = "dispatched" | "refused" | "absent";
+
+function readDispatchGate(run: PreDispatchRunEvidence): DispatchGateState {
+  const record = run.usageJson?.budgetDispatch;
+  if (!record || typeof record !== "object") return "absent";
+  return (record as { handedOffAt?: unknown }).handedOffAt ? "dispatched" : "refused";
+}
+
+export function isPreDispatchPolicyRefusal(run: PreDispatchRunEvidence) {
+  if (run.runtimeMode !== "legacy" || run.status !== "cancelled") return false;
+  if (run.processPid || run.processGroupId) return false;
+  const cancellation = run.resultJson?.executionCancellation as { state?: unknown } | undefined;
+  if (cancellation?.state === "acknowledged") return false;
+  if (readDispatchGate(run) === "dispatched") return false;
+  if (run.errorCode === "legacy_disposition_repair_suppressed") return true;
+  // "cancelled" is deliberately not listed anywhere: an unproven HTTP dispatch keeps its proof.
+  if (!(isRunDispatchRefusalCode(run.errorCode) || run.errorCode === "agent_paused")) return false;
+  return readDispatchGate(run) === "refused";
+}
 
 /**
  * The columns the stop proof reads. result_json and context_snapshot detoast
@@ -34,6 +81,7 @@ const stopEvidenceColumns = {
   controllerLeaseExpiresAt: heartbeatRuns.controllerLeaseExpiresAt,
   runnerProfileJson: heartbeatRuns.runnerProfileJson,
   resultJson: sql<HeartbeatRunStopEvidence["resultJson"]>`case when ${heartbeatRuns.status} = 'cancelled' then ${heartbeatRuns.resultJson} else null end`,
+  usageJson: sql<Record<string, unknown> | null>`case when ${heartbeatRuns.status} = 'cancelled' then ${heartbeatRuns.usageJson} else null end`,
   contextSnapshot: sql<HeartbeatRunStopEvidence["contextSnapshot"]>`case when ${heartbeatRuns.status} = 'cancelled' then ${heartbeatRuns.contextSnapshot} else null end`,
 } as const;
 
@@ -96,11 +144,11 @@ export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Pro
     if (run.runtimeMode === "native" && !run.processPid && !run.processGroupId &&
         !await hasNativeLocalProcessStop(db, run.companyId, run.id) &&
         !await isCancelledNativeStartup(db, run, coordinators.find(row => row.runId === run.id))) return "native_stop_unproven";
-    // The dispatcher itself cancelled this run BEFORE it claimed an execution (heartbeat.ts
-    // legacyRepairDispatchBlock sets this code and returns dispatched:false), so no process ever started
-    // and no stop confirmation can ever follow. Demanding one parks the agent's stop forever (SYNA-5938:
-    // two such runs produced 291,657 pending stop checks on PM·Codex).
-    if (run.errorCode === "legacy_disposition_repair_suppressed") continue;
+    // The dispatcher itself cancelled this run before any adapter was invoked (a policy gate's
+    // allowed:false / dispatched:false, or the legacy repair suppression and session pauses), so no stop
+    // confirmation can ever follow. Demanding one parks the agent's stop forever (SYNA-5938: two such
+    // runs produced 291,657 pending stop checks on PM·Codex).
+    if (isPreDispatchPolicyRefusal(run)) continue;
     if (run.runtimeMode === "legacy" && !run.processPid && !run.processGroupId &&
         (run.resultJson?.executionCancellation as Record<string, unknown> | undefined)?.state !== "acknowledged" &&
         !(run.executionStage === "settled" && !await runUsedConversationAdapter(db, run)) &&
