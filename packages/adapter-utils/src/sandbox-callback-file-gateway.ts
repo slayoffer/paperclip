@@ -1,9 +1,14 @@
 import { sandboxCallbackQueueLifecycleSource } from "./sandbox-callback-queue-lifecycle.js";
 
+// The gateway stops sweeping after this many consecutive failures instead of
+// retrying forever against a permanently broken queue directory.
+const BRIDGE_SWEEP_FAILURE_LIMIT = 5;
+
 /** Source embedded in the standalone sandbox gateway. Host globals supply I/O and limits. */
 export function sandboxCallbackFileGatewaySource(): string {
   return `${sandboxCallbackQueueLifecycleSource()}
 async function runFileGateway() {
+  const startedAt = Date.now();
   const requestsDir = path.posix.join(queueDir, "requests");
   const responsesDir = path.posix.join(queueDir, "responses");
   const logsDir = path.posix.join(queueDir, "logs");
@@ -96,6 +101,10 @@ async function runFileGateway() {
         }
       }
 
+      if (maxLifetimeMs > 0 && Date.now() - startedAt >= maxLifetimeMs) {
+        writeJsonResponse(res, 503, { error: "Bridge lifetime expired." });
+        return;
+      }
       const url = new URL(req.url || "/", "http://127.0.0.1");
       const contentType = typeof req.headers["content-type"] === "string" ? req.headers["content-type"] : "";
       const multipartAttachment = req.method === "POST"
@@ -110,6 +119,10 @@ async function runFileGateway() {
       // incoming byte buffers. Capacity rejection precedes dispatch, hence 503.
       const { body: requestBody, release } = await readBodyBytes(req);
       releaseBodyReservation = release;
+      if (maxLifetimeMs > 0 && Date.now() - startedAt >= maxLifetimeMs) {
+        writeJsonResponse(res, 503, { error: "Bridge lifetime expired." });
+        return;
+      }
       const reserveBytes = 4 * sandboxBridgeEnvelopeLimit(requestBody.length);
       if (!processBodyLedger.reserve(reserveBytes)) throw new BridgeProcessCapacityError();
       envelopeReservation = reserveBytes;
@@ -128,9 +141,18 @@ async function runFileGateway() {
       // A failed rename can still leave an uncertain dispatch. Preserve the write fence.
       dispatched = true;
       if (queueV2Enabled) {
+        if (maxLifetimeMs > 0 && Date.now() - startedAt >= maxLifetimeMs) {
+          writeJsonResponse(res, 503, { error: "Bridge lifetime expired." });
+          return;
+        }
         expiresAt = await lifecycle.publish(requestId, payload);
       } else {
         await fs.writeFile(tempPath, \`\${JSON.stringify(payload)}\\n\`, "utf8");
+        if (maxLifetimeMs > 0 && Date.now() - startedAt >= maxLifetimeMs) {
+          await fs.rm(tempPath, { force: true }).catch(() => undefined);
+          writeJsonResponse(res, 503, { error: "Bridge lifetime expired." });
+          return;
+        }
         await fs.rename(tempPath, requestPath);
       }
 
@@ -186,18 +208,55 @@ async function runFileGateway() {
     }
   });
 
-  let sweeping = false;
-  const sweepTimer = queueV2Enabled ? setInterval(() => {
-    if (sweeping) return;
-    sweeping = true;
-    void lifecycle.sweep().catch(error => {
-      process.stderr.write("[paperclip-bridge] queue cleanup failed: " + error.message + "\\n");
-    }).finally(() => { sweeping = false; });
-  }, Math.max(50, Math.min(responseTimeoutMs, 1000))) : null;
-  sweepTimer?.unref();
+  // One bounded check: the lifetime cap. It runs on its own timer, so a stalled
+  // sweep can never stop the exit decision.
+  const exitCheckIntervalMs = 1_000;
+  async function runExitChecks() {
+    if (maxLifetimeMs > 0 && Date.now() - startedAt >= maxLifetimeMs) {
+      process.stderr.write("[paperclip-bridge] lifetime cap reached; exiting\\n");
+      await shutdown();
+    }
+  }
+  const exitCheckTimer = setInterval(() => void runExitChecks(), exitCheckIntervalMs);
+  exitCheckTimer.unref?.();
+
+  const sweepBaseMs = Math.max(50, Math.min(responseTimeoutMs, 1000));
+  const jitteredSweepDelay = () => sweepBaseMs + Math.floor(Math.random() * Math.max(1, Math.floor(sweepBaseMs / 4)));
+  let sweepTimer = null;
+  let sweepFailures = 0;
+  const runSweep = async () => {
+    sweepTimer = null;
+    if (!queueV2Enabled || sweepFailures >= ${BRIDGE_SWEEP_FAILURE_LIMIT}) return;
+    try {
+      // The lifecycle helper treats an unreadable directory as empty; probe
+      // the directory first so a persistent permission fault reaches the
+      // failure bound instead of resetting it silently.
+      await fs.readdir(requestsDir);
+      await lifecycle.sweep();
+      sweepFailures = 0;
+    } catch (error) {
+      sweepFailures += 1;
+      process.stderr.write("[paperclip-bridge] queue cleanup failed ("
+        + sweepFailures + "/" + ${BRIDGE_SWEEP_FAILURE_LIMIT} + "): " + error.message + "\\n");
+      if (sweepFailures >= ${BRIDGE_SWEEP_FAILURE_LIMIT}) {
+        process.stderr.write("[paperclip-bridge] queue cleanup disabled after repeated failures\\n");
+        return;
+      }
+    }
+    sweepTimer = setTimeout(runSweep, jitteredSweepDelay());
+    sweepTimer.unref?.();
+  };
+  if (queueV2Enabled) {
+    sweepTimer = setTimeout(runSweep, jitteredSweepDelay());
+    sweepTimer.unref?.();
+  }
 
   async function shutdown() {
-    if (sweepTimer) clearInterval(sweepTimer);
+    clearInterval(exitCheckTimer);
+    if (sweepTimer) clearTimeout(sweepTimer);
+    // Bound the whole exit; no cross-process signalling remains in this shape.
+    const forceExit = setTimeout(() => process.exit(0), 5000);
+    forceExit.unref?.();
     server.close(() => {
       process.exit(0);
     });

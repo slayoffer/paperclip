@@ -41,6 +41,12 @@ import type { RunProcessResult } from "./server-utils.js";
 const DEFAULT_BRIDGE_TOKEN_BYTES = 24;
 const DEFAULT_BRIDGE_POLL_INTERVAL_MS = 100;
 const DEFAULT_BRIDGE_RESPONSE_TIMEOUT_MS = 30_000;
+// A live run's host worker touches the heartbeat every poll; three missed
+// timeouts mean the owner is gone. The lifetime is a last-resort cap.
+// A bridge must not outlive any legitimate run. Three days is well above the
+// longest observed session and turns an unbounded poller into a finite one;
+// the env override exists for adapters with longer runs.
+export const DEFAULT_BRIDGE_MAX_LIFETIME_MS = 72 * 60 * 60 * 1000;
 const MAX_BRIDGE_CONTROL_COMMAND_TIMEOUT_MS = 30_000;
 const DEFAULT_BRIDGE_STOP_TIMEOUT_MS = 2_000;
 const DEFAULT_BRIDGE_MAX_QUEUE_DEPTH = 64;
@@ -351,6 +357,29 @@ export function sandboxCallbackBridgeDirectories(rootDir: string): SandboxCallba
   };
 }
 
+export function parseBridgeLifetime(label: string, raw: number | string): number {
+  const text = typeof raw === "number" ? String(raw) : raw;
+  // Strict integer text only: "1e100", "1200.9" and "typo" are errors, not
+  // values to round or default.
+  if (typeof raw === "number" ? !Number.isInteger(raw) : !/^\d+$/.test(text)) {
+    throw new Error(`Invalid ${label}: expected an integer number of milliseconds, got ${text}`);
+  }
+  const value = typeof raw === "number" ? raw : Number(text);
+  if (!Number.isFinite(value) || value < 1000 || value > 30 * 24 * 60 * 60 * 1000) {
+    throw new Error(`Invalid ${label}: expected an integer between 1000 ms and 30 days, got ${text}`);
+  }
+  return value;
+}
+
+export function resolveBridgeLifetimeMs(override?: number | null): number {
+  const envRaw = (process.env.PAPERCLIP_BRIDGE_MAX_LIFETIME_MS || "").trim();
+  if (override === undefined || override === null) {
+    if (envRaw.length === 0) return DEFAULT_BRIDGE_MAX_LIFETIME_MS;
+    return parseBridgeLifetime("PAPERCLIP_BRIDGE_MAX_LIFETIME_MS", envRaw);
+  }
+  return parseBridgeLifetime("maxLifetimeMs", override);
+}
+
 export function buildSandboxCallbackBridgeEnv(input: {
   queueDir: string;
   bridgeToken: string;
@@ -360,6 +389,7 @@ export function buildSandboxCallbackBridgeEnv(input: {
   responseTimeoutMs?: number | null;
   maxQueueDepth?: number | null;
   maxBodyBytes?: number | null;
+  maxLifetimeMs?: number | null;
 }): Record<string, string> {
   const policy = sandboxCallbackQueuePolicy();
   return {
@@ -381,6 +411,7 @@ export function buildSandboxCallbackBridgeEnv(input: {
     PAPERCLIP_BRIDGE_MAX_BODY_BYTES: String(
       normalizeTimeoutMs(input.maxBodyBytes, DEFAULT_BRIDGE_MAX_BODY_BYTES),
     ),
+    PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: String(resolveBridgeLifetimeMs(input.maxLifetimeMs)),
   };
 }
 
@@ -705,11 +736,14 @@ async function writeBridgeResponse(
 export async function startSandboxCallbackBridgeWorker(input: {
   client: SandboxCallbackBridgeQueueClient;
   queueDir: string;
+  // Test and tuning override; production uses the default cadence below.
+  heartbeatIntervalMs?: number | null;
   pollIntervalMs?: number | null;
   // Timeout for a poll call or a request stage without progress. Each completed
   // request stage renews the deadline. On timeout the loop `catch` runs
   // `failPendingRequests`. Defaults to DEFAULT_BRIDGE_ITERATION_TIMEOUT_MS.
   iterationTimeoutMs?: number | null;
+  maxLifetimeMs?: number | null;
   // Absolute request limit, capped at MAX_BRIDGE_REQUEST_TIMEOUT_MS.
   requestTimeoutMs?: number | null;
   // Watchdog threshold. When the loop makes no successful stage within this
@@ -785,6 +819,11 @@ export async function startSandboxCallbackBridgeWorker(input: {
   }
 
   let stopping = false;
+  // The worker outlives the gateway only as long as its own cap allows: if the
+  // gateway is killed between writing ready.json and its first removal, the
+  // stale ready file must not keep this loop alive forever.
+  const workerStartedAt = Date.now();
+  const workerMaxLifetimeMs = resolveBridgeLifetimeMs(input.maxLifetimeMs);
   let inFlight = 0;
   let settled = false;
   let stopDeadline = Number.POSITIVE_INFINITY;
@@ -1060,8 +1099,12 @@ export async function startSandboxCallbackBridgeWorker(input: {
       let handlerReturned = false;
       try {
         const { bodyEncoding, ...forwardRequest } = request;
+        const requestBody = bodyEncoding === "base64" ? decodeSandboxBridgeBody(request, maxBodyBytes) : request.body;
+        if (Date.now() - workerStartedAt >= workerMaxLifetimeMs) {
+          throw new Error("Sandbox callback bridge worker lifetime expired before dispatch.");
+        }
         const result = await completeOwnedStage(input.handleRequest({ ...forwardRequest,
-          body: bodyEncoding === "base64" ? decodeSandboxBridgeBody(request, maxBodyBytes) : request.body,
+          body: requestBody,
         }, { signal: guard.controller.signal, reservation }));
         handlerReturned = true;
         const responseBytes = Buffer.byteLength(result.body ?? "");
@@ -1212,6 +1255,9 @@ export async function startSandboxCallbackBridgeWorker(input: {
     guard: RequestFinalizeGuard,
     message: string,
   ) => {
+    // A worker past its lifetime must not keep issuing sandbox commands
+    // through recovery timers.
+    if (Date.now() - workerStartedAt >= workerMaxLifetimeMs) return;
     if (guard.finalized || guard.backstopTimer !== undefined) {
       return;
     }
@@ -1467,6 +1513,10 @@ export async function startSandboxCallbackBridgeWorker(input: {
       // keeps probing for recovery.
       let consecutivePollFailures = 0;
       while (true) {
+        if (Date.now() - workerStartedAt >= workerMaxLifetimeMs) {
+          console.warn("[paperclip] sandbox callback bridge worker lifetime cap reached; stopping.");
+          break;
+        }
         let fileNames: string[];
         try {
           fileNames = await withTimeout(
@@ -1476,6 +1526,7 @@ export async function startSandboxCallbackBridgeWorker(input: {
           );
           lastProgressAt = Date.now();
           consecutivePollFailures = 0;
+          if (Date.now() - workerStartedAt >= workerMaxLifetimeMs) break;
         } catch (error) {
           if (stopping) {
             break;
@@ -1520,6 +1571,10 @@ export async function startSandboxCallbackBridgeWorker(input: {
         }
         for (const fileName of actionableFileNames) {
           if (stopping && Date.now() >= stopDeadline) break;
+          // The worker's lifetime is part of every request deadline: a read that
+          // started before the cap cannot finish after it into a mutation.
+          const remainingLifetimeMs = workerMaxLifetimeMs - (Date.now() - workerStartedAt);
+          if (remainingLifetimeMs <= 0) break;
           inFlight += 1;
           try {
             // A request is run-time work, not startup work. Wrap it in a
@@ -1544,7 +1599,7 @@ export async function startSandboxCallbackBridgeWorker(input: {
               () => {
                 lastProgressAt = Date.now();
               },
-              requestTimeoutMs,
+              Math.min(requestTimeoutMs, remainingLifetimeMs),
               (error) => {
                 const guard = inFlightRequestGuards.get(fileName);
                 if (!guard) return;
@@ -2104,6 +2159,20 @@ const responseTimeoutMs = Number(
 );
 const maxQueueDepth = Number(process.env.PAPERCLIP_BRIDGE_MAX_QUEUE_DEPTH || "${DEFAULT_BRIDGE_MAX_QUEUE_DEPTH}");
 const maxBodyBytes = Number(process.env.PAPERCLIP_BRIDGE_MAX_BODY_BYTES || "${DEFAULT_BRIDGE_MAX_BODY_BYTES}");
+// Absolute backstop: a bridge must not outlive any legitimate run, so a finite
+// cap converts a leaked poller into a bounded one with a legible death line.
+const maxLifetimeMs = (() => {
+  const raw = (process.env.PAPERCLIP_BRIDGE_MAX_LIFETIME_MS || "").trim();
+  if (raw.length === 0) return ${DEFAULT_BRIDGE_MAX_LIFETIME_MS};
+  if (!/^\\d+$/.test(raw)) {
+    throw new Error("Invalid PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: expected an integer number of milliseconds, got " + raw);
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1000 || parsed > 30 * 24 * 60 * 60 * 1000) {
+    throw new Error("Invalid PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: expected an integer between 1000 ms and 30 days, got " + raw);
+  }
+  return parsed;
+})();
 // The header allowlist. Both the file gateway and the http2 gateway strip an
 // inbound request to these headers before they forward it. One copy serves both
 // modes. The route allowlist stays on the host: both modes forward a request to
@@ -2327,6 +2396,18 @@ function runHttp2Gateway() {
     process.stdout.write(encodeDuplexFrame(frame));
   }
 
+  // The duplex gateway serves a live channel, so its lifetime is bounded here
+  // too: an orphaned session must not accept work past the cap.
+  const h2StartedAtRef = { current: Date.now() };
+  if (maxLifetimeMs > 0) {
+    const h2StartedAt = h2StartedAtRef.current;
+    const h2LifetimeTimer = setInterval(() => {
+      if (Date.now() - h2StartedAt < maxLifetimeMs) return;
+      diag("lifetime cap reached; exiting");
+      process.exit(0);
+    }, 1000);
+    h2LifetimeTimer.unref?.();
+  }
   const authority = "bridge.internal";
   let session = null;
   let unavailable = false;
@@ -2412,6 +2493,10 @@ function runHttp2Gateway() {
     // deadline timeout all reach the same finally.
     let releaseBodyReservation = null;
     try {
+      if (maxLifetimeMs > 0 && Date.now() - h2StartedAtRef.current >= maxLifetimeMs) {
+        writeJsonResponse(res, 503, { error: "Bridge lifetime expired." });
+        return;
+      }
       const receivedToken = readBridgeToken(req);
       if (!tokensMatch(receivedToken)) {
         writeJsonResponse(res, 401, { error: "Invalid bridge token." });
@@ -2424,6 +2509,10 @@ function runHttp2Gateway() {
       const url = new URL(req.url || "/", "http://127.0.0.1");
       const { body: requestBodyBuffer, release } = await readBodyBytes(req);
       releaseBodyReservation = release;
+      if (maxLifetimeMs > 0 && Date.now() - h2StartedAtRef.current >= maxLifetimeMs) {
+        writeJsonResponse(res, 503, { error: "Bridge lifetime expired." });
+        return;
+      }
       let response;
       try {
         response = await forwardOverHttp2({
