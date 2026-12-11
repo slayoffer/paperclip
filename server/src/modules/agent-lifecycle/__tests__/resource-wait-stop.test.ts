@@ -6,7 +6,7 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
 import { resolveExternalTestDatabaseUrl } from "../../../__tests__/helpers/external-test-database.js";
 import { createAgentLifecycle, configureAgentLifecycle } from "../../../services/agent-lifecycle.js";
 import { createLifecycleDriver } from "../../../services/agent-lifecycle-driver.js";
-import { agentExecutionsHaveStopped } from "../../../services/agent-execution-stop.js";
+import { agentExecutionsHaveStopped, isPreDispatchPolicyRefusal } from "../../../services/agent-execution-stop.js";
 import { withoutAdapterPreDispatchRefusal } from "../../run-dispatch/domain/pre-dispatch-refusal.js";
 import { canRetryStoppedRun } from "../../../services/cancelled-native-startup.js";
 import { legacyExecutionNeedsReconciliation } from "../../../services/legacy-execution-recovery.js";
@@ -117,14 +117,13 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     expect(withoutAdapterPreDispatchRefusal({ summary: "ok" })).toEqual({ summary: "ok" });
   });
 
-  it("keeps the stop pending for a marked run that recorded a process", async () => {
-    const { agent, run } = await fixture("issue_assignee_changed", "dispatching");
-    await markRefused(run, "issue_assignee_changed");
-    // A dead PID (above Linux's pid_max) reaches the reader's recorded-process guard instead of
-    // returning early at the liveness check, so the guard itself is what this case proves.
-    await db.update(heartbeatRuns).set({ processPid: 999_999_999, processGroupId: 999_999_999 })
-      .where(eq(heartbeatRuns.id, run.id));
-    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
+  it("the reader rejects a marker when the run recorded a process", () => {
+    // A recorded PID means the refusal cannot be assumed, so the reader itself refuses the marker;
+    // the stop proof then keeps its full evidence for that run.
+    expect(isPreDispatchPolicyRefusal({ runtimeMode: "legacy", status: "cancelled",
+      processPid: 1234, processGroupId: 1234, errorCode: "issue_assignee_changed",
+      resultJson: { preDispatchRefusal: { version: 1, code: "issue_assignee_changed",
+        gate: "queued_staleness", at: "2000-01-01T00:00:00.500Z" } } })).toBe(false);
   });
 
   it.each([
