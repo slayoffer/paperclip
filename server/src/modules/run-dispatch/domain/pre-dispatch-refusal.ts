@@ -10,7 +10,7 @@
 
 export const PRE_DISPATCH_REFUSAL_VERSION = 1;
 
-export type PreDispatchRefusalGate = "queued_staleness" | "scheduled_retry" | "repair_suppression" | "backfill-20261212";
+export type PreDispatchRefusalGate = "queued_staleness" | "scheduled_retry" | "repair_suppression" | "execution_start" | "backfill-20261212";
 
 export type PreDispatchRefusal = {
   version: typeof PRE_DISPATCH_REFUSAL_VERSION;
@@ -47,7 +47,7 @@ export function withoutAdapterPreDispatchRefusal(resultJson: Record<string, unkn
 }
 
 const KNOWN_GATES: ReadonlySet<string> = new Set<PreDispatchRefusalGate>([
-  "queued_staleness", "scheduled_retry", "repair_suppression", "backfill-20261212",
+  "queued_staleness", "scheduled_retry", "repair_suppression", "execution_start", "backfill-20261212",
 ]);
 
 /**

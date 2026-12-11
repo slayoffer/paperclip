@@ -3476,19 +3476,24 @@ export function heartbeatService(
           );
           const abortReason =
             "Cancelled: agent not invokable at execution-start";
+          const abortAt = new Date();
+          // The adapter never started: assert the pre-dispatch refusal in this write, or the
+          // claimed run's stop proof would wait for an acknowledgement that can never come
+          // (review round 3 on #165).
           await setRunStatus(run.id, "cancelled", {
-            finishedAt: new Date(),
+            finishedAt: abortAt,
             error: abortReason,
             errorCode: "agent_not_invokable",
-            ...(agent
-              ? {
-                  resultJson: mergeRunStopMetadataForAgent(agent, "cancelled", {
+            resultJson: {
+              ...(agent
+                ? mergeRunStopMetadataForAgent(agent, "cancelled", {
                     resultJson: parseObject(run.resultJson),
                     errorCode: "agent_not_invokable",
                     errorMessage: abortReason,
-                  }),
-                }
-              : {}),
+                  })
+                : parseObject(run.resultJson)),
+              ...preDispatchRefusalMarker({ code: "agent_not_invokable", gate: "execution_start", at: abortAt }),
+            },
           });
           await setWakeupStatus(run.wakeupRequestId, "cancelled", {
             finishedAt: new Date(),
