@@ -212,6 +212,18 @@ export interface HeartbeatLifecycleDependencies extends Pick<ReturnType<typeof c
   emitTerminalAgentTaskRun: (run: HeartbeatRun, previousStatus: string | null, failureReport?: RunFailureReportOptions) => void;
 }
 
+/**
+ * The resultJson a run-status write keeps when the run's secret registry is unavailable: run
+ * output is suppressed, but the control-plane pre-dispatch refusal marker survives, because the
+ * gates write it in the same cancelling transaction as the status and it carries no output
+ * (SYNA-5938). Losing it would leave the stop proof pending forever on a refused run.
+ */
+export function suppressedOutputResultJson(resultJson: unknown): Record<string, unknown> {
+  const marker = resultJson && typeof resultJson === "object"
+    ? (resultJson as Record<string, unknown>).preDispatchRefusal : undefined;
+  return { redactionUnavailable: true, ...(marker ? { preDispatchRefusal: marker } : {}) };
+}
+
 export function redactDetectedSuccessfulRunProgressSummaryForBoard(
   summary: string,
   currentUserRedactionOptions?: CurrentUserRedactionOptions,
@@ -1002,7 +1014,7 @@ export function createHeartbeatLifecycle(db: Db, dependencies: HeartbeatLifecycl
         ...(patch.error != null ? { error: "***REDACTED***" } : {}),
         ...(patch.stdoutExcerpt != null ? { stdoutExcerpt: "***REDACTED***" } : {}),
         ...(patch.stderrExcerpt != null ? { stderrExcerpt: "***REDACTED***" } : {}),
-        ...(patch.resultJson != null ? { resultJson: { redactionUnavailable: true } } : {}),
+        ...(patch.resultJson != null ? { resultJson: suppressedOutputResultJson(patch.resultJson) } : {}),
       };
     }
     const declared = readRunPersistSecrets(run.id);

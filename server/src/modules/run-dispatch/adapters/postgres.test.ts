@@ -281,6 +281,11 @@ describeEmbeddedPostgres("run-dispatch postgres adapter", () => {
       .where(eq(heartbeatRuns.id, f.runId));
     expect(await createPostgresRunDispatchAdapter(db).cancelStaleQueuedRun({ ...f, expectedStatus: "queued" }))
       .toMatchObject({ outcome: "cancelled", errorCode: "execution_reconciliation_required" });
+    // The gate asserts the pre-dispatch refusal in its own cancelling transaction; the stop proof
+    // reads only this marker (SYNA-5938).
+    const [cancelled] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, f.runId));
+    expect(cancelled.resultJson?.preDispatchRefusal).toMatchObject({ version: 1,
+      code: "execution_reconciliation_required", gate: "queued_staleness" });
   });
 
   async function seedContinuationSummary(input: {
