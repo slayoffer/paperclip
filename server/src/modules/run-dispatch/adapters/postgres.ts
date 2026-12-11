@@ -70,6 +70,7 @@ import {
 } from "../../../services/issue-continuation-summary.js";
 import { parseIssueExecutionState } from "../../../services/issue-execution-policy.js";
 import { decideQueuedRunStaleness, decideScheduledRetryGate } from "../domain/policy.js";
+import { preDispatchRefusalMarker } from "../domain/pre-dispatch-refusal.js";
 import type {
   QueuedRunFacts,
   ReviewParticipantFacts,
@@ -845,9 +846,12 @@ export function createPostgresRunDispatchAdapter(
         finishedAt: input.now,
         error: input.reason,
         errorCode: input.errorCode,
-        ...(pauseSuppression ? {
-          resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) || ${JSON.stringify(pauseSuppression)}::jsonb`,
-        } : {}),
+        // The scheduled-retry gate asserts its pre-dispatch refusal in this same cancelling write;
+        // the stop proof reads this marker (SYNA-5938).
+        resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) || ${JSON.stringify({
+          ...preDispatchRefusalMarker({ code: input.errorCode, gate: "scheduled_retry", at: input.now }),
+          ...(pauseSuppression ?? {}),
+        })}::jsonb`,
         updatedAt: input.now,
       })
       .where(
@@ -1198,6 +1202,9 @@ export function createPostgresRunDispatchAdapter(
           errorCode: decision.errorCode,
           resultJson: {
             ...parseObject(run.resultJson),
+            // The gate asserts, in its own cancelling transaction, that it refused the run before
+            // any adapter was invoked. The stop proof reads this marker and nothing inferred.
+            ...preDispatchRefusalMarker({ code: decision.errorCode, gate: "queued_staleness", at: now }),
             stopReason: decision.errorCode,
             ...(providerDispatchNotStarted && decision.errorCode === "issue_waiting_for_response"
               ? { preDispatchResponseWait: { version: 1, providerWorkStarted: false } }

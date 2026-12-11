@@ -203,6 +203,10 @@ describe("legacy continuation persisted authority", () => {
     expect(await f.createRecovery().legacyRepairDispatchBlock(second.id)).not.toBeNull();
     expect((await heartbeatService(db).promoteDueScheduledRetries(new Date(second.scheduledRetryAt!.getTime() + 1))).runIds).not.toContain(second.id);
     expect((await f.runs()).find(r => r.id === second.id)?.status).toBe("cancelled");
+    // The gate asserts its pre-dispatch refusal in its own cancelling write (SYNA-5938).
+    const suppressed = (await f.runs()).find(r => r.id === second.id);
+    expect(suppressed?.resultJson?.preDispatchRefusal)
+      .toMatchObject({ version: 1, gate: "scheduled_retry", code: suppressed?.errorCode });
     await f.createRecovery().reconcileLegacyContinuation(first.id);
     expect(await f.runs()).toHaveLength(3);
     expect((await f.actions())[0].attemptCount).toBe(2);
