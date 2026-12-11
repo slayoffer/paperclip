@@ -62,24 +62,44 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     } finally { await work.stop(); }
   });
 
-  it("finishes a stop for a run the dispatcher cancelled before it claimed an execution", async () => {
-    // heartbeat.legacyRepairDispatchBlock cancels with this code and returns dispatched:false, so no
-    // process ever started and no stop confirmation can ever follow (SYNA-5938: 291,657 pending
-    // stop checks on PM·Codex came from two such runs).
-    const { agent, run } = await fixture("legacy_disposition_repair_suppressed", "dispatching");
+  // Every code the two dispatch policy gates and the legacy repair suppression can refuse a run with.
+  // Each cancelled this run BEFORE any execution was claimed, so no stop confirmation can ever follow;
+  // one test per code keeps the family from regressing to a hand-picked exception (SYNA-5938: 19 such
+  // runs across PM·Codex and Reviewer·Codex parked the stop proof with ack-less pre-dispatch codes).
+  it.each([
+    "issue_assignee_changed",
+    "issue_disposition_repair_superseded",
+    "legacy_disposition_repair_suppressed",
+    "agent_not_invokable",
+    "issue_dependencies_blocked",
+    "issue_terminal_status",
+    "agent_paused",
+    "execution_reconciliation_required",
+  ])("finishes a stop for a run the dispatcher refused before dispatch with %s", async errorCode => {
+    const { agent, run } = await fixture(errorCode, "dispatching");
     const [changed] = await db.update(heartbeatRuns).set({
-      resultJson: { cancellation: { source: "unknown", expected: false, reason: "Disposition repair suppressed: recorded_disposition" } },
+      resultJson: { cancellation: { source: "unknown", expected: false, reason: "Refused before dispatch" } },
     }).where(eq(heartbeatRuns.id, run.id)).returning();
     expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(true);
     expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(true);
-    expect(changed.errorCode).toBe("legacy_disposition_repair_suppressed");
+    expect(changed.errorCode).toBe(errorCode);
+  });
+
+  it("keeps the stop pending for a refused run that still recorded a process", async () => {
+    // The skip keys on the ABSENCE of a process identity: a pre-dispatch code on a run that did start
+    // a process is contradictory evidence and must still wait for the real stop proof.
+    const { agent } = await fixture("issue_assignee_changed", "dispatching");
+    await db.update(heartbeatRuns).set({ processPid: process.pid, processGroupId: process.pid,
+      resultJson: { cancellation: { source: "unknown", expected: false } } });
+    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
   });
 
   it.each([
     { resultJson: {} },
     { resultJson: { executionRecovery: { kind: "workspace_wait", providerWorkStarted: true } } },
     { resultJson: { executionRecovery: { kind: "bootstrap", providerWorkStarted: false } } },
-    { errorCode: "cancelled" }, { executionStage: "dispatching" }, { executionStage: null },
+    // A pre-dispatch code on a run that still recorded a process is contradictory evidence.
+    { errorCode: "cancelled", processPid: process.pid }, { executionStage: "dispatching" }, { executionStage: null },
     { runtimeMode: "native" }, { runtimeModeResolvedAt: new Date("2000-01-01T00:00:00Z") },
     { processPid: process.pid }, { processStartedAt: new Date("2000-01-01T00:00:00Z") },
     { nativeSessionId: randomUUID() }, { nativeIssueId: randomUUID() }, { sessionIdAfter: "provider-session" },

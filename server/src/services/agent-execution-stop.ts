@@ -6,6 +6,40 @@ import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } fro
 import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
 import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
 import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
+import { isRunDispatchRefusalCode } from "../modules/run-dispatch/domain/refusal-codes.js";
+
+/**
+ * A legacy run the dispatcher refused BEFORE it claimed an execution: a policy
+ * gate's allowed:false / stale:true, or heartbeat's legacy repair suppression
+ * and the pre-dispatch session pauses. No process ever started, so no stop
+ * confirmation can follow; the family is keyed on those policy codes, never on
+ * a hand-picked per-run exception (SYNA-5938). A run that DID record a process
+ * identity keeps requiring its stop proof even with such a code.
+ */
+// "cancelled" is deliberately NOT here: a cancelled run with an HTTP adapter dispatch proved
+// unprovable, and resource-wait-stop.test.ts keeps that as "unproven, stays pending".
+const PRE_DISPATCH_SESSION_REFUSALS: ReadonlySet<string> = new Set([
+  "legacy_disposition_repair_suppressed",
+  "agent_paused",
+]);
+
+type PreDispatchRunEvidence = {
+  runtimeMode: string | null;
+  status: string;
+  processPid: number | null;
+  processGroupId: number | null;
+  errorCode: string | null;
+  resultJson: Record<string, unknown> | null | undefined;
+};
+
+export function isPreDispatchPolicyRefusal(run: PreDispatchRunEvidence) {
+  if (run.runtimeMode !== "legacy" || run.status !== "cancelled") return false;
+  if (run.processPid || run.processGroupId) return false;
+  const cancellation = run.resultJson?.executionCancellation as { state?: unknown } | undefined;
+  if (cancellation?.state === "acknowledged") return false;
+  return isRunDispatchRefusalCode(run.errorCode) ||
+    (typeof run.errorCode === "string" && PRE_DISPATCH_SESSION_REFUSALS.has(run.errorCode));
+}
 
 /**
  * The columns the stop proof reads. result_json and context_snapshot detoast
@@ -100,7 +134,7 @@ export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Pro
     // legacyRepairDispatchBlock sets this code and returns dispatched:false), so no process ever started
     // and no stop confirmation can ever follow. Demanding one parks the agent's stop forever (SYNA-5938:
     // two such runs produced 291,657 pending stop checks on PM·Codex).
-    if (run.errorCode === "legacy_disposition_repair_suppressed") continue;
+    if (isPreDispatchPolicyRefusal(run)) continue;
     if (run.runtimeMode === "legacy" && !run.processPid && !run.processGroupId &&
         (run.resultJson?.executionCancellation as Record<string, unknown> | undefined)?.state !== "acknowledged" &&
         !(run.executionStage === "settled" && !await runUsedConversationAdapter(db, run)) &&
