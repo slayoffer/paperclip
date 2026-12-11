@@ -21,7 +21,10 @@ export function isPreDispatchPolicyRefusal(run: Pick<HeartbeatRunStopEvidence,
   if (run.processPid || run.processGroupId) return false;
   const cancellation = run.resultJson?.executionCancellation as { state?: unknown } | undefined;
   if (cancellation?.state === "acknowledged") return false;
-  if (readPreDispatchRefusal(run.resultJson)) return true;
+  const marker = readPreDispatchRefusal(run.resultJson);
+  // The gate writes the same code it stamps on the run; a marker whose code disagrees cannot be a
+  // gate's own assertion (a stored adapter field has no reason to match the run's errorCode).
+  if (marker && marker.code === run.errorCode) return true;
   return run.errorCode === "legacy_disposition_repair_suppressed";
 }
 
