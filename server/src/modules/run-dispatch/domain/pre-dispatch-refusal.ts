@@ -10,7 +10,7 @@
 
 export const PRE_DISPATCH_REFUSAL_VERSION = 1;
 
-export type PreDispatchRefusalGate = "queued_staleness" | "scheduled_retry";
+export type PreDispatchRefusalGate = "queued_staleness" | "scheduled_retry" | "repair_suppression" | "backfill-20261212";
 
 export type PreDispatchRefusal = {
   version: typeof PRE_DISPATCH_REFUSAL_VERSION;
@@ -46,11 +46,21 @@ export function withoutAdapterPreDispatchRefusal(resultJson: Record<string, unkn
   return rest;
 }
 
-/** Read the marker from a run's resultJson. A malformed marker is treated as absent. */
+const KNOWN_GATES: ReadonlySet<string> = new Set<PreDispatchRefusalGate>([
+  "queued_staleness", "scheduled_retry", "repair_suppression", "backfill-20261212",
+]);
+
+/**
+ * Read the marker from a run's resultJson. A malformed marker is treated as absent, and so is one
+ * whose gate is not a known control-plane gate: adapter output persisted before it was stripped at
+ * completion cannot pass as a refusal (review P2 round 2 on #165).
+ */
 export function readPreDispatchRefusal(resultJson: unknown): PreDispatchRefusal | null {
   const record = (resultJson as Record<string, unknown> | null | undefined)?.preDispatchRefusal;
   if (!record || typeof record !== "object") return null;
   const marker = record as Record<string, unknown>;
   if (marker.version !== PRE_DISPATCH_REFUSAL_VERSION || typeof marker.code !== "string") return null;
+  if (typeof marker.gate !== "string" || !KNOWN_GATES.has(marker.gate)) return null;
+  if (typeof marker.at !== "string" || Number.isNaN(Date.parse(marker.at))) return null;
   return marker as unknown as PreDispatchRefusal;
 }

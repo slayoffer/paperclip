@@ -3123,10 +3123,11 @@ export function heartbeatService(
             finishedAt: suppressedAt, errorCode: "legacy_disposition_repair_suppressed",
             error: `Disposition repair suppressed: ${repairBlock}`,
             // The suppression is a pre-dispatch refusal: assert it in the same write, so the
-            // stop proof reads a fact, never an absence (SYNA-5938). A plain merged object, not a
-            // SQL expression: the lifecycle helper spreads the patch into one plain object.
-            resultJson: { ...parseObject(run.resultJson),
-              ...preDispatchRefusalMarker({ code: "legacy_disposition_repair_suppressed", gate: "scheduled_retry", at: suppressedAt }) },
+            // stop proof reads a fact, never an absence (SYNA-5938). Only the marker goes in the
+            // patch: the lifecycle helper applies it over the CURRENT row, while this closure's
+            // run is a reduced projection whose spread would truncate large fields.
+            resultJson: preDispatchRefusalMarker({ code: "legacy_disposition_repair_suppressed",
+              gate: "repair_suppression", at: suppressedAt }),
           });
           if (cancelled.updated) {
             await setWakeupStatus(run.wakeupRequestId, "skipped", { finishedAt: new Date(), error: repairBlock });
