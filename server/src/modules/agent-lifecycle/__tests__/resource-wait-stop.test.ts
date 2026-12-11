@@ -73,7 +73,6 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     "agent_not_invokable",
     "issue_dependencies_blocked",
     "issue_terminal_status",
-    "agent_paused",
     "execution_reconciliation_required",
   ])("finishes a stop for a run the dispatcher refused before dispatch with %s", async errorCode => {
     // The queue's claim marker (adapterDispatch) is not dispatch evidence: the gate never handed the
@@ -97,6 +96,23 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
   });
 
+  it("finishes a stop for a paused run the dispatch gate never handed off", async () => {
+    // The pause route cancels active runs; the gate's own record proves no adapter was reached.
+    const { agent, run } = await fixture("agent_paused", "dispatching");
+    await db.update(heartbeatRuns).set({ usageJson: { budgetDispatch: { admittedAt: "2000-01-01T00:00:00.500Z" } },
+      resultJson: { cancellation: { source: "control_plane", expected: true } } })
+      .where(eq(heartbeatRuns.id, run.id));
+    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(true);
+  });
+
+  it("keeps the stop pending for a paused run with no dispatch-gate record", async () => {
+    // A historical HTTP dispatch can leave no marker at all, so the absence of a record is not proof.
+    const { agent, run } = await fixture("agent_paused", "dispatching");
+    await db.update(heartbeatRuns).set({ resultJson: { cancellation: { source: "control_plane", expected: true } } })
+      .where(eq(heartbeatRuns.id, run.id));
+    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
+  });
+
   it("keeps the stop pending for a paused run the dispatch gate handed off", async () => {
     // The pause route cancels active runs with agent_paused; the HTTP adapter can have work in flight
     // with no pid, so a handed-off run keeps its stop proof whatever the code.
@@ -111,6 +127,9 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     // Runs dispatched before the gate stamped handedOffAt still carry a runtime event; that event is
     // the retained evidence that an adapter ran.
     const { agent, run } = await fixture("agent_paused", "dispatching");
+    await db.update(heartbeatRuns).set({ usageJson: { budgetDispatch: { admittedAt: "2000-01-01T00:00:00.500Z" } },
+      resultJson: { cancellation: { source: "control_plane", expected: true } } })
+      .where(eq(heartbeatRuns.id, run.id));
     await db.insert(heartbeatRunEvents).values({ companyId: run.companyId, agentId: agent.id, runId: run.id,
       seq: 1, eventType: "adapter.invoke" });
     expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
