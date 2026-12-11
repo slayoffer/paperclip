@@ -75,6 +75,48 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     expect(changed.errorCode).toBe("legacy_disposition_repair_suppressed");
   });
 
+  async function markRefused(run: { id: string; resultJson: Record<string, unknown> | null }, code: string) {
+    const [changed] = await db.update(heartbeatRuns).set({
+      resultJson: { ...run.resultJson, preDispatchRefusal: {
+        version: 1, code, gate: "queued_staleness", at: "2000-01-01T00:00:00.500Z" } },
+    }).where(eq(heartbeatRuns.id, run.id)).returning();
+    return changed;
+  }
+
+  it.each(["issue_assignee_changed", "agent_not_invokable", "execution_reconciliation_required"])(
+    "finishes a stop for a run the gate marked as refused before dispatch with %s", async errorCode => {
+      // The gate asserts the refusal in its own cancelling transaction; no budget record exists yet
+      // (the first gate can cancel before it writes budgetDispatch) and none is needed.
+      const { agent, run } = await fixture(errorCode, "dispatching");
+      await markRefused(run, errorCode);
+      expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(true);
+    });
+
+  it("keeps the stop pending for a refused code with no gate marker", async () => {
+    // A historical run cancelled before the marker existed proves nothing; it stays with its proof.
+    const { agent, run } = await fixture("issue_assignee_changed", "dispatching");
+    expect(await db.select({ pid: heartbeatRuns.processPid }).from(heartbeatRuns).where(eq(heartbeatRuns.id, run.id))
+      .then(rows => rows[0]?.pid)).toBeNull();
+    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
+  });
+
+  it("keeps the stop pending when an admission record survives a rollback and no marker exists", async () => {
+    // The gate invokes the adapter before its ownership transaction commits; a rollback can leave the
+    // admission record on a run whose adapter ran. Only the marker may prove otherwise.
+    const { agent, run } = await fixture("agent_paused", "dispatching");
+    await db.update(heartbeatRuns).set({ usageJson: { budgetDispatch: { admittedAt: "2000-01-01T00:00:00.500Z" } } })
+      .where(eq(heartbeatRuns.id, run.id));
+    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
+  });
+
+  it("keeps the stop pending for a marked run that recorded a process", async () => {
+    const { agent, run } = await fixture("issue_assignee_changed", "dispatching");
+    await markRefused(run, "issue_assignee_changed");
+    await db.update(heartbeatRuns).set({ processPid: process.pid, processGroupId: process.pid })
+      .where(eq(heartbeatRuns.id, run.id));
+    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
+  });
+
   it.each([
     { resultJson: {} },
     { resultJson: { executionRecovery: { kind: "workspace_wait", providerWorkStarted: true } } },

@@ -6,6 +6,24 @@ import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } fro
 import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
 import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
 import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
+import { readPreDispatchRefusal } from "../modules/run-dispatch/domain/pre-dispatch-refusal.js";
+
+/**
+ * A legacy run the dispatch gates refused before any adapter was invoked. The gates assert that
+ * fact in the same transaction as the cancellation (resultJson.preDispatchRefusal); the stop proof
+ * reads that marker and nothing inferred, because five review rounds showed every counter-evidence
+ * reader is unsound (SYNA-5938). legacy_disposition_repair_suppressed stays accepted by its code
+ * for rows written before the marker existed.
+ */
+export function isPreDispatchPolicyRefusal(run: Pick<HeartbeatRunStopEvidence,
+  "runtimeMode" | "status" | "processPid" | "processGroupId" | "errorCode" | "resultJson">) {
+  if (run.runtimeMode !== "legacy" || run.status !== "cancelled") return false;
+  if (run.processPid || run.processGroupId) return false;
+  const cancellation = run.resultJson?.executionCancellation as { state?: unknown } | undefined;
+  if (cancellation?.state === "acknowledged") return false;
+  if (readPreDispatchRefusal(run.resultJson)) return true;
+  return run.errorCode === "legacy_disposition_repair_suppressed";
+}
 
 /**
  * The columns the stop proof reads. result_json and context_snapshot detoast
@@ -96,11 +114,10 @@ export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Pro
     if (run.runtimeMode === "native" && !run.processPid && !run.processGroupId &&
         !await hasNativeLocalProcessStop(db, run.companyId, run.id) &&
         !await isCancelledNativeStartup(db, run, coordinators.find(row => row.runId === run.id))) return "native_stop_unproven";
-    // The dispatcher itself cancelled this run BEFORE it claimed an execution (heartbeat.ts
-    // legacyRepairDispatchBlock sets this code and returns dispatched:false), so no process ever started
-    // and no stop confirmation can ever follow. Demanding one parks the agent's stop forever (SYNA-5938:
-    // two such runs produced 291,657 pending stop checks on PM·Codex).
-    if (run.errorCode === "legacy_disposition_repair_suppressed") continue;
+    // The dispatch gate refused this run before any adapter was invoked and said so in its own
+    // cancelling transaction, so no stop confirmation can ever follow. Demanding one parks the
+    // agent's stop forever (SYNA-5938: two such runs produced 291,657 pending stop checks).
+    if (isPreDispatchPolicyRefusal(run)) continue;
     if (run.runtimeMode === "legacy" && !run.processPid && !run.processGroupId &&
         (run.resultJson?.executionCancellation as Record<string, unknown> | undefined)?.state !== "acknowledged" &&
         !(run.executionStage === "settled" && !await runUsedConversationAdapter(db, run)) &&

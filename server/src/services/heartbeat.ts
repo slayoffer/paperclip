@@ -541,6 +541,7 @@ import {
   deriveCommentId,
   isResolvedInteractionContinuationWakeContext,
 } from "../modules/run-dispatch/index.js";
+import { preDispatchRefusalMarker } from "../modules/run-dispatch/domain/pre-dispatch-refusal.js";
 import {
   createWakeQueue,
   type IssueSnapshot as WakeQueueIssueSnapshot,
@@ -3117,9 +3118,14 @@ export function heartbeatService(
           return { dispatched: false };
         const repairBlock = await recovery.legacyRepairDispatchBlock(run.id);
         if (repairBlock) {
+          const suppressedAt = new Date();
           const cancelled = await setRunStatusIfRunning(run.id, "cancelled", {
-            finishedAt: new Date(), errorCode: "legacy_disposition_repair_suppressed",
+            finishedAt: suppressedAt, errorCode: "legacy_disposition_repair_suppressed",
             error: `Disposition repair suppressed: ${repairBlock}`,
+            // The suppression is a pre-dispatch refusal: assert it in the same write, so the
+            // stop proof reads a fact, never an absence (SYNA-5938).
+            resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) || ${JSON.stringify(
+              preDispatchRefusalMarker({ code: "legacy_disposition_repair_suppressed", gate: "scheduled_retry", at: suppressedAt }))}::jsonb`,
           });
           if (cancelled.updated) {
             await setWakeupStatus(run.wakeupRequestId, "skipped", { finishedAt: new Date(), error: repairBlock });
