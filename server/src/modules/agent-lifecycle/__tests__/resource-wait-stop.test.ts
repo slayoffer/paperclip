@@ -120,7 +120,9 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
   it("keeps the stop pending for a marked run that recorded a process", async () => {
     const { agent, run } = await fixture("issue_assignee_changed", "dispatching");
     await markRefused(run, "issue_assignee_changed");
-    await db.update(heartbeatRuns).set({ processPid: process.pid, processGroupId: process.pid })
+    // A dead PID (above Linux's pid_max) reaches the reader's recorded-process guard instead of
+    // returning early at the liveness check, so the guard itself is what this case proves.
+    await db.update(heartbeatRuns).set({ processPid: 999_999_999, processGroupId: 999_999_999 })
       .where(eq(heartbeatRuns.id, run.id));
     expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
   });

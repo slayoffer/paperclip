@@ -1002,7 +1002,14 @@ export function createHeartbeatLifecycle(db: Db, dependencies: HeartbeatLifecycl
         ...(patch.error != null ? { error: "***REDACTED***" } : {}),
         ...(patch.stdoutExcerpt != null ? { stdoutExcerpt: "***REDACTED***" } : {}),
         ...(patch.stderrExcerpt != null ? { stderrExcerpt: "***REDACTED***" } : {}),
-        ...(patch.resultJson != null ? { resultJson: { redactionUnavailable: true } } : {}),
+        // The pre-dispatch refusal marker is control-plane fact, never provider output: the gates
+        // write it in the same cancelling transaction as the status, so it survives an unavailable
+        // registry (SYNA-5938, review round on the 1106 port). It carries no run output.
+        ...(patch.resultJson != null ? { resultJson: {
+          redactionUnavailable: true,
+          ...(((patch.resultJson as unknown as Record<string, unknown> | undefined)?.preDispatchRefusal)
+            ? { preDispatchRefusal: (patch.resultJson as unknown as Record<string, unknown>).preDispatchRefusal } : {}),
+        } } : {}),
       };
     }
     const declared = readRunPersistSecrets(run.id);
