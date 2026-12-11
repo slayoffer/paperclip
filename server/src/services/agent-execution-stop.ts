@@ -30,6 +30,7 @@ type PreDispatchRunEvidence = {
   processGroupId: number | null;
   errorCode: string | null;
   resultJson: Record<string, unknown> | null | undefined;
+  runnerProfileJson?: Record<string, unknown> | null;
 };
 
 export function isPreDispatchPolicyRefusal(run: PreDispatchRunEvidence) {
@@ -37,6 +38,10 @@ export function isPreDispatchPolicyRefusal(run: PreDispatchRunEvidence) {
   if (run.processPid || run.processGroupId) return false;
   const cancellation = run.resultJson?.executionCancellation as { state?: unknown } | undefined;
   if (cancellation?.state === "acknowledged") return false;
+  // An adapter that signalled dispatch (the HTTP adapter's onDispatch) can have work in flight with
+  // no pid. Whatever the code, such a run is not provably pre-dispatch and keeps its stop proof.
+  const dispatch = run.runnerProfileJson?.adapterDispatch as { adapterType?: unknown } | undefined;
+  if (dispatch?.adapterType) return false;
   return isRunDispatchRefusalCode(run.errorCode) ||
     (typeof run.errorCode === "string" && PRE_DISPATCH_SESSION_REFUSALS.has(run.errorCode));
 }
