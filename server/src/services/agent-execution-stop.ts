@@ -2,10 +2,11 @@ import { readProcessStartedAt } from "./hot-restart.js";
 import { readLeaseReleaseDeferral } from "./environment-lease-release-deferral.js";
 import { runUsedConversationAdapter, type HeartbeatRunStopEvidence } from "./conversation-continuation.js";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
+import { environmentLeases, heartbeatRunEvents, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
 import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
 import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
 import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
+import { executionStartedEventPredicate } from "./pre-dispatch-execution-evidence.js";
 import { isRunDispatchRefusalCode } from "../modules/run-dispatch/domain/refusal-codes.js";
 
 /**
@@ -30,7 +31,7 @@ type PreDispatchRunEvidence = {
   processGroupId: number | null;
   errorCode: string | null;
   resultJson: Record<string, unknown> | null | undefined;
-  runnerProfileJson?: Record<string, unknown> | null;
+  usageJson?: Record<string, unknown> | null;
 };
 
 export function isPreDispatchPolicyRefusal(run: PreDispatchRunEvidence) {
@@ -38,10 +39,13 @@ export function isPreDispatchPolicyRefusal(run: PreDispatchRunEvidence) {
   if (run.processPid || run.processGroupId) return false;
   const cancellation = run.resultJson?.executionCancellation as { state?: unknown } | undefined;
   if (cancellation?.state === "acknowledged") return false;
-  // An adapter that signalled dispatch (the HTTP adapter's onDispatch) can have work in flight with
-  // no pid. Whatever the code, such a run is not provably pre-dispatch and keeps its stop proof.
-  const dispatch = run.runnerProfileJson?.adapterDispatch as { adapterType?: unknown } | undefined;
-  if (dispatch?.adapterType) return false;
+  // The dispatch gate stamps budgetDispatch.handedOffAt under the run lock immediately before it
+  // calls the adapter (legacy-shutdown-before-dispatch.ts: "the dispatch linearization point"). A
+  // handed-off run may have provider work in flight with no pid (the HTTP adapter), so it keeps its
+  // stop proof whatever the code (review P1/P2 on #164). adapterDispatch is NOT this evidence: the
+  // queue writes it when it claims a run, before the adapter starts.
+  const handedOffAt = (run.usageJson?.budgetDispatch as { handedOffAt?: unknown } | undefined)?.handedOffAt;
+  if (handedOffAt) return false;
   return isRunDispatchRefusalCode(run.errorCode) ||
     (typeof run.errorCode === "string" && PRE_DISPATCH_SESSION_REFUSALS.has(run.errorCode));
 }
@@ -73,6 +77,7 @@ const stopEvidenceColumns = {
   controllerLeaseExpiresAt: heartbeatRuns.controllerLeaseExpiresAt,
   runnerProfileJson: heartbeatRuns.runnerProfileJson,
   resultJson: sql<HeartbeatRunStopEvidence["resultJson"]>`case when ${heartbeatRuns.status} = 'cancelled' then ${heartbeatRuns.resultJson} else null end`,
+  usageJson: sql<Record<string, unknown> | null>`case when ${heartbeatRuns.status} = 'cancelled' then ${heartbeatRuns.usageJson} else null end`,
   contextSnapshot: sql<HeartbeatRunStopEvidence["contextSnapshot"]>`case when ${heartbeatRuns.status} = 'cancelled' then ${heartbeatRuns.contextSnapshot} else null end`,
 } as const;
 
@@ -89,6 +94,14 @@ export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Pro
   // 30-37 s per check). Kept on this function's shape.
   const runs: HeartbeatRunStopEvidence[] = await db.select(stopEvidenceColumns).from(heartbeatRuns)
     .where(inArray(heartbeatRuns.agentId, agentIds));
+  // A policy-refused run is skipped only when no execution-start event was ever recorded for it:
+  // together with the absent handedOffAt, that is the repo's retained-evidence proof of "never reached
+  // an adapter" (pre-dispatch-execution-evidence.ts), and it closes the historical HTTP-adapter case.
+  const refusalCandidates = runs.filter(run => isPreDispatchPolicyRefusal(run));
+  const startedRunIds = new Set(refusalCandidates.length ? (await db.select({ runId: heartbeatRunEvents.runId })
+    .from(heartbeatRunEvents)
+    .where(and(inArray(heartbeatRunEvents.runId, refusalCandidates.map(run => run.id)),
+      executionStartedEventPredicate()))).map(row => row.runId) : []);
   const runIds = db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(inArray(heartbeatRuns.agentId, agentIds));
   const leases = await db.select().from(environmentLeases).where(or(
     inArray(environmentLeases.heartbeatRunId, runIds),
@@ -135,11 +148,11 @@ export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Pro
     if (run.runtimeMode === "native" && !run.processPid && !run.processGroupId &&
         !await hasNativeLocalProcessStop(db, run.companyId, run.id) &&
         !await isCancelledNativeStartup(db, run, coordinators.find(row => row.runId === run.id))) return "native_stop_unproven";
-    // The dispatcher itself cancelled this run BEFORE it claimed an execution (heartbeat.ts
-    // legacyRepairDispatchBlock sets this code and returns dispatched:false), so no process ever started
-    // and no stop confirmation can ever follow. Demanding one parks the agent's stop forever (SYNA-5938:
-    // two such runs produced 291,657 pending stop checks on PM·Codex).
-    if (isPreDispatchPolicyRefusal(run)) continue;
+    // The dispatcher itself cancelled this run before any adapter was invoked (a policy gate's
+    // allowed:false / dispatched:false, or the legacy repair suppression and session pauses), so no stop
+    // confirmation can ever follow. Demanding one parks the agent's stop forever (SYNA-5938: two such
+    // runs produced 291,657 pending stop checks on PM·Codex).
+    if (isPreDispatchPolicyRefusal(run) && !startedRunIds.has(run.id)) continue;
     if (run.runtimeMode === "legacy" && !run.processPid && !run.processGroupId &&
         (run.resultJson?.executionCancellation as Record<string, unknown> | undefined)?.state !== "acknowledged" &&
         !(run.executionStage === "settled" && !await runUsedConversationAdapter(db, run)) &&
