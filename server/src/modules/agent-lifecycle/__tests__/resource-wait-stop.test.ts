@@ -7,6 +7,7 @@ import { resolveExternalTestDatabaseUrl } from "../../../__tests__/helpers/exter
 import { createAgentLifecycle, configureAgentLifecycle } from "../../../services/agent-lifecycle.js";
 import { createLifecycleDriver } from "../../../services/agent-lifecycle-driver.js";
 import { agentExecutionsHaveStopped } from "../../../services/agent-execution-stop.js";
+import { withoutAdapterPreDispatchRefusal } from "../../run-dispatch/domain/pre-dispatch-refusal.js";
 import { canRetryStoppedRun } from "../../../services/cancelled-native-startup.js";
 import { legacyExecutionNeedsReconciliation } from "../../../services/legacy-execution-recovery.js";
 import { legacyControllerBootId } from "../../../services/legacy-controller-lease.js";
@@ -107,6 +108,13 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     await db.update(heartbeatRuns).set({ usageJson: { budgetDispatch: { admittedAt: "2000-01-01T00:00:00.500Z" } } })
       .where(eq(heartbeatRuns.id, run.id));
     expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
+  });
+
+  it("drops a pre-dispatch marker an adapter sends in its own output", () => {
+    // The marker is control-plane-owned; run completion strips any copy from adapter output.
+    expect(withoutAdapterPreDispatchRefusal({ preDispatchRefusal: { version: 1, code: "forged" }, summary: "ok" }))
+      .toEqual({ summary: "ok" });
+    expect(withoutAdapterPreDispatchRefusal({ summary: "ok" })).toEqual({ summary: "ok" });
   });
 
   it("keeps the stop pending for a marked run that recorded a process", async () => {

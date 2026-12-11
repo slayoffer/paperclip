@@ -35,6 +35,17 @@ export function preDispatchRefusalMarker(input: {
   };
 }
 
+/**
+ * Adapter output is merged into the run's resultJson after dispatch (run-completion.ts). The
+ * marker is control-plane-owned, so any copy an adapter sends is dropped at that merge: a remote
+ * response must never be able to claim a run was refused before dispatch.
+ */
+export function withoutAdapterPreDispatchRefusal(resultJson: Record<string, unknown>): Record<string, unknown> {
+  if (!("preDispatchRefusal" in resultJson)) return resultJson;
+  const { preDispatchRefusal: _dropped, ...rest } = resultJson;
+  return rest;
+}
+
 /** Read the marker from a run's resultJson. A malformed marker is treated as absent. */
 export function readPreDispatchRefusal(resultJson: unknown): PreDispatchRefusal | null {
   const record = (resultJson as Record<string, unknown> | null | undefined)?.preDispatchRefusal;
