@@ -75,15 +75,34 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     "issue_terminal_status",
     "execution_reconciliation_required",
   ])("finishes a stop for a run the dispatcher refused before dispatch with %s", async errorCode => {
-    // The queue's claim marker (adapterDispatch) is not dispatch evidence: the gate never handed the
-    // run to an adapter (no handedOffAt, no execution-start event).
+    // Every code but the repair suppression needs the gate's own record with handedOffAt null:
+    // present-and-null is the only proof that the gate refused before hand-off.
     const { agent, run } = await fixture(errorCode, "dispatching");
     const [changed] = await db.update(heartbeatRuns).set({
+      usageJson: errorCode === "legacy_disposition_repair_suppressed"
+        ? null : { budgetDispatch: { admittedAt: "2000-01-01T00:00:00.500Z" } },
       resultJson: { cancellation: { source: "unknown", expected: false, reason: "Refused before dispatch" } },
     }).where(eq(heartbeatRuns.id, run.id)).returning();
     expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(true);
     expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(true);
     expect(changed.errorCode).toBe(errorCode);
+  });
+
+  it("keeps the stop pending for a refused code with no dispatch-gate record", async () => {
+    // A missing record proves nothing: an older dispatch could not have left one.
+    const { agent, run } = await fixture("issue_assignee_changed", "dispatching");
+    await db.update(heartbeatRuns).set({ usageJson: null,
+      resultJson: { cancellation: { source: "unknown", expected: false } } })
+      .where(eq(heartbeatRuns.id, run.id));
+    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
+  });
+
+  it("keeps the stop pending for a refused code the gate handed off", async () => {
+    // present-and-set is dispatch: the code does not undo it.
+    const { agent, run } = await fixture("issue_assignee_changed", "dispatching");
+    await db.update(heartbeatRuns).set({ usageJson: { budgetDispatch: { handedOffAt: "2000-01-01T00:00:00.500Z" } } })
+      .where(eq(heartbeatRuns.id, run.id));
+    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
   });
 
   it("keeps the stop pending for a refused run that still recorded a process", async () => {
@@ -123,17 +142,6 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
   });
 
-  it("keeps the stop pending for a paused run with an execution-start event", async () => {
-    // Runs dispatched before the gate stamped handedOffAt still carry a runtime event; that event is
-    // the retained evidence that an adapter ran.
-    const { agent, run } = await fixture("agent_paused", "dispatching");
-    await db.update(heartbeatRuns).set({ usageJson: { budgetDispatch: { admittedAt: "2000-01-01T00:00:00.500Z" } },
-      resultJson: { cancellation: { source: "control_plane", expected: true } } })
-      .where(eq(heartbeatRuns.id, run.id));
-    await db.insert(heartbeatRunEvents).values({ companyId: run.companyId, agentId: agent.id, runId: run.id,
-      seq: 1, eventType: "adapter.invoke" });
-    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
-  });
 
   it.each([
     { resultJson: {} },
