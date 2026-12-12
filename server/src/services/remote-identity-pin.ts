@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { runSshCommand, shellQuote, type SshConnectionConfig } from "@paperclipai/adapter-utils/ssh";
+import { runSshCommandIsolated, type SshConnectionConfig } from "@paperclipai/adapter-utils/ssh";
 
 /** The identity a workspace lease was acquired against (SYNA-6309 rev 5, probe-only proof).
  * The probe proves a stop only when the machine, the host key and the workspace directory it
@@ -9,7 +9,7 @@ export type RemoteIdentityPin = {
   host: string;
   port: number;
   username: string;
-  hostKeySha256: string;
+  hostKeySha256s: string[];
   machineId: string;
   cwdResolved: string;
   cwdInode: string;
@@ -30,7 +30,8 @@ export function readRemoteIdentityPin(metadata: Record<string, unknown> | null |
   const complete = typeof pin.host === "string" && pin.host.length > 0 &&
     typeof pin.port === "number" && Number.isInteger(pin.port) &&
     typeof pin.username === "string" && pin.username.length > 0 &&
-    typeof pin.hostKeySha256 === "string" && pin.hostKeySha256.length > 0 &&
+    Array.isArray(pin.hostKeySha256s) && pin.hostKeySha256s.length > 0 &&
+    pin.hostKeySha256s.every(entry => typeof entry === "string" && entry.length > 0) &&
     typeof pin.machineId === "string" && pin.machineId.length > 0 &&
     typeof pin.cwdResolved === "string" && pin.cwdResolved.startsWith("/") &&
     typeof pin.cwdInode === "string" && pin.cwdInode.length > 0 &&
@@ -65,14 +66,13 @@ export async function observeRemoteIdentity(
   config: SshConnectionConfig, remoteCwd: string, timeoutMs = 10_000,
 ): Promise<ObservedRemoteIdentity | null> {
   const script = [
-    'machine=$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null)',
-    `cwd=${shellQuote(remoteCwd)}`,
-    'resolved=$(readlink -f -- "$cwd" 2>/dev/null) || exit 3',
-    'inode=$(stat -c %i -- "$resolved" 2>/dev/null) || exit 4',
+    'machine=$(/bin/cat /etc/machine-id 2>/dev/null || /bin/cat /var/lib/dbus/machine-id 2>/dev/null)',
+    'resolved=$(/usr/bin/readlink -f -- "$PIN_CWD" 2>/dev/null) || exit 3',
+    'inode=$(/usr/bin/stat -c %i -- "$resolved" 2>/dev/null) || exit 4',
     'printf "%s\\n%s\\n%s\\n" "$machine" "$resolved" "$inode"',
   ].join("; ");
   try {
-    const result = await runSshCommand(config, script, { timeoutMs, maxBuffer: 8 * 1024 });
+    const result = await runSshCommandIsolated(config, script, { timeoutMs, maxBuffer: 8 * 1024, env: { PIN_CWD: remoteCwd } });
     const [machineId, cwdResolved, cwdInode] = result.stdout.split(/\r?\n/).map(line => line.trim());
     if (!machineId || !cwdResolved || !cwdInode) return null;
     return { machineId, cwdResolved, cwdInode };
@@ -95,7 +95,7 @@ export async function captureRemoteIdentityPin(
     host: config.host,
     port: config.port,
     username: config.username,
-    hostKeySha256: fingerprints[0]!,
+    hostKeySha256s: [...fingerprints].sort(),
     machineId: observed.machineId,
     cwdResolved: observed.cwdResolved,
     cwdInode: observed.cwdInode,
@@ -112,7 +112,11 @@ export function verifyRemoteIdentityPin(
   currentHostKeyFingerprints: string[],
 ): RemoteIdentityVerdict {
   if (!pin) return "missing_pin";
-  if (!currentHostKeyFingerprints.includes(pin.hostKeySha256)) return "host_key_mismatch";
+  // Exact set equality: a list that gains or loses a trusted key no longer describes the same
+  // endpoint (a replacement host with an added key must never pass).
+  const current = [...currentHostKeyFingerprints].sort();
+  if (current.length !== pin.hostKeySha256s.length ||
+      current.some((entry, index) => entry !== pin.hostKeySha256s[index])) return "host_key_mismatch";
   if (!observed) return "workspace_mismatch";
   if (observed.machineId !== pin.machineId) return "machine_mismatch";
   if (observed.cwdResolved !== pin.cwdResolved || observed.cwdInode !== pin.cwdInode) return "workspace_mismatch";

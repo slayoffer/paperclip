@@ -35,21 +35,28 @@ describe("remote liveness probe classification", () => {
     expect(classifyRemoteLivenessError(new Error("boom"))).toBe("unreadable");
   });
 
-  it("quotes the workspace path, reports the identity, and refuses every unusable scan", () => {
-    const command = remoteLivenessCommand("/home/user/it's a workspace");
+  it("takes its paths from the environment and refuses every unusable scan", () => {
+    const command = remoteLivenessCommand();
     expect(command).toContain("[ ! -d /proc/self ]");
-    expect(command).toContain("command -v readlink");
     expect(command).toContain("PAPERCLIP_REMOTE_UNREADABLE");
-    expect(command).toContain("cwd='/home/user/it'\"'\"'s a workspace'");
     expect(command).toContain("PAPERCLIP_REMOTE_MACHINE=");
     expect(command).toContain("PAPERCLIP_REMOTE_RESOLVED=");
     expect(command).toContain("PAPERCLIP_REMOTE_INODE=");
-    expect(command).toContain('resolved=$(readlink -f -- "$cwd"');
-    expect(command).toContain('case "$c" in "$cwd"|"$cwd"/*|"$resolved"|"$resolved"/*)');
+    // The pinned path never appears in the shell command line (the scan cannot match itself) and
+    // every process carrying the probe marker is skipped.
+    expect(command).toContain('$PIN_CWD');
+    expect(command).not.toContain("/srv/");
+    expect(command).toContain('grep -aq "$PIN_PROBE_ID"');
+    // A process whose cmdline CONTAINS the pinned path is alive even after a chdir.
+    expect(command).toContain('case "$cmd" in *"$PIN_CWD"*)');
+    expect(command).toContain('case "$c" in "$PIN_CWD"|"$PIN_CWD"/*|"$resolved"|"$resolved"/*)');
     // An empty scan is unreadable, never absent; a kernel thread's empty cmdline is read as
     // CONTENT (proc files always report size 0, so a size test is blind).
     expect(command).toContain('if [ "$seen" -eq 0 ]');
     expect(command).toContain('stat -c %u "$p"');
     expect(command).toContain('tr -d "\\0" < "$p/cmdline"');
+    // Absolute binaries: no PATH the SSH account can shape.
+    expect(command).toContain("/usr/bin/readlink");
+    expect(command).toContain("/bin/cat");
   });
 });

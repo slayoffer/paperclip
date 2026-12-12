@@ -2,12 +2,11 @@ import { readProcessStartedAt } from "./hot-restart.js";
 import { readLeaseReleaseDeferral } from "./environment-lease-release-deferral.js";
 import { runUsedConversationAdapter, type HeartbeatRunStopEvidence } from "./conversation-continuation.js";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { environmentLeases, heartbeatRunEvents, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
+import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
 import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
 import { hasBoundRemoteStopReceipt, hasHostAbsentAcceptance, hasRemoteTerminationReceipt, hasWorkspaceLeaseRelease, isWorkspaceLease, readRemoteLivenessResult, recordRemoteLivenessResult, recordRemoteStopReceipt } from "./remote-execution-termination.js";
 import { probeLeaseRemoteLiveness, type SshRemoteLivenessProbe } from "./remote-liveness-probe.js";
 import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
-import { executionStartedEventPredicate } from "./pre-dispatch-execution-evidence.js";
 import { readPreDispatchRefusal } from "../modules/run-dispatch/domain/pre-dispatch-refusal.js";
 
 /**
@@ -99,9 +98,6 @@ export async function agentExecutionStopBlocker(
     .where(inArray(nativeRunFinalizations.runId, runIds));
   // The runs' own journal, read once: any execution-start event means the run reached a provider, so
   // its released workspace lease cannot vouch for a remote command's end (review round 2 on SYNA-6309).
-  const startedRows = await db.select({ runId: heartbeatRunEvents.runId }).from(heartbeatRunEvents)
-    .where(and(inArray(heartbeatRunEvents.runId, runIds), executionStartedEventPredicate()));
-  const executionStartedIds = new Set(startedRows.map(row => row.runId));
   const now = new Date();
   const abandoned = coordinators.filter(row => row.leaseOwner);
   if (abandoned.some(row => !row.leaseExpiresAt || row.leaseExpiresAt > now || row.resultId ||
@@ -122,12 +118,11 @@ export async function agentExecutionStopBlocker(
     const runLeases = leases.filter(lease => lease.heartbeatRunId === run.id);
     if (runLeases.some(lease => lease.provider && lease.provider !== "local")) {
       // A provider lease's workspace may host a remote command, and the lease release alone cannot
-      // prove that command ended: a killed local ssh client leaves the remote process running. A
-      // released SSH workspace lease is accepted when the run's own journal holds NO execution-start
-      // evidence (it never reached a provider), or on the receipt of an observed exit, or after the
-      // liveness probe finds no remote process (c3, SYNA-6309 — docs/design/remote-execution-stop-proof.md).
-      // Execution leases keep the receipt requirement. Measured 2026-12-12: 35 such leases blocked
-      // two agents forever; the driver wrote no receipt on any path.
+      // prove that command ended: a killed local ssh client leaves the remote process running, and
+      // even a run with NO execution-start event can have an SSH setup command in flight (review
+      // round 1 on #171). So every released workspace lease without a receipt is decided by the
+      // liveness probe against the lease's pinned identity (SYNA-6309 rev 5 — no journal shortcut).
+      // Execution leases keep the receipt requirement.
       if (run.status === "cancelled") {
         for (const lease of runLeases) {
           if (hasRemoteTerminationReceipt(lease)) continue;
@@ -135,7 +130,6 @@ export async function agentExecutionStopBlocker(
           // is its stop proof on its own (the resource requirement is the release itself).
           if (isWorkspaceLease(lease) && hasBoundRemoteStopReceipt(lease)) continue;
           if (!hasWorkspaceLeaseRelease(lease)) return "remote_stop_unconfirmed";
-          if (!executionStartedIds.has(run.id)) continue;
           // A recorded absence with its signed acceptance settles the row without another probe,
           // so accepted rows never spend the budget again.
           if (readRemoteLivenessResult(lease)?.result === "host_absent" && hasHostAbsentAcceptance(lease)) continue;

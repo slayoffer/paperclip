@@ -8,7 +8,7 @@ import {
 
 const PIN: RemoteIdentityPin = {
   version: 1, host: "192.0.2.10", port: 22, username: "paperclip",
-  hostKeySha256: "SHA256:pinnedKey", machineId: "machine-a",
+  hostKeySha256s: ["SHA256:pinnedKey"], machineId: "machine-a",
   cwdResolved: "/srv/workspaces/run-1", cwdInode: "4242", at: "2026-12-12T00:00:00Z",
 };
 
@@ -35,26 +35,28 @@ describe("remote identity pin (SYNA-6309 rev 5)", () => {
     // the live endpoint verifies against the NEW key. The pin still holds the OLD one.
     const observed = { machineId: "machine-b", cwdResolved: PIN.cwdResolved, cwdInode: PIN.cwdInode };
     expect(verifyRemoteIdentityPin(PIN, observed, ["SHA256:replacementKey"])).toBe("host_key_mismatch");
+    // A list that GAINS a trusted key no longer describes the pinned endpoint either.
+    expect(verifyRemoteIdentityPin(PIN, observed, ["SHA256:pinnedKey", "SHA256:addedKey"])).toBe("host_key_mismatch");
   });
 
   it("refuses a workspace symlink retargeted between acquisition and probe", () => {
     // Hole B (review round 4): the alias now resolves elsewhere, and a new inode backs it.
     const observed = { machineId: PIN.machineId, cwdResolved: "/srv/workspaces/run-2", cwdInode: "9001" };
-    expect(verifyRemoteIdentityPin(PIN, observed, [PIN.hostKeySha256])).toBe("workspace_mismatch");
+    expect(verifyRemoteIdentityPin(PIN, observed, PIN.hostKeySha256s)).toBe("workspace_mismatch");
     const samePath = { machineId: PIN.machineId, cwdResolved: PIN.cwdResolved, cwdInode: "9001" };
-    expect(verifyRemoteIdentityPin(PIN, samePath, [PIN.hostKeySha256])).toBe("workspace_mismatch");
+    expect(verifyRemoteIdentityPin(PIN, samePath, PIN.hostKeySha256s)).toBe("workspace_mismatch");
   });
 
   it("refuses a different machine and a missing pin or observation", () => {
     const observed = { machineId: "machine-b", cwdResolved: PIN.cwdResolved, cwdInode: PIN.cwdInode };
-    expect(verifyRemoteIdentityPin(PIN, observed, [PIN.hostKeySha256])).toBe("machine_mismatch");
-    expect(verifyRemoteIdentityPin(null, observed, [PIN.hostKeySha256])).toBe("missing_pin");
-    expect(verifyRemoteIdentityPin(PIN, null, [PIN.hostKeySha256])).toBe("workspace_mismatch");
-    expect(verifyRemoteIdentityPin(PIN, observed, [PIN.hostKeySha256])).not.toBe("ok");
+    expect(verifyRemoteIdentityPin(PIN, observed, PIN.hostKeySha256s)).toBe("machine_mismatch");
+    expect(verifyRemoteIdentityPin(null, observed, PIN.hostKeySha256s)).toBe("missing_pin");
+    expect(verifyRemoteIdentityPin(PIN, null, PIN.hostKeySha256s)).toBe("workspace_mismatch");
+    expect(verifyRemoteIdentityPin(PIN, observed, PIN.hostKeySha256s)).not.toBe("ok");
   });
 
   it("passes only when every pin matches", () => {
     const observed = { machineId: PIN.machineId, cwdResolved: PIN.cwdResolved, cwdInode: PIN.cwdInode };
-    expect(verifyRemoteIdentityPin(PIN, observed, [PIN.hostKeySha256])).toBe("ok");
+    expect(verifyRemoteIdentityPin(PIN, observed, PIN.hostKeySha256s)).toBe("ok");
   });
 });

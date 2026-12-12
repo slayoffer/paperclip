@@ -1423,6 +1423,46 @@ export async function runSshCommand(
   }
 }
 
+/** Runs a command with NO login-profile sourcing and a reset environment (`env -i`, fixed PATH,
+ * absolute interpreter). The SSH user's writable profiles and PATH cannot influence what runs:
+ * the stop proof's liveness probe needs exactly that isolation, because a process with write
+ * access to the account's profiles could otherwise supply the evidence about itself. */
+export async function runSshCommandIsolated(
+  config: SshConnectionConfig,
+  remoteCommand: string,
+  options: { env?: Record<string, string>; timeoutMs?: number; maxBuffer?: number } = {},
+): Promise<SshCommandResult> {
+  let cleanup: () => Promise<void> = () => Promise.resolve();
+  try {
+    const auth = await createSshAuthArgs(config);
+    cleanup = auth.cleanup;
+    const sshArgs = [...auth.args];
+    const envEntries = Object.entries(options.env ?? {})
+      .filter((entry): entry is [string, string] => typeof entry[1] === "string");
+    for (const [key] of envEntries) {
+      if (!isValidShellEnvKey(key)) {
+        throw new Error("Invalid SSH environment variable key: " + key);
+      }
+    }
+    const envArgs = envEntries.map(([key, value]) => key + "=" + shellQuote(value));
+    const remoteScript = "exec /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin " +
+      [...envArgs, "/bin/sh", "-c", shellQuote(remoteCommand)].join(" ");
+    sshArgs.push(
+      "-p",
+      String(config.port),
+      `${config.username}@${config.host}`,
+      `sh -c ${shellQuote(SSH_STDIN_COMMAND)}`,
+    );
+    return await spawnText("ssh", sshArgs, {
+      stdin: Buffer.from(remoteScript).toString("base64") + "\n",
+      timeout: options.timeoutMs ?? 15_000,
+      maxBuffer: options.maxBuffer ?? 1024 * 128,
+    });
+  } finally {
+    await cleanup();
+  }
+}
+
 export async function buildSshSpawnTarget(input: {
   spec: SshRemoteExecutionSpec;
   command: string;

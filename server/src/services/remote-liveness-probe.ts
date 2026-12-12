@@ -1,5 +1,5 @@
 import type { Db } from "@paperclipai/db";
-import { runSshCommand, shellQuote, type SshConnectionConfig } from "@paperclipai/adapter-utils/ssh";
+import { runSshCommandIsolated, type SshConnectionConfig } from "@paperclipai/adapter-utils/ssh";
 import { resolveEnvironmentDriverConfigForRuntime } from "./environment-config.js";
 import { environmentService } from "./environments.js";
 import {
@@ -22,32 +22,35 @@ export const SSH_REMOTE_LIVENESS_MACHINE = "PAPERCLIP_REMOTE_MACHINE=";
 export const SSH_REMOTE_LIVENESS_RESOLVED = "PAPERCLIP_REMOTE_RESOLVED=";
 export const SSH_REMOTE_LIVENESS_INODE = "PAPERCLIP_REMOTE_INODE=";
 
-/** One remote call that observes the identity (machine id, resolution, inode) AND scans the
- * login UID's processes by cwd. Only processes of the login UID are scanned; a user-space process
- * whose cwd cannot be read makes the whole scan unreadable (a kernel thread is skipped: its
- * cmdline reads empty as CONTENT — /proc files always report size 0, so a size test is blind).
- * Every unusable tool or empty scan is UNREADABLE: an empty result is evidence only when the scan
- * itself worked. */
-export function remoteLivenessCommand(remoteCwd: string): string {
-  const cwd = shellQuote(remoteCwd);
+/** One isolated remote call that observes the identity (machine id, resolution, inode) AND scans
+ * the login UID's processes for the pinned workspace. The probe runs through
+ * `runSshCommandIsolated` (no profile sourcing, reset environment), so nothing the SSH account
+ * can write supplies its own evidence. Paths arrive in the environment (`PIN_CWD`,
+ * `PIN_PROBE_ID`), never in the shell command line, so the scan cannot match the probe itself:
+ * every process carrying this probe's marker is skipped, and a process whose cmdline CONTAINS
+ * the pinned path is alive even after a chdir. Only the login UID is scanned; a user-space
+ * process whose cwd cannot be read makes the whole scan unreadable (a kernel thread reads an
+ * empty cmdline as CONTENT — proc files always report size 0). */
+export function remoteLivenessCommand(): string {
   return [
-    `if [ ! -d /proc/self ]; then echo ${SSH_REMOTE_LIVENESS_UNREADABLE}; exit 0; fi`,
-    `if ! command -v readlink >/dev/null 2>&1; then echo ${SSH_REMOTE_LIVENESS_UNREADABLE}; exit 0; fi`,
-    'machine=$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null)',
-    'uid=$(id -u 2>/dev/null) || { echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }',
-    `cwd=${cwd}`,
-    'resolved=$(readlink -f -- "$cwd" 2>/dev/null) || { echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }',
-    'inode=$(stat -c %i -- "$resolved" 2>/dev/null) || { echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }',
+    'if [ ! -d /proc/self ]; then echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; fi',
+    'machine=$(/bin/cat /etc/machine-id 2>/dev/null || /bin/cat /var/lib/dbus/machine-id 2>/dev/null)',
+    'uid=$(/usr/bin/id -u 2>/dev/null) || { echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }',
+    'resolved=$(/usr/bin/readlink -f -- "$PIN_CWD" 2>/dev/null) || { echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }',
+    'inode=$(/usr/bin/stat -c %i -- "$resolved" 2>/dev/null) || { echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }',
     `echo "${SSH_REMOTE_LIVENESS_MACHINE}$machine"`,
     `echo "${SSH_REMOTE_LIVENESS_RESOLVED}$resolved"`,
     `echo "${SSH_REMOTE_LIVENESS_INODE}$inode"`,
     "seen=0",
-    'for p in /proc/[0-9]*; do own=$(stat -c %u "$p" 2>/dev/null) || continue; [ "$own" = "$uid" ] || continue',
-    'c=$(readlink "$p/cwd" 2>/dev/null) || { if [ -n "$(tr -d "\\0" < "$p/cmdline" 2>/dev/null)" ]; then echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; fi; continue; }; seen=$((seen+1))',
-    `case "$c" in "$cwd"|"$cwd"/*|"$resolved"|"$resolved"/*) echo ${SSH_REMOTE_LIVENESS_ALIVE}; exit 0;; esac`,
+    'for p in /proc/[0-9]*; do [ -r "$p/environ" ] && /bin/grep -aq "$PIN_PROBE_ID" "$p/environ" 2>/dev/null && continue',
+    'own=$(/usr/bin/stat -c %u "$p" 2>/dev/null) || continue; [ "$own" = "$uid" ] || continue',
+    'cmd=$(/bin/cat "$p/cmdline" 2>/dev/null)',
+    'case "$cmd" in *"$PIN_CWD"*) echo ' + SSH_REMOTE_LIVENESS_ALIVE + '; exit 0;; esac',
+    'c=$(/usr/bin/readlink "$p/cwd" 2>/dev/null) || { if [ -n "$(/usr/bin/tr -d "\\0" < "$p/cmdline" 2>/dev/null)" ]; then echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; fi; continue; }; seen=$((seen+1))',
+    'case "$c" in "$PIN_CWD"|"$PIN_CWD"/*|"$resolved"|"$resolved"/*) echo ' + SSH_REMOTE_LIVENESS_ALIVE + '; exit 0;; esac',
     "done",
-    `if [ "$seen" -eq 0 ]; then echo ${SSH_REMOTE_LIVENESS_UNREADABLE}; exit 0; fi`,
-    `echo ${SSH_REMOTE_LIVENESS_ABSENT}`,
+    'if [ "$seen" -eq 0 ]; then echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; fi',
+    'echo ' + SSH_REMOTE_LIVENESS_ABSENT,
   ].join("; ");
 }
 
@@ -70,15 +73,13 @@ export function parseRemoteLivenessOutput(stdout: string): ParsedLivenessScan {
     return machineId && cwdResolved && cwdInode ? { machineId, cwdResolved, cwdInode } : null;
   })();
   const resolved = observed?.cwdResolved ?? null;
+  const identityPrefixes = [SSH_REMOTE_LIVENESS_MACHINE, SSH_REMOTE_LIVENESS_RESOLVED, SSH_REMOTE_LIVENESS_INODE];
   const known = new Set<string>([
     SSH_REMOTE_LIVENESS_ALIVE, SSH_REMOTE_LIVENESS_ABSENT, SSH_REMOTE_LIVENESS_UNREADABLE,
   ]);
-  const markers = lines.filter(line => line.startsWith("PAPERCLIP_REMOTE_") &&
-    ![SSH_REMOTE_LIVENESS_MACHINE, SSH_REMOTE_LIVENESS_RESOLVED, SSH_REMOTE_LIVENESS_INODE].some(prefix => line.startsWith(prefix)));
+  const markers = lines.filter(line => line.startsWith("PAPERCLIP_REMOTE_") && !identityPrefixes.some(prefix => line.startsWith(prefix)));
   // Any unexpected line means the output is not the script's own: it is never readable evidence.
-  const hasUnexpected = lines.some(line =>
-    ![SSH_REMOTE_LIVENESS_MACHINE, SSH_REMOTE_LIVENESS_RESOLVED, SSH_REMOTE_LIVENESS_INODE].some(prefix => line.startsWith(prefix)) &&
-    !known.has(line));
+  const hasUnexpected = lines.some(line => !identityPrefixes.some(prefix => line.startsWith(prefix)) && !known.has(line));
   if (hasUnexpected) return { result: "unreadable", resolved, observed };
   if (markers.includes(SSH_REMOTE_LIVENESS_ALIVE)) return { result: "alive", resolved, observed };
   if (markers.includes(SSH_REMOTE_LIVENESS_UNREADABLE)) return { result: "unreadable", resolved, observed };
@@ -101,11 +102,17 @@ export function classifyRemoteLivenessError(error: unknown): SshRemoteLiveness {
   return "unreadable";
 }
 
+export function newProbeMarker(): string {
+  return Math.random().toString(36).slice(2) + Date.now().toString(36);
+}
+
 export async function probeSshRemoteExecution(
   config: SshConnectionConfig, remoteCwd: string, timeoutMs = 10_000,
 ): Promise<SshRemoteLivenessProbe & { observed: ObservedRemoteIdentity | null }> {
   try {
-    const result = await runSshCommand(config, remoteLivenessCommand(remoteCwd), { timeoutMs, maxBuffer: 64 * 1024 });
+    const result = await runSshCommandIsolated(config, remoteLivenessCommand(), {
+      timeoutMs, maxBuffer: 64 * 1024, env: { PIN_CWD: remoteCwd, PIN_PROBE_ID: newProbeMarker() },
+    });
     return parseRemoteLivenessOutput(result.stdout);
   } catch (error) {
     return { result: classifyRemoteLivenessError(error), resolved: null, observed: null };
@@ -114,9 +121,10 @@ export async function probeSshRemoteExecution(
 
 /** Probe the liveness of the remote command of a released workspace lease against the identity
  * pinned at acquisition. The probe proves something only when the environment still resolves to
- * the lease's exact endpoint, the host key still matches the pin, and the observed machine id,
+ * the lease's exact endpoint, the host-key set still equals the pin, and the observed machine id,
  * workspace resolution and inode all equal the pin; anything else is `unreadable`, never stopped.
- * Any resolution failure (an offline Tailscale peer, a deleted environment) is unreadable too. */
+ * A host that is genuinely GONE returns `host_absent` before identity verification (there is no
+ * identity left to observe); that is the only path that can ever carry an acceptance. */
 export async function probeLeaseRemoteLiveness(
   db: Db,
   lease: { environmentId: string | null; companyId: string; metadata: Record<string, unknown> | null },
@@ -134,9 +142,10 @@ export async function probeLeaseRemoteLiveness(
         parsed.config.username !== lease.metadata?.username) return { result: "unreadable", resolved: null };
     if (parsed.config.strictHostKeyChecking !== true) return { result: "unreadable", resolved: null };
     const fingerprints = hostKeyFingerprints(parsed.config.knownHosts, parsed.config.host, parsed.config.port);
-    // ONE round trip: the scan command also reports the machine id, resolution and inode, and the
-    // verdict counts only when everything equals the pin.
+    // ONE round trip: the scan command also reports the identity, and the verdict counts only
+    // when everything equals the pin.
     const scan = await probeSshRemoteExecution(parsed.config, pin.cwdResolved, timeoutMs);
+    if (scan.result === "host_absent") return { result: "host_absent", resolved: null };
     if (verifyRemoteIdentityPin(pin, scan.observed, fingerprints) !== "ok") return { result: "unreadable", resolved: null };
     return { result: scan.result, resolved: scan.resolved };
   } catch {

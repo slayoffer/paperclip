@@ -198,25 +198,29 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
   });
 
   it("stops a cancelled run whose only lease is a released SSH workspace lease", async () => {
-    // SYNA-6309: an SSH workspace lease runs no execution process, so its recorded release with
-    // successful cleanup is its termination record; no provider-execution receipt can exist.
+    // SYNA-6309 rev 5: a released workspace lease is settled by the liveness probe against the
+    // lease's pinned identity; here the probe is injected as finding no remote process.
     const { agent, run } = await fixture();
     await db.insert(environmentLeases).values({ companyId: run.companyId, heartbeatRunId: run.id,
       provider: "ssh", providerLeaseId: "workspace-lease-1", status: "released", releasedAt: new Date(0),
       cleanupStatus: "success",
       metadata: { driver: "ssh", host: "192.168.1.87", port: 22, remoteCwd: "/home/slayo/paperclip-work",
         workspaceRealization: { createdAt: "2000-01-01T00:00:00Z" } } });
-    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(true);
+    expect(await agentExecutionsHaveStopped(db, [agent.id], {
+      probeRemote: async () => ({ result: "stopped", resolved: null }),
+    })).toBe(true);
   });
 
   it("stops a cancelled run whose workspace lease was released without a cleanup status", async () => {
     // The SSH driver releases without a cleanup status (releaseRunLease passes none); requiring one
-    // would keep normal releases blocked, which is the defect this exemption closes.
+    // would keep normal releases blocked. The probe decides, not the cleanup status.
     const { agent, run } = await fixture();
     await db.insert(environmentLeases).values({ companyId: run.companyId, heartbeatRunId: run.id,
       provider: "ssh", providerLeaseId: "workspace-lease-3", status: "released", releasedAt: new Date(0),
       cleanupStatus: null, metadata: { driver: "ssh", workspaceRealization: {} } });
-    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(true);
+    expect(await agentExecutionsHaveStopped(db, [agent.id], {
+      probeRemote: async () => ({ result: "stopped", resolved: null }),
+    })).toBe(true);
   });
 
   it("a workspace release never masks a run with execution evidence", async () => {
