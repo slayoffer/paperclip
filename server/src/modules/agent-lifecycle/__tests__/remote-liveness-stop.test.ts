@@ -64,25 +64,6 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
       .toBe("remote_stop_unconfirmed");
   });
 
-  it("distinguishes an absent host and releases it only with a signed acceptance", async () => {
-    const { agent, run, lease } = await workspaceLeaseRun({ driver: "ssh", workspaceRealization: {}, host: "gone.example", port: 22 });
-    const probe = { probeRemote: async () => ({ result: "host_absent" as const, resolved: null }) };
-    expect(await agentExecutionStopBlocker(db, [agent.id], probe)).toBe("remote_stop_unconfirmed:host_absent");
-    const acceptance = { version: 1, leaseId: lease.id, runId: run.id, host: "gone.example",
-      port: 22, evidence: "ENOTFOUND gone.example; last seen 2026-12-01", date: "2026-12-12",
-      operator: "coordinator message #1" };
-    // Re-read the row: the first check persisted its host_absent outcome on the lease, and the
-    // acceptance is added beside that evidence, never over it.
-    const [fresh] = await db.select().from(environmentLeases).where(eq(environmentLeases.id, lease.id));
-    expect(fresh!.metadata?.remoteLiveness).toMatchObject({ result: "host_absent", host: "gone.example" });
-    await db.update(environmentLeases).set({ metadata: { ...fresh!.metadata, remoteStopHostAbsentAcceptance: acceptance } })
-      .where(eq(environmentLeases.id, lease.id));
-    // The recorded absence plus the signed acceptance settles the row with no second probe.
-    expect(await agentExecutionsHaveStopped(db, [agent.id], {
-      probeRemote: async () => { throw new Error("accepted row must not probe again"); },
-    })).toBe(true);
-  });
-
   it("refuses after the probe budget is spent", async () => {
     // Six runs in the class on one agent: five probes run, the sixth is refused, never passed.
     const { agent, run } = await workspaceLeaseRun();

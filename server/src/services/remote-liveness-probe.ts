@@ -8,10 +8,11 @@ import {
 } from "./remote-identity-pin.js";
 
 /** The liveness of a remote command the local client no longer watches (SYNA-6309).
- * `stopped` is the only passing result, and it requires the pin to verify; `host_absent` is
- * distinct from `unreadable` (a host that merely stopped answering is NOT absent).
- * See docs/design/remote-execution-stop-proof.md (rev 5). */
-export type SshRemoteLiveness = "stopped" | "alive" | "unreadable" | "host_absent";
+ * `stopped` is the only passing result, and it requires the pin to verify. There is no
+ * `host_absent`: ssh exit 255 is also a remote command's own exit status, so "gone" cannot be
+ * established by the probe — a vanished host is `unreadable`, and its row goes through the
+ * operator lease reset. See docs/design/remote-execution-stop-proof.md (rev 5). */
+export type SshRemoteLiveness = "stopped" | "alive" | "unreadable";
 
 export type SshRemoteLivenessProbe = { result: SshRemoteLiveness; resolved: string | null };
 
@@ -50,10 +51,13 @@ export function remoteLivenessCommand(): string {
     // argument loop reads a temp file so it runs in this shell (no pipe subshell).
     'argf=$(/usr/bin/mktemp 2>/dev/null) || { echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }',
     'matched=0',
-    '/usr/bin/tr "\\000" "\\n" < "$p/cmdline" > "$argf" 2>/dev/null',
-    'while IFS= read -r a; do case "$a" in "$PIN_CWD"|"$PIN_CWD_SUB"*) matched=1;; esac; done < "$argf"',
+    // The raw cmdline keeps its NUL record separators, so a newline inside an argument cannot
+    // split it into a false match; grep -z reads NUL-delimited records. A failed copy is
+    // unreadable, never a silent miss.
+    '/bin/cat "$p/cmdline" > "$argf" 2>/dev/null || { /bin/rm -f "$argf"; echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }',
+    '/bin/grep -zFxq -- "$PIN_CWD" "$argf" 2>/dev/null && { /bin/rm -f "$argf"; echo ' + SSH_REMOTE_LIVENESS_ALIVE + '; exit 0; }',
+    '/bin/grep -zFq -- "$PIN_CWD_SUB" "$argf" 2>/dev/null && { /bin/rm -f "$argf"; echo ' + SSH_REMOTE_LIVENESS_ALIVE + '; exit 0; }',
     '/bin/rm -f "$argf"',
-    '[ "$matched" = 1 ] && { echo ' + SSH_REMOTE_LIVENESS_ALIVE + '; exit 0; }',
     'c=$(/usr/bin/readlink "$p/cwd" 2>/dev/null) || { if [ -n "$(/usr/bin/tr -d "\\000" < "$p/cmdline" 2>/dev/null)" ]; then echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; fi; continue; }; seen=$((seen+1))',
     'case "$c" in "$PIN_CWD"|"$PIN_CWD"/*|"$resolved"|"$resolved"/*) echo ' + SSH_REMOTE_LIVENESS_ALIVE + '; exit 0;; esac',
     "done",
@@ -99,18 +103,11 @@ export function classifyRemoteLivenessOutput(stdout: string): SshRemoteLiveness 
   return parseRemoteLivenessOutput(stdout).result;
 }
 
-/** A vanished route or name is `host_absent`; a resolver saying it failed temporarily is not
- * absence (`unreadable`), and neither is any other failure. */
+/** Every SSH failure is `unreadable`. A vanished host is NOT distinguishable from a live one by
+ * ssh exit 255 (a remote command can exit 255 too), so absence is never asserted by the probe. */
 export function classifyRemoteLivenessError(error: unknown): SshRemoteLiveness {
   const shaped = error as { killed?: unknown; code?: unknown; stderr?: unknown; message?: unknown } | null;
   if (shaped?.killed === true) return "unreadable";
-  const text = `${typeof shaped?.stderr === "string" ? shaped.stderr : ""}\n${error instanceof Error ? error.message : typeof shaped?.message === "string" ? shaped.message : ""}`;
-  if (/Temporary failure in name resolution|Try again/i.test(text)) return "unreadable";
-  // host_absent needs BOTH the SSH client's own exit code (255: no command ever ran) and the
-  // client's anchored diagnosis: any remote command's stderr could carry the same words.
-  const clientFailure = shaped?.code === 255;
-  if (clientFailure && /^ssh: Could not resolve hostname .*: Name or service not known/m.test(text)) return "host_absent";
-  if (clientFailure && /^ssh: connect to host .*: No route to host/m.test(text)) return "host_absent";
   return "unreadable";
 }
 
@@ -135,9 +132,7 @@ export async function probeSshRemoteExecution(
 /** Probe the liveness of the remote command of a released workspace lease against the identity
  * pinned at acquisition. The probe proves something only when the environment still resolves to
  * the lease's exact endpoint, the host-key set still equals the pin, and the observed machine id,
- * workspace resolution and inode all equal the pin; anything else is `unreadable`, never stopped.
- * A host that is genuinely GONE returns `host_absent` before identity verification (there is no
- * identity left to observe); that is the only path that can ever carry an acceptance. */
+ * workspace resolution and inode all equal the pin; anything else is `unreadable`, never stopped. */
 export async function probeLeaseRemoteLiveness(
   db: Db,
   lease: { environmentId: string | null; companyId: string; metadata: Record<string, unknown> | null },
@@ -158,7 +153,6 @@ export async function probeLeaseRemoteLiveness(
     // ONE round trip: the scan command also reports the identity, and the verdict counts only
     // when everything equals the pin.
     const scan = await probeSshRemoteExecution(parsed.config, pin.cwdResolved, timeoutMs);
-    if (scan.result === "host_absent") return { result: "host_absent", resolved: null };
     if (verifyRemoteIdentityPin(pin, scan.observed, fingerprints) !== "ok") return { result: "unreadable", resolved: null };
     return { result: scan.result, resolved: scan.resolved };
   } catch {

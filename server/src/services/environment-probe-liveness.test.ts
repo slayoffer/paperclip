@@ -21,16 +21,12 @@ describe("remote liveness probe classification", () => {
   });
 
   it("keeps a temporary resolver failure out of the absent class", () => {
+    // Absence is never asserted: ssh exit 255 is indistinguishable from a remote command that
+    // exited 255, so every SSH failure is unreadable.
     const dns = Object.assign(new Error("Command failed"), { code: 255, stderr: "ssh: Could not resolve hostname gone: Name or service not known" });
-    expect(classifyRemoteLivenessError(dns)).toBe("host_absent");
+    expect(classifyRemoteLivenessError(dns)).toBe("unreadable");
     const route = Object.assign(new Error("Command failed"), { code: 255, stderr: "ssh: connect to host 10.0.0.9 port 22: No route to host" });
-    expect(classifyRemoteLivenessError(route)).toBe("host_absent");
-    // The same words without the client's own exit code (a remote command's stderr) are never
-    // host absence.
-    const remoteEcho = Object.assign(new Error("Command failed"), { code: 1, stderr: "ssh: connect to host 10.0.0.9 port 22: No route to host" });
-    expect(classifyRemoteLivenessError(remoteEcho)).toBe("unreadable");
-    const noRouteCode = Object.assign(new Error("Command failed"), { stderr: "ssh: connect to host 10.0.0.9 port 22: No route to host" });
-    expect(classifyRemoteLivenessError(noRouteCode)).toBe("unreadable");
+    expect(classifyRemoteLivenessError(route)).toBe("unreadable");
     const transient = Object.assign(new Error("Command failed"),
       { stderr: "ssh: Could not resolve hostname box: Temporary failure in name resolution" });
     expect(classifyRemoteLivenessError(transient)).toBe("unreadable");
@@ -53,11 +49,11 @@ describe("remote liveness probe classification", () => {
     expect(command).toContain('$PIN_CWD');
     expect(command).not.toContain("/srv/");
     expect(command).toContain('grep -aq "$PIN_PROBE_ID"');
-    // Token-exact cmdline matching: an argument must equal the pinned path or be a child of it,
-    // so a sibling like /srv/work-old never counts as /srv/work.
-    expect(command).toContain('case "$a" in "$PIN_CWD"|"$PIN_CWD_SUB"*)');
-    // The NUL delimiter travels as the tr escape \000 (a literal NUL would be dropped in transit).
-    expect(command).toContain('tr "\\000" "\\n"');
+    // NUL-record matching: an argument must equal the pinned path or contain the child prefix,
+    // and a failed copy of the cmdline is unreadable.
+    expect(command).toContain('grep -zFxq -- "$PIN_CWD"');
+    expect(command).toContain('grep -zFq -- "$PIN_CWD_SUB"');
+    expect(command).toContain('/bin/cat "$p/cmdline" > "$argf"');
     expect(command).toContain('case "$c" in "$PIN_CWD"|"$PIN_CWD"/*|"$resolved"|"$resolved"/*)');
     // An empty scan is unreadable, never absent; a kernel thread's empty cmdline is read as
     // CONTENT (proc files always report size 0, so a size test is blind).

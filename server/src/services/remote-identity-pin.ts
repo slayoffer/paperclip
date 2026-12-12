@@ -10,8 +10,6 @@ export type RemoteIdentityPin = {
   port: number;
   username: string;
   hostKeySha256s: string[];
-  /** A pin written by a pre-set head with one stored fingerprint (inclusion semantics). */
-  legacy?: boolean;
   machineId: string;
   cwdResolved: string;
   cwdInode: string;
@@ -30,9 +28,9 @@ export function readRemoteIdentityPin(metadata: Record<string, unknown> | null |
   const raw = metadata?.remoteIdentityPin as Record<string, unknown> | undefined;
   if (!raw || raw.version !== 1) return null;
   // Legacy v1 heads stored a single fingerprint; read it as a one-entry set.
-  const legacy = !Array.isArray(raw.hostKeySha256s) && typeof raw.hostKeySha256 === "string";
-  const pin = { ...raw, ...(legacy ? { legacy: true } : {}), hostKeySha256s: Array.isArray(raw.hostKeySha256s)
-    ? raw.hostKeySha256s : typeof raw.hostKeySha256 === "string" ? [raw.hostKeySha256] : undefined } as Partial<RemoteIdentityPin>;
+  // Only the set shape is a pin: a single-fingerprint record cannot prove the exact trusted set,
+  // so a lease carrying one is treated as unpinned (refusal, never a pass).
+  const pin = raw as Partial<RemoteIdentityPin>;
   const complete = typeof pin.host === "string" && pin.host.length > 0 &&
     typeof pin.port === "number" && Number.isInteger(pin.port) &&
     typeof pin.username === "string" && pin.username.length > 0 &&
@@ -48,8 +46,9 @@ export function readRemoteIdentityPin(metadata: Record<string, unknown> | null |
 /** The fingerprints of the host-key lines a known-hosts text provides for this endpoint. */
 export function hostKeyFingerprints(knownHosts: string | null, host: string, port: number): string[] {
   if (!knownHosts) return [];
-  // OpenSSH matches a bare name entry only for the default port; any other port needs [host]:port.
-  const names = new Set<string>([`[${host}]:${port}`, ...(port === 22 ? [host] : [])]);
+  // Exactly the name OpenSSH matches with: the bare host for port 22, [host]:port otherwise. A
+  // bracketed :22 entry never matches OpenSSH on port 22, and neither does its negation.
+  const names = new Set<string>([port === 22 ? host : `[${host}]:${port}`]);
   // OpenSSH also accepts wildcard patterns, so their keys are part of what the endpoint may
   // authenticate with and must be pinned too.
   const singlePattern = (pattern: string): boolean => {
@@ -142,11 +141,7 @@ export function verifyRemoteIdentityPin(
   // Exact set equality: a list that gains or loses a trusted key no longer describes the same
   // endpoint (a replacement host with an added key must never pass).
   const current = [...currentHostKeyFingerprints].sort();
-  if (pin.legacy) {
-    // A pre-set head stored only the first fingerprint; the same configuration may hold several
-    // keys, so a legacy pin asks only that its fingerprint is still among them.
-    if (!pin.hostKeySha256s.every(entry => current.includes(entry))) return "host_key_mismatch";
-  } else if (current.length !== pin.hostKeySha256s.length ||
+  if (current.length !== pin.hostKeySha256s.length ||
       current.some((entry, index) => entry !== pin.hostKeySha256s[index])) {
     return "host_key_mismatch";
   }

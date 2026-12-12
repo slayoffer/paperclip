@@ -20,12 +20,9 @@ describe("remote identity pin (SYNA-6309 rev 5)", () => {
     expect(readRemoteIdentityPin(null)).toBeNull();
   });
 
-  it("reads a legacy single-fingerprint pin as a one-entry set", () => {
+  it("treats a single-fingerprint record as unpinned, never as a pass", () => {
     const { hostKeySha256s: _set, ...rest } = PIN;
-    const legacy = { ...rest, hostKeySha256: "SHA256:pinnedKey" };
-    expect(readRemoteIdentityPin({ remoteIdentityPin: legacy })).toMatchObject({
-      hostKeySha256s: ["SHA256:pinnedKey"], machineId: "machine-a",
-    });
+    expect(readRemoteIdentityPin({ remoteIdentityPin: { ...rest, hostKeySha256: "SHA256:pinnedKey" } })).toBeNull();
   });
 
   it("counts a wildcard known-hosts entry as part of the endpoint's trusted set", () => {
@@ -38,12 +35,13 @@ describe("remote identity pin (SYNA-6309 rev 5)", () => {
     expect(hostKeyFingerprints(negated, "good.example.com", 22)).toHaveLength(1);
   });
 
-  it("keeps inclusion semantics for a legacy pin", () => {
-    const { hostKeySha256s: _set, ...rest } = PIN;
-    const legacy = readRemoteIdentityPin({ remoteIdentityPin: { ...rest, hostKeySha256: "SHA256:pinnedKey" } });
-    const observed = { machineId: PIN.machineId, cwdResolved: PIN.cwdResolved, cwdInode: PIN.cwdInode };
-    expect(verifyRemoteIdentityPin(legacy, observed, ["SHA256:otherKey", "SHA256:pinnedKey"])).toBe("ok");
-    expect(verifyRemoteIdentityPin(legacy, observed, ["SHA256:otherKey"])).toBe("host_key_mismatch");
+  it("matches the exact OpenSSH name per port, including negations", () => {
+    const blob = "AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBlobForTests000000000000000";
+    // On port 22 OpenSSH matches the BARE hostname, so a bracketed negation never excludes it.
+    const bracketedNegation = `![box.example.com]:22,*.example.com ssh-ed25519 ${blob}`;
+    expect(hostKeyFingerprints(bracketedNegation, "box.example.com", 22)).toHaveLength(1);
+    // On any other port the bracketed name is what OpenSSH matches.
+    expect(hostKeyFingerprints(bracketedNegation, "box.example.com", 2200)).toHaveLength(0);
   });
 
   it("reads the fingerprint of the known-hosts entry for the endpoint", () => {
