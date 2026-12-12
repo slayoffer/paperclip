@@ -2,10 +2,11 @@ import { readProcessStartedAt } from "./hot-restart.js";
 import { readLeaseReleaseDeferral } from "./environment-lease-release-deferral.js";
 import { runUsedConversationAdapter, type HeartbeatRunStopEvidence } from "./conversation-continuation.js";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
+import { environmentLeases, heartbeatRunEvents, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
 import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
 import { hasRemoteTerminationReceipt, hasWorkspaceLeaseRelease } from "./remote-execution-termination.js";
 import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
+import { executionStartedEventPredicate } from "./pre-dispatch-execution-evidence.js";
 import { readPreDispatchRefusal } from "../modules/run-dispatch/domain/pre-dispatch-refusal.js";
 
 /**
@@ -81,6 +82,11 @@ export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Pro
   if (leases.some(lease => (!lease.releasedAt && !(lease.status === "retained" && lease.cleanupStatus === "success")) || lease.status === "pending_cleanup" || lease.cleanupStatus === "failed")) return "environment_lease_unreleased";
   const coordinators = await db.select().from(nativeRunFinalizations)
     .where(inArray(nativeRunFinalizations.runId, runIds));
+  // The runs' own journal, read once: any execution-start event means the run reached a provider, so
+  // its released workspace lease cannot vouch for a remote command's end (review round 2 on SYNA-6309).
+  const startedRows = await db.select({ runId: heartbeatRunEvents.runId }).from(heartbeatRunEvents)
+    .where(and(inArray(heartbeatRunEvents.runId, runIds), executionStartedEventPredicate()));
+  const executionStartedIds = new Set(startedRows.map(row => row.runId));
   const now = new Date();
   const abandoned = coordinators.filter(row => row.leaseOwner);
   if (abandoned.some(row => !row.leaseExpiresAt || row.leaseExpiresAt > now || row.resultId ||
@@ -99,9 +105,19 @@ export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Pro
     if (!["succeeded", "failed", "cancelled", "timed_out", "interrupted"].includes(run.status)) return "run_not_terminal";
     if (run.controllerLeaseExpiresAt && run.controllerLeaseExpiresAt > new Date()) return "run_controller_lease_held";
     const runLeases = leases.filter(lease => lease.heartbeatRunId === run.id);
-    // Process evidence comes first, remote lease or not: a recorded live process or group always
-    // blocks, so a workspace release can never mask an execution that is still running (review
-    // finding on the first head of this change).
+    if (runLeases.some(lease => lease.provider && lease.provider !== "local")) {
+      // A provider lease's workspace may host a remote command, and the lease release alone cannot
+      // prove that command ended: a killed local ssh client leaves the remote process running. So a
+      // released SSH workspace lease is accepted only when the run's own journal holds NO
+      // execution-start evidence (no adapter.invoke, session or provider event): the run never reached
+      // a provider, so nothing can be running there. Execution leases keep the receipt requirement
+      // (SYNA-6309: 35 workspace leases blocked two agents forever).
+      if (run.status === "cancelled" && !runLeases.every(lease => hasRemoteTerminationReceipt(lease) ||
+          (hasWorkspaceLeaseRelease(lease) && !executionStartedIds.has(run.id)))) return "remote_stop_unconfirmed";
+      continue;
+    }
+    // Process evidence applies to runs without a provider lease: a sandbox PID lives in another
+    // process namespace, so checking it here would read an unrelated local process.
     let processAlive = Boolean(run.processPid && !absent(run.processPid));
     let groupAlive = Boolean(run.processGroupId && !absent(-run.processGroupId));
     if (processAlive && run.processStartedAt) {
@@ -112,14 +128,6 @@ export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Pro
       }
     }
     if (processAlive || groupAlive) return "run_process_alive";
-    if (runLeases.some(lease => lease.provider && lease.provider !== "local")) {
-      // An SSH workspace lease has no execution process, so its recorded release is its termination
-      // record; the receipt requirement stays for execution leases (SYNA-6309: 35 workspace leases
-      // blocked two agents forever).
-      if (run.status === "cancelled" && !runLeases.every(lease =>
-          hasRemoteTerminationReceipt(lease) || hasWorkspaceLeaseRelease(lease))) return "remote_stop_unconfirmed";
-      continue;
-    }
     if (run.status !== "cancelled" || !run.startedAt) continue;
     if (run.runtimeMode === "native" && !run.processPid && !run.processGroupId &&
         !await hasNativeLocalProcessStop(db, run.companyId, run.id) &&

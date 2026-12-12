@@ -219,15 +219,15 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(true);
   });
 
-  it("a workspace release never masks a recorded live process", async () => {
-    // Process evidence is checked before the lease clause, so a released workspace lease cannot make
-    // an execution that is still running count as stopped.
+  it("a workspace release never masks a run with execution evidence", async () => {
+    // The release proves the WORKSPACE was released, never that a remote command ended: a run whose
+    // own journal carries an execution-start event keeps its proof.
     const { agent, run } = await fixture();
     await db.insert(environmentLeases).values({ companyId: run.companyId, heartbeatRunId: run.id,
       provider: "ssh", providerLeaseId: "workspace-lease-4", status: "released", releasedAt: new Date(0),
       metadata: { driver: "ssh", workspaceRealization: {} } });
-    await db.update(heartbeatRuns).set({ processPid: process.pid, processGroupId: process.pid })
-      .where(eq(heartbeatRuns.id, run.id));
+    await db.insert(heartbeatRunEvents).values({ companyId: run.companyId, agentId: agent.id, runId: run.id,
+      seq: 1, eventType: "adapter.invoke" });
     expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
   });
 
