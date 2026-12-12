@@ -1,7 +1,8 @@
 import { and, desc, eq } from "drizzle-orm";
 import { environmentLeases, type Db } from "@paperclipai/db";
-import { retiredReusableLeasePredecessors } from "./environment-lease-handoff.js";
-import { environmentService } from "./environments.js";
+import { preserveReusableLeaseHandoff, retiredReusableLeasePredecessors } from "./environment-lease-handoff.js";
+import { notifyEnvironmentCleanup } from "./environment-cleanup-notifications.js";
+import { withoutCleanupVerification } from "./cleanup-verification-proof.js";
 
 type Lease = typeof environmentLeases.$inferSelect;
 
@@ -60,19 +61,35 @@ export function hasWorkspaceLeaseRelease(lease: ReceiptLease): boolean {
     isWorkspaceLease(lease));
 }
 
+/** A locked merge of one metadata patch onto the lease: it re-reads under FOR UPDATE, so a
+ * concurrent evidence write can never be erased by a snapshot taken before it (review round 2,
+ * finding 6). Same side effects as the environments service update. */
+async function mergeLeaseMetadata(db: Db, leaseId: string, patch: Record<string, unknown>): Promise<boolean> {
+  const merged = await db.transaction(async tx => {
+    const [lease] = await tx.select({ companyId: environmentLeases.companyId, heartbeatRunId: environmentLeases.heartbeatRunId, metadata: environmentLeases.metadata })
+      .from(environmentLeases).where(eq(environmentLeases.id, leaseId)).for("update");
+    if (!lease) return null;
+    await notifyEnvironmentCleanup(tx, { companyId: lease.companyId, runId: lease.heartbeatRunId ?? undefined, leaseId });
+    return tx.update(environmentLeases).set({
+      metadata: preserveReusableLeaseHandoff(lease.metadata, withoutCleanupVerification({ ...(lease.metadata ?? {}), ...patch })),
+      lastUsedAt: new Date(), updatedAt: new Date(),
+    }).where(eq(environmentLeases.id, leaseId)).returning({ id: environmentLeases.id }).then(rows => rows[0] ?? null);
+  });
+  return Boolean(merged);
+}
+
 /** Write the bound stop receipt onto the lease. Only the party that observed the remote command
  * end writes it: the SSH adapter on an observed exit, or the liveness probe when it found no
  * remote process. See docs/design/remote-execution-stop-proof.md. */
 export async function recordRemoteStopReceipt(
-  db: Db, lease: Lease, source: "observed-exit" | "probe",
+  db: Db, lease: Lease, source: "observed-exit" | "probe", resolvedPath?: string,
 ): Promise<boolean> {
   if (hasBoundRemoteStopReceipt(lease)) return true;
   const termination = remoteTerminationReceipt(lease, { providerLeaseId: lease.providerLeaseId, state: "stopped" });
   if (!termination) return false;
-  const updated = await environmentService(db).updateLeaseMetadata(lease.id, {
-    ...(lease.metadata ?? {}), remoteExecutionTermination: { ...termination, source },
-  });
-  return Boolean(updated);
+  return await mergeLeaseMetadata(db, lease.id, { remoteExecutionTermination: {
+    ...termination, source, ...(resolvedPath ? { resolvedPath } : {}),
+  } });
 }
 
 /** The run adapter observed the remote command's exit, so every workspace lease of the run that
@@ -94,11 +111,12 @@ export async function recordObservedRemoteExitForRun(
 
 /** The persisted outcome of the liveness probe for this lease (evidence for the acceptance). */
 export function readRemoteLivenessResult(lease: Pick<ReceiptLease, "metadata">): {
-  result: string; at: string; host: unknown;
+  result: string; at: string; host: unknown; port: unknown; resolved: string | null;
 } | null {
   const observed = lease.metadata?.remoteLiveness as Record<string, unknown> | undefined;
   if (!observed || typeof observed.result !== "string" || typeof observed.at !== "string") return null;
-  return { result: observed.result, at: observed.at, host: observed.host };
+  return { result: observed.result, at: observed.at, host: observed.host, port: observed.port,
+    resolved: typeof observed.resolved === "string" ? observed.resolved : null };
 }
 
 /** Coordinator-signed acceptance for a row whose host is ABSENT (route or DNS gone), never merely
@@ -111,21 +129,21 @@ export function hasHostAbsentAcceptance(lease: ReceiptLease): boolean {
     record.runId === lease.heartbeatRunId && record.host === lease.metadata?.host &&
     record.port === lease.metadata?.port && typeof record.port === "number" &&
     typeof record.evidence === "string" && record.evidence.trim().length >= 10 &&
-    typeof record.date === "string" && /^\d{4}-\d{2}-\d{2}/.test(record.date) &&
+    typeof record.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(record.date) &&
+    !Number.isNaN(Date.parse(record.date)) &&
     typeof record.operator === "string" && record.operator.trim().length > 0 &&
-    observed?.result === "host_absent" && observed.host === lease.metadata?.host);
+    observed?.result === "host_absent" && observed.host === lease.metadata?.host &&
+    observed.port === lease.metadata?.port);
 }
 
 /** Persist a probe outcome on the lease, so a later check reads it instead of probing again. */
 export async function recordRemoteLivenessResult(
-  db: Db, lease: Lease, result: "host_absent" | "stopped",
+  db: Db, lease: Lease, result: "host_absent" | "stopped", resolvedPath?: string,
 ): Promise<boolean> {
-  const updated = await environmentService(db).updateLeaseMetadata(lease.id, {
-    ...(lease.metadata ?? {}),
+  return await mergeLeaseMetadata(db, lease.id, {
     remoteLiveness: { result, at: new Date().toISOString(), host: lease.metadata?.host,
-      port: lease.metadata?.port },
+      port: lease.metadata?.port, ...(resolvedPath ? { resolved: resolvedPath } : {}) },
   });
-  return Boolean(updated);
 }
 
 /** The lease was released with successful cleanup and its bound stop receipt.

@@ -5,7 +5,7 @@ import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { environmentLeases, heartbeatRunEvents, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
 import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
 import { hasBoundRemoteStopReceipt, hasHostAbsentAcceptance, hasRemoteTerminationReceipt, hasWorkspaceLeaseRelease, isWorkspaceLease, readRemoteLivenessResult, recordRemoteLivenessResult, recordRemoteStopReceipt } from "./remote-execution-termination.js";
-import { probeLeaseRemoteLiveness, type SshRemoteLiveness } from "./remote-liveness-probe.js";
+import { probeLeaseRemoteLiveness, type SshRemoteLivenessProbe } from "./remote-liveness-probe.js";
 import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
 import { executionStartedEventPredicate } from "./pre-dispatch-execution-evidence.js";
 import { readPreDispatchRefusal } from "../modules/run-dispatch/domain/pre-dispatch-refusal.js";
@@ -69,7 +69,7 @@ export async function agentExecutionsHaveStopped(
 }
 
 /** Test seam for the c3 liveness probe; production uses the SSH probe the lease's environment resolves. */
-export type StopProofOptions = { probeRemote?: (lease: { id: string; environmentId: string | null; companyId: string; metadata: Record<string, unknown> | null }) => Promise<SshRemoteLiveness> };
+export type StopProofOptions = { probeRemote?: (lease: { id: string; environmentId: string | null; companyId: string; metadata: Record<string, unknown> | null }) => Promise<SshRemoteLivenessProbe> };
 
 /** A check never runs more than this many liveness probes (each is one SSH round trip with a
  * 10 s timeout); over budget the cure is a refusal, never a pass. */
@@ -141,22 +141,22 @@ export async function agentExecutionStopBlocker(
           if (readRemoteLivenessResult(lease)?.result === "host_absent" && hasHostAbsentAcceptance(lease)) continue;
           if (probeBudget.remaining <= 0) return "remote_stop_unconfirmed";
           probeBudget.remaining -= 1;
-          const liveness = await probeRemote(lease);
+          const { result: liveness, resolved } = await probeRemote(lease);
           if (liveness === "alive" || liveness === "unreadable") return "remote_stop_unconfirmed";
           if (liveness === "host_absent") {
             // A host that went away is distinct from one that stopped answering, and only a
             // coordinator-signed, evidence-backed acceptance releases the row. Record the outcome
-            // even when no acceptance exists, so the evidence and the short-circuit above persist.
-            const at = new Date().toISOString();
-            await recordRemoteLivenessResult(db, lease, "host_absent").catch(() => false);
-            const withOutcome = { ...lease, metadata: { ...(lease.metadata ?? {}),
-              remoteLiveness: { result: "host_absent", at, host: lease.metadata?.host, port: lease.metadata?.port } } };
-            if (!hasHostAbsentAcceptance(withOutcome)) return "remote_stop_unconfirmed:host_absent";
+            // even when no acceptance exists, so the evidence and the short-circuit above persist;
+            // an acceptance counts only against the STORED evidence, never an in-memory copy.
+            const stored = await recordRemoteLivenessResult(db, lease, "host_absent", resolved ?? undefined).catch(() => false);
+            if (!stored) return "remote_stop_unconfirmed:host_absent";
+            const [fresh] = await db.select().from(environmentLeases).where(eq(environmentLeases.id, lease.id));
+            if (!fresh || !hasHostAbsentAcceptance(fresh)) return "remote_stop_unconfirmed:host_absent";
             continue;
           }
           // The probe proved the remote command ended; persist the receipt so later checks read
           // it instead of probing again.
-          await recordRemoteStopReceipt(db, lease, "probe").catch(() => false);
+          await recordRemoteStopReceipt(db, lease, "probe", resolved ?? undefined).catch(() => false);
         }
       }
       continue;

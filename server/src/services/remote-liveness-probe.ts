@@ -8,24 +8,35 @@ import { environmentService } from "./environments.js";
  * that merely stopped answering is NOT absent). See docs/design/remote-execution-stop-proof.md. */
 export type SshRemoteLiveness = "stopped" | "alive" | "unreadable" | "host_absent";
 
+export type SshRemoteLivenessProbe = { result: SshRemoteLiveness; resolved: string | null };
+
 export const SSH_REMOTE_LIVENESS_ALIVE = "PAPERCLIP_REMOTE_ALIVE";
 export const SSH_REMOTE_LIVENESS_ABSENT = "PAPERCLIP_REMOTE_ABSENT";
 export const SSH_REMOTE_LIVENESS_UNREADABLE = "PAPERCLIP_REMOTE_UNREADABLE";
+export const SSH_REMOTE_LIVENESS_RESOLVED = "PAPERCLIP_REMOTE_RESOLVED=";
 
-/** One remote process-table scan keyed by the run's workspace directory. It reads each process's
- * cwd (not its cmdline), so the probe never matches itself, and compares against both the recorded
- * path and its resolved form, because /proc/<pid>/cwd reports the resolved path while a workspace
- * acquisition can record a symlink. Every unusable tool or empty scan is UNREADABLE, never ABSENT:
- * an empty result is evidence only when the scan itself worked. */
-export function remoteLivenessCommand(remoteCwd: string): string {
+/** One remote process-table scan keyed by the run's workspace directory. Only processes of the
+ * login user's own UID are relevant to the workspace, and a same-UID process whose cwd cannot be
+ * read makes the whole scan unreadable, so a partial read can never certify `stopped`. The
+ * recorded path and its resolution are compared (an acquisition can record a symlink), and a
+ * resolution that changed since the lease first recorded it is unreadable, never stopped. Every
+ * unusable tool or empty scan is UNREADABLE: an empty result is evidence only when the scan
+ * itself worked. */
+export function remoteLivenessCommand(remoteCwd: string, recordedResolution = ""): string {
   const cwd = shellQuote(remoteCwd);
+  const recorded = shellQuote(recordedResolution);
   return [
     `if [ ! -d /proc/self ]; then echo ${SSH_REMOTE_LIVENESS_UNREADABLE}; exit 0; fi`,
     `if ! command -v readlink >/dev/null 2>&1; then echo ${SSH_REMOTE_LIVENESS_UNREADABLE}; exit 0; fi`,
     `cwd=${cwd}`,
-    'resolved=$(readlink -f -- "$cwd" 2>/dev/null) || resolved=$cwd',
+    'resolved=$(readlink -f -- "$cwd" 2>/dev/null) || { echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }',
+    `echo "${SSH_REMOTE_LIVENESS_RESOLVED}$resolved"`,
+    `recorded=${recorded}`,
+    `if [ -n "$recorded" ] && [ "$resolved" != "$recorded" ]; then echo ${SSH_REMOTE_LIVENESS_UNREADABLE}; exit 0; fi`,
+    'uid=$(id -u 2>/dev/null) || { echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }',
     "seen=0",
-    'for p in /proc/[0-9]*; do c=$(readlink "$p/cwd" 2>/dev/null) || continue; seen=$((seen+1))',
+    'for p in /proc/[0-9]*; do own=$(stat -c %u "$p" 2>/dev/null) || continue; [ "$own" = "$uid" ] || continue',
+    'c=$(readlink "$p/cwd" 2>/dev/null) || { echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }; seen=$((seen+1))',
     `case "$c" in "$cwd"|"$cwd"/*|"$resolved"|"$resolved"/*) echo ${SSH_REMOTE_LIVENESS_ALIVE}; exit 0;; esac`,
     "done",
     `if [ "$seen" -eq 0 ]; then echo ${SSH_REMOTE_LIVENESS_UNREADABLE}; exit 0; fi`,
@@ -33,13 +44,26 @@ export function remoteLivenessCommand(remoteCwd: string): string {
   ].join("; ");
 }
 
-export function classifyRemoteLivenessOutput(stdout: string): SshRemoteLiveness {
+export function parseRemoteLivenessOutput(stdout: string): SshRemoteLivenessProbe {
   const lines = stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
-  if (lines.includes(SSH_REMOTE_LIVENESS_ALIVE)) return "alive";
-  if (lines.includes(SSH_REMOTE_LIVENESS_UNREADABLE)) return "unreadable";
-  if (lines.length === 1 && lines[0] === SSH_REMOTE_LIVENESS_ABSENT) return "stopped";
-  // Mixed or unexpected output is not readable evidence, so it is never a pass.
-  return "unreadable";
+  const resolvedLine = lines.find(line => line.startsWith(SSH_REMOTE_LIVENESS_RESOLVED));
+  const resolved = resolvedLine ? resolvedLine.slice(SSH_REMOTE_LIVENESS_RESOLVED.length) || null : null;
+  const known = new Set<string>([
+    SSH_REMOTE_LIVENESS_ALIVE, SSH_REMOTE_LIVENESS_ABSENT, SSH_REMOTE_LIVENESS_UNREADABLE,
+  ]);
+  const markers = lines.filter(line => line.startsWith("PAPERCLIP_REMOTE_") && !line.startsWith(SSH_REMOTE_LIVENESS_RESOLVED));
+  // Any unexpected line means the output is not the script's own: it is never readable evidence.
+  if (lines.some(line => !line.startsWith(SSH_REMOTE_LIVENESS_RESOLVED) && !known.has(line))) {
+    return { result: "unreadable", resolved };
+  }
+  if (markers.includes(SSH_REMOTE_LIVENESS_ALIVE)) return { result: "alive", resolved };
+  if (markers.includes(SSH_REMOTE_LIVENESS_UNREADABLE)) return { result: "unreadable", resolved };
+  if (markers.length === 1 && markers[0] === SSH_REMOTE_LIVENESS_ABSENT) return { result: "stopped", resolved };
+  return { result: "unreadable", resolved };
+}
+
+export function classifyRemoteLivenessOutput(stdout: string): SshRemoteLiveness {
+  return parseRemoteLivenessOutput(stdout).result;
 }
 
 /** A vanished route or name is `host_absent`; a resolver saying it failed temporarily is not
@@ -54,36 +78,40 @@ export function classifyRemoteLivenessError(error: unknown): SshRemoteLiveness {
 }
 
 export async function probeSshRemoteExecution(
-  config: SshConnectionConfig, remoteCwd: string, timeoutMs = 10_000,
-): Promise<SshRemoteLiveness> {
+  config: SshConnectionConfig, remoteCwd: string, recordedResolution = "", timeoutMs = 10_000,
+): Promise<SshRemoteLivenessProbe> {
   try {
-    const result = await runSshCommand(config, remoteLivenessCommand(remoteCwd), { timeoutMs, maxBuffer: 64 * 1024 });
-    return classifyRemoteLivenessOutput(result.stdout);
+    const result = await runSshCommand(config, remoteLivenessCommand(remoteCwd, recordedResolution), { timeoutMs, maxBuffer: 64 * 1024 });
+    return parseRemoteLivenessOutput(result.stdout);
   } catch (error) {
-    return classifyRemoteLivenessError(error);
+    return { result: classifyRemoteLivenessError(error), resolved: null };
   }
 }
 
 /** Probe the liveness of the remote command of a released workspace lease. The probe proves
  * something only when the environment still resolves to the exact endpoint the lease recorded:
- * an operator who moves the environment to another host makes the probe unreadable, never stopped.
- * Any resolution failure (an offline Tailscale peer, a deleted environment) is unreadable too. */
+ * an operator who moves the environment to another host makes the probe unreadable, never stopped,
+ * and an SSH target whose host identity the client cannot verify is unreadable as well. Any
+ * resolution failure (an offline Tailscale peer, a deleted environment) is unreadable too. */
 export async function probeLeaseRemoteLiveness(
   db: Db,
   lease: { environmentId: string | null; companyId: string; metadata: Record<string, unknown> | null },
   timeoutMs = 10_000,
-): Promise<SshRemoteLiveness> {
+): Promise<SshRemoteLivenessProbe> {
   try {
     const remoteCwd = typeof lease.metadata?.remoteCwd === "string" ? lease.metadata.remoteCwd.trim() : "";
-    if (!remoteCwd || !lease.environmentId) return "unreadable";
+    if (!remoteCwd || !lease.environmentId) return { result: "unreadable", resolved: null };
     const environment = await environmentService(db).getById(lease.environmentId);
-    if (!environment) return "unreadable";
+    if (!environment) return { result: "unreadable", resolved: null };
     const parsed = await resolveEnvironmentDriverConfigForRuntime(db, lease.companyId, environment, {});
-    if (parsed.driver !== "ssh") return "unreadable";
+    if (parsed.driver !== "ssh") return { result: "unreadable", resolved: null };
     if (parsed.config.host !== lease.metadata?.host || parsed.config.port !== lease.metadata?.port ||
-        parsed.config.username !== lease.metadata?.username) return "unreadable";
-    return await probeSshRemoteExecution(parsed.config, remoteCwd, timeoutMs);
+        parsed.config.username !== lease.metadata?.username) return { result: "unreadable", resolved: null };
+    if (!parsed.config.strictHostKeyChecking && !parsed.config.knownHosts) return { result: "unreadable", resolved: null };
+    const liveness = lease.metadata?.remoteLiveness as Record<string, unknown> | undefined;
+    const recorded = typeof liveness?.resolved === "string" ? liveness.resolved : "";
+    return await probeSshRemoteExecution(parsed.config, remoteCwd, recorded, timeoutMs);
   } catch {
-    return "unreadable";
+    return { result: "unreadable", resolved: null };
   }
 }

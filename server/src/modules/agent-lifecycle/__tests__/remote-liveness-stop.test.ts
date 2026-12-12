@@ -62,7 +62,7 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     const { agent } = await workspaceLeaseRun();
     const calls: string[] = [];
     expect(await agentExecutionsHaveStopped(db, [agent.id], {
-      probeRemote: async lease => { calls.push(lease.id); return "stopped"; },
+      probeRemote: async lease => { calls.push(lease.id); return { result: "stopped", resolved: "/srv/ws" }; },
     })).toBe(true);
     expect(calls).toHaveLength(1);
     // Self-healing: the receipt from the first check means the second one never probes.
@@ -73,13 +73,13 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
 
   it.each(["alive", "unreadable"] as const)("keeps the stop pending when the probe reports %s", async liveness => {
     const { agent } = await workspaceLeaseRun();
-    expect(await agentExecutionStopBlocker(db, [agent.id], { probeRemote: async () => liveness }))
+    expect(await agentExecutionStopBlocker(db, [agent.id], { probeRemote: async () => ({ result: liveness, resolved: null }) }))
       .toBe("remote_stop_unconfirmed");
   });
 
   it("distinguishes an absent host and releases it only with a signed acceptance", async () => {
     const { agent, run, lease } = await workspaceLeaseRun({ driver: "ssh", workspaceRealization: {}, host: "gone.example", port: 22 });
-    const probe = { probeRemote: async () => "host_absent" as const };
+    const probe = { probeRemote: async () => ({ result: "host_absent" as const, resolved: null }) };
     expect(await agentExecutionStopBlocker(db, [agent.id], probe)).toBe("remote_stop_unconfirmed:host_absent");
     const acceptance = { version: 1, leaseId: lease.id, runId: run.id, host: "gone.example",
       port: 22, evidence: "ENOTFOUND gone.example; last seen 2026-12-01", date: "2026-12-12",
@@ -109,7 +109,7 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     }
     let probes = 0;
     expect(await agentExecutionStopBlocker(db, [agent.id], {
-      probeRemote: async () => { probes += 1; return "stopped"; },
+      probeRemote: async () => { probes += 1; return { result: "stopped", resolved: null }; },
     })).toBe("remote_stop_unconfirmed");
     expect(probes).toBe(5);
   });

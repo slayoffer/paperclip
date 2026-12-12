@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   classifyRemoteLivenessError,
   classifyRemoteLivenessOutput,
+  parseRemoteLivenessOutput,
   remoteLivenessCommand,
 } from "./remote-liveness-probe.js";
 
@@ -29,15 +30,27 @@ describe("remote liveness probe classification", () => {
   });
 
   it("quotes the workspace path and refuses every unusable scan", () => {
-    const command = remoteLivenessCommand("/home/user/it's a workspace");
+    const command = remoteLivenessCommand("/home/user/it's a workspace", "/srv/ws");
     expect(command).toContain("[ ! -d /proc/self ]");
     expect(command).toContain("command -v readlink");
     expect(command).toContain("PAPERCLIP_REMOTE_UNREADABLE");
     expect(command).toContain("cwd='/home/user/it'\"'\"'s a workspace'");
     expect(command).toContain('resolved=$(readlink -f -- "$cwd"');
     expect(command).toContain('case "$c" in "$cwd"|"$cwd"/*|"$resolved"|"$resolved"/*)');
-    // An empty scan is unreadable, never absent.
+    // An empty or partially readable same-UID scan is unreadable, never absent, and a changed
+    // resolution refuses.
     expect(command).toContain('if [ "$seen" -eq 0 ]');
+    expect(command).toContain('stat -c %u "$p"');
+    expect(command).toContain('"$resolved" != "$recorded"');
+  });
+
+  it("separates the resolved path from the verdict", () => {
+    expect(parseRemoteLivenessOutput("PAPERCLIP_REMOTE_RESOLVED=/srv/ws\nPAPERCLIP_REMOTE_ABSENT\n"))
+      .toEqual({ result: "stopped", resolved: "/srv/ws" });
+    expect(parseRemoteLivenessOutput("PAPERCLIP_REMOTE_RESOLVED=/srv/ws\nPAPERCLIP_REMOTE_ALIVE\n"))
+      .toEqual({ result: "alive", resolved: "/srv/ws" });
+    expect(parseRemoteLivenessOutput("PAPERCLIP_REMOTE_ABSENT\nnoise\n"))
+      .toEqual({ result: "unreadable", resolved: null });
   });
 
   it("keeps a temporary resolver failure out of the absent class", () => {
