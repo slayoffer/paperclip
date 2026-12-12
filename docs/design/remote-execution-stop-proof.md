@@ -25,8 +25,9 @@ or the duplex channel `onExit` with a real exit code, not `transportClosed`).
 
 Rule: when the local client observes the remote command's exit, write the bound receipt
 `remoteTerminationReceipt(lease, { providerLeaseId, state: "stopped" })` into the lease
-metadata (`remoteExecutionTermination`, `source: "observed-exit"`). Any exit code counts: the
-remote command ended. No exit observed means no receipt.
+metadata (`remoteExecutionTermination`, `source: "observed-exit"`). Any exit code 0-254 counts.
+Exit 255 is OpenSSH's own transport failure, not a remote exit, and is excluded exactly as the
+SSH execution path excludes it from its stop notification. No exit observed means no receipt.
 
 Effect: every future run whose exit is observed — normal completion, cancellation after the ssh
 exit, stop after exit 0 — passes the existing `hasRemoteTerminationReceipt` clause. Case 2
@@ -44,16 +45,22 @@ else:
   right for that class; it is kept as the fast path).
 
 Where it runs: the paperclip server, inside the stop-proof decision
-(`agentExecutionStopBlocker`, `server/src/services/agent-execution-stop.ts`), through a new
-`probeSshRemoteExecution(db, lease)` in `server/src/services/environment-probe.ts`. It reuses
-`resolveEnvironmentDriverConfigForRuntime` for the SSH config (host, port, username, key,
-known hosts) that the lease's environment already resolves.
+(`agentExecutionStopBlocker`, `server/src/services/agent-execution-stop.ts`), through
+`probeLeaseRemoteLiveness` in `server/src/services/remote-liveness-probe.ts` (re-exported by
+`environment-probe.ts`). It resolves the SSH config through
+`resolveEnvironmentDriverConfigForRuntime` and probes ONLY when that config still matches the
+host, port and username the lease recorded at acquisition; a moved environment is `unreadable`,
+never `stopped`. Any resolution failure (an offline Tailscale peer, a deleted environment) is
+`unreadable` too.
 
-Probe: one SSH round trip per run per check. Read the remote process table filtered to the
-run's `remoteCwd` (plus provider binaries). Any match = the remote command is alive -> refusal
-(`remote_stop_unconfirmed`). No match = stopped -> write the bound receipt
+Probe: one SSH round trip per run per check. Read each remote process's working directory (not
+its cmdline, so the probe never matches itself) and compare it with the run's `remoteCwd` and
+its resolved form (a workspace acquisition can record a symlink; `/proc/<pid>/cwd` reports the
+resolved path). Any match = alive -> refusal. No match = stopped -> write the bound receipt
 (`remoteExecutionTermination`, `source: "probe"`, timestamp) and pass. The persisted receipt
-makes every later check read the receipt and skip the probe (self-healing).
+makes every later check read the receipt and skip the probe (self-healing). A host without
+procfs, without a working `readlink`, or a scan that yields no processes at all is `unreadable`,
+never `stopped`.
 
 Cost and its bound: one SSH handshake with a hard 10 s timeout, only while the outcome is
 unknown. A check probes at most 5 runs; over budget = refusal for the rest, never a pass.
@@ -71,8 +78,9 @@ Probe result codes (distinct, so a reader never conflates them):
 - `stopped` — the probe ran and found no matching remote process. The only passing result.
 - `alive` — the probe ran and found a matching remote process. Refusal.
 - `unreadable` — the host answered but the probe could not be completed: auth failure,
-  connection refused, timeout, non-zero probe exit, partial output. Refusal
-  (`remote_stop_unconfirmed`).
+  connection refused, timeout (including `killed`), non-zero probe exit, partial output, an
+  endpoint that moved away from the lease's recorded values, or a resolver failure that says it
+  is temporary (`Temporary failure in name resolution`). Refusal (`remote_stop_unconfirmed`).
 - `host_absent` — the host itself went away: the name no longer resolves, or the route to the
   address is gone (`ENOTFOUND`, `NXDOMAIN`, `EHOSTUNREACH`, no route). Refusal
   (`remote_stop_unconfirmed:host_absent`) — DISTINCT from `unreadable`.
@@ -91,8 +99,12 @@ coordinator sees the evidence):
 - `date`: the acceptance date;
 - `operator`: the coordinator word that signed it (message id and text).
 
-The stop proof reads the marker only when the probe result is `host_absent`, and only for that
-exact lease and host. Any other marker, any other result code: refusal.
+The stop proof reads the marker only when the lease itself recorded a probe result of
+`host_absent` for the same host and port (`metadata.remoteLiveness`), and all marker fields are
+present: a non-empty `evidence` (at least 10 characters), an ISO date, a non-empty `operator`,
+and the exact lease, run, host and port. Any other marker, any other result code: refusal.
+A recorded absence plus its acceptance settles the row with no further probe, so accepted rows
+never exhaust the per-check budget.
 
 ## Build order (one chain)
 
