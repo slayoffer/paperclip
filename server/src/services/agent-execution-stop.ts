@@ -4,7 +4,7 @@ import { runUsedConversationAdapter, type HeartbeatRunStopEvidence } from "./con
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
 import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
-import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
+import { hasRemoteTerminationReceipt, hasWorkspaceLeaseRelease } from "./remote-execution-termination.js";
 import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
 import { readPreDispatchRefusal } from "../modules/run-dispatch/domain/pre-dispatch-refusal.js";
 
@@ -100,7 +100,11 @@ export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Pro
     if (run.controllerLeaseExpiresAt && run.controllerLeaseExpiresAt > new Date()) return "run_controller_lease_held";
     const runLeases = leases.filter(lease => lease.heartbeatRunId === run.id);
     if (runLeases.some(lease => lease.provider && lease.provider !== "local")) {
-      if (run.status === "cancelled" && !runLeases.every(hasRemoteTerminationReceipt)) return "remote_stop_unconfirmed";
+      // An SSH workspace lease has no execution process, so its recorded release with successful
+      // cleanup is its termination record; the receipt requirement stays for execution leases
+      // (SYNA-6309: 35 workspace leases blocked two agents forever).
+      if (run.status === "cancelled" && !runLeases.every(lease =>
+          hasRemoteTerminationReceipt(lease) || hasWorkspaceLeaseRelease(lease))) return "remote_stop_unconfirmed";
       continue;
     }
     let processAlive = Boolean(run.processPid && !absent(run.processPid));

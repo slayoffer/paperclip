@@ -40,6 +40,22 @@ export function hasBoundRemoteStopReceipt(lease: Pick<ReceiptLease, keyof LeaseI
     remoteTerminationReceipt(lease, receipt));
 }
 
+/** An SSH workspace lease is the environment provider's working directory on a host (metadata carries
+ * `driver: "ssh"` and the workspace realization). It runs no execution process, so no
+ * provider-execution receipt can ever exist for it: its own recorded release with successful
+ * cleanup is its termination record. Measured 2026-12-12 (SYNA-6309): 35 historical leases of
+ * this kind blocked two agents forever because the receipt clause was applied to them. */
+export function isWorkspaceLease(lease: Pick<ReceiptLease, "metadata">): boolean {
+  const metadata = lease.metadata ?? {};
+  return metadata.driver === "ssh" && metadata.workspaceRealization !== undefined;
+}
+
+/** The workspace lease was released with successful cleanup: its provider-side teardown is recorded
+ * by the release itself. Never accepts an unreleased lease. */
+export function hasWorkspaceLeaseRelease(lease: ReceiptLease): boolean {
+  return Boolean(lease.releasedAt && lease.cleanupStatus === "success" && isWorkspaceLease(lease));
+}
+
 /** The lease was released with successful cleanup and its bound stop receipt.
  * Resource cleanup gates use this; it never accepts an unreleased lease. */
 export function hasRemoteTerminationReceipt(lease: ReceiptLease): boolean {
