@@ -49,11 +49,20 @@ const support = await getEmbeddedPostgresTestSupport();
       expect(await state(id)).toBe(expected);
     }, { timeout: 15_000, interval: 250 });
 
-  it("finishes a pause when only cancels from before the pause lack a stop receipt", async () => {
+  it("keeps a pause pending for a cancel from before the pause until its lease carries stop evidence", async () => {
+    // SYNA-6309 rev 5: history alone is no stop proof. A released SSH lease without a bound
+    // receipt is decided by the liveness probe against its pinned identity; a lease with no pin
+    // can never be proven, so the pause stays pending (the operator lease reset is its cure).
     const agent = await readyAgent();
-    await cancelledRemoteRun(agent.id, new Date(Date.now() - 86_400_000));
+    const lease = await cancelledRemoteRun(agent.id, new Date(Date.now() - 86_400_000));
     await createAgentLifecycle(db).pauseAgent(agent.id);
-    await settlesTo(agent.id, "paused");
+    const work = worker();
+    await work.process(agent.id);
+    expect(await state(agent.id)).toBe("pausing");
+    await db.update(environmentLeases).set({ metadata: {
+      remoteExecutionTermination: remoteTerminationReceipt(lease, { providerLeaseId: lease.providerLeaseId, state: "stopped" }),
+    } }).where(eq(environmentLeases.id, lease.id));
+    await settlesTo(agent.id, "paused", work);
   });
 
   it("still waits for the stop receipt of a run cancelled after the pause began", async () => {
