@@ -32,6 +32,18 @@ describe("remote identity pin (SYNA-6309 rev 5)", () => {
     const wildcard = `*.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIWildcardKeyBlob000000000000000`;
     expect(hostKeyFingerprints(wildcard, "host.example.com", 22)).toHaveLength(1);
     expect(hostKeyFingerprints(wildcard, "other.net", 22)).toHaveLength(0);
+    // OpenSSH semantics: a negated pattern excludes the host, so an excluded line contributes no key.
+    const negated = `!bad.example.com,*.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIWildcardKeyBlob000000000000000`;
+    expect(hostKeyFingerprints(negated, "bad.example.com", 22)).toHaveLength(0);
+    expect(hostKeyFingerprints(negated, "good.example.com", 22)).toHaveLength(1);
+  });
+
+  it("keeps inclusion semantics for a legacy pin", () => {
+    const { hostKeySha256s: _set, ...rest } = PIN;
+    const legacy = readRemoteIdentityPin({ remoteIdentityPin: { ...rest, hostKeySha256: "SHA256:pinnedKey" } });
+    const observed = { machineId: PIN.machineId, cwdResolved: PIN.cwdResolved, cwdInode: PIN.cwdInode };
+    expect(verifyRemoteIdentityPin(legacy, observed, ["SHA256:otherKey", "SHA256:pinnedKey"])).toBe("ok");
+    expect(verifyRemoteIdentityPin(legacy, observed, ["SHA256:otherKey"])).toBe("host_key_mismatch");
   });
 
   it("reads the fingerprint of the known-hosts entry for the endpoint", () => {

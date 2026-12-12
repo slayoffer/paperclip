@@ -10,6 +10,8 @@ export type RemoteIdentityPin = {
   port: number;
   username: string;
   hostKeySha256s: string[];
+  /** A pin written by a pre-set head with one stored fingerprint (inclusion semantics). */
+  legacy?: boolean;
   machineId: string;
   cwdResolved: string;
   cwdInode: string;
@@ -28,7 +30,8 @@ export function readRemoteIdentityPin(metadata: Record<string, unknown> | null |
   const raw = metadata?.remoteIdentityPin as Record<string, unknown> | undefined;
   if (!raw || raw.version !== 1) return null;
   // Legacy v1 heads stored a single fingerprint; read it as a one-entry set.
-  const pin = { ...raw, hostKeySha256s: Array.isArray(raw.hostKeySha256s)
+  const legacy = !Array.isArray(raw.hostKeySha256s) && typeof raw.hostKeySha256 === "string";
+  const pin = { ...raw, ...(legacy ? { legacy: true } : {}), hostKeySha256s: Array.isArray(raw.hostKeySha256s)
     ? raw.hostKeySha256s : typeof raw.hostKeySha256 === "string" ? [raw.hostKeySha256] : undefined } as Partial<RemoteIdentityPin>;
   const complete = typeof pin.host === "string" && pin.host.length > 0 &&
     typeof pin.port === "number" && Number.isInteger(pin.port) &&
@@ -49,7 +52,7 @@ export function hostKeyFingerprints(knownHosts: string | null, host: string, por
   const names = new Set<string>([`[${host}]:${port}`, ...(port === 22 ? [host] : [])]);
   // OpenSSH also accepts wildcard patterns, so their keys are part of what the endpoint may
   // authenticate with and must be pinned too.
-  const patternMatches = (pattern: string): boolean => {
+  const singlePattern = (pattern: string): boolean => {
     if (!/[*?]/.test(pattern)) return names.has(pattern);
     let regex: RegExp;
     try {
@@ -60,13 +63,21 @@ export function hostKeyFingerprints(knownHosts: string | null, host: string, por
     }
     return [...names].some(name => regex.test(name));
   };
+  // OpenSSH semantics: a line applies when ANY positive pattern matches and NO negated
+  // (`!pattern`) pattern matches, so an excluded line never contributes its key.
+  const entryMatches = (entry: string): boolean => {
+    const patterns = entry.split(",").filter(Boolean);
+    const positive = patterns.filter(pattern => !pattern.startsWith("!"));
+    const negative = patterns.filter(pattern => pattern.startsWith("!")).map(pattern => pattern.slice(1));
+    return positive.some(singlePattern) && !negative.some(singlePattern);
+  };
   const out: string[] = [];
   for (const line of knownHosts.split(/\r?\n/)) {
     const fields = line.trim().split(/\s+/);
     if (fields.length < 3) continue;
     const [entry, , blob] = fields;
     if (!entry || !blob || entry.startsWith("#")) continue;
-    if (!entry.split(",").some(patternMatches)) continue;
+    if (!entryMatches(entry)) continue;
     try {
       const digest = createHash("sha256").update(Buffer.from(blob, "base64")).digest("base64").replace(/=+$/, "");
       out.push(`SHA256:${digest}`);
@@ -131,8 +142,14 @@ export function verifyRemoteIdentityPin(
   // Exact set equality: a list that gains or loses a trusted key no longer describes the same
   // endpoint (a replacement host with an added key must never pass).
   const current = [...currentHostKeyFingerprints].sort();
-  if (current.length !== pin.hostKeySha256s.length ||
-      current.some((entry, index) => entry !== pin.hostKeySha256s[index])) return "host_key_mismatch";
+  if (pin.legacy) {
+    // A pre-set head stored only the first fingerprint; the same configuration may hold several
+    // keys, so a legacy pin asks only that its fingerprint is still among them.
+    if (!pin.hostKeySha256s.every(entry => current.includes(entry))) return "host_key_mismatch";
+  } else if (current.length !== pin.hostKeySha256s.length ||
+      current.some((entry, index) => entry !== pin.hostKeySha256s[index])) {
+    return "host_key_mismatch";
+  }
   if (!observed) return "workspace_mismatch";
   if (observed.machineId !== pin.machineId) return "machine_mismatch";
   if (observed.cwdResolved !== pin.cwdResolved || observed.cwdInode !== pin.cwdInode) return "workspace_mismatch";

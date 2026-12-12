@@ -21,10 +21,16 @@ describe("remote liveness probe classification", () => {
   });
 
   it("keeps a temporary resolver failure out of the absent class", () => {
-    const dns = Object.assign(new Error("Command failed"), { stderr: "ssh: Could not resolve hostname gone: Name or service not known" });
+    const dns = Object.assign(new Error("Command failed"), { code: 255, stderr: "ssh: Could not resolve hostname gone: Name or service not known" });
     expect(classifyRemoteLivenessError(dns)).toBe("host_absent");
-    const route = Object.assign(new Error("Command failed"), { stderr: "ssh: connect to host 10.0.0.9 port 22: No route to host" });
+    const route = Object.assign(new Error("Command failed"), { code: 255, stderr: "ssh: connect to host 10.0.0.9 port 22: No route to host" });
     expect(classifyRemoteLivenessError(route)).toBe("host_absent");
+    // The same words without the client's own exit code (a remote command's stderr) are never
+    // host absence.
+    const remoteEcho = Object.assign(new Error("Command failed"), { code: 1, stderr: "ssh: connect to host 10.0.0.9 port 22: No route to host" });
+    expect(classifyRemoteLivenessError(remoteEcho)).toBe("unreadable");
+    const noRouteCode = Object.assign(new Error("Command failed"), { stderr: "ssh: connect to host 10.0.0.9 port 22: No route to host" });
+    expect(classifyRemoteLivenessError(noRouteCode)).toBe("unreadable");
     const transient = Object.assign(new Error("Command failed"),
       { stderr: "ssh: Could not resolve hostname box: Temporary failure in name resolution" });
     expect(classifyRemoteLivenessError(transient)).toBe("unreadable");
@@ -50,13 +56,14 @@ describe("remote liveness probe classification", () => {
     // Token-exact cmdline matching: an argument must equal the pinned path or be a child of it,
     // so a sibling like /srv/work-old never counts as /srv/work.
     expect(command).toContain('case "$a" in "$PIN_CWD"|"$PIN_CWD_SUB"*)');
-    expect(command).toContain("set -f");
+    // The NUL delimiter travels as the tr escape \000 (a literal NUL would be dropped in transit).
+    expect(command).toContain('tr "\\000" "\\n"');
     expect(command).toContain('case "$c" in "$PIN_CWD"|"$PIN_CWD"/*|"$resolved"|"$resolved"/*)');
     // An empty scan is unreadable, never absent; a kernel thread's empty cmdline is read as
     // CONTENT (proc files always report size 0, so a size test is blind).
     expect(command).toContain('if [ "$seen" -eq 0 ]');
     expect(command).toContain('stat -c %u "$p"');
-    expect(command).toContain('tr -d "\\0" < "$p/cmdline"');
+    expect(command).toContain('tr -d "\\000" < "$p/cmdline"');
     // Absolute binaries: no PATH the SSH account can shape.
     expect(command).toContain("/usr/bin/readlink");
     expect(command).toContain("/bin/cat");

@@ -42,16 +42,19 @@ export function remoteLivenessCommand(): string {
     `echo "${SSH_REMOTE_LIVENESS_RESOLVED}$resolved"`,
     `echo "${SSH_REMOTE_LIVENESS_INODE}$inode"`,
     "seen=0",
-    'set -f',
     'for p in /proc/[0-9]*; do [ -r "$p/environ" ] && /bin/grep -aq "$PIN_PROBE_ID" "$p/environ" 2>/dev/null && continue',
     'own=$(/usr/bin/stat -c %u "$p" 2>/dev/null) || continue; [ "$own" = "$uid" ] || continue',
     // Token-exact cmdline match: an argument must EQUAL the pinned path or be a child of it, so
-    // a sibling like /srv/work-old never counts as /srv/work.
-    "matched=0; oldIFS=$IFS; IFS='\n'",
-    'for a in $(/usr/bin/tr "\0" "\n" < "$p/cmdline" 2>/dev/null); do case "$a" in "$PIN_CWD"|"$PIN_CWD_SUB"*) matched=1;; esac; done',
-    'IFS=$oldIFS',
+    // a sibling like /srv/work-old never counts as /srv/work. The NUL delimiter is written as the
+    // tr escape \000 (a literal NUL byte would be dropped by the command transport), and the
+    // argument loop reads a temp file so it runs in this shell (no pipe subshell).
+    'argf=$(/usr/bin/mktemp 2>/dev/null) || { echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }',
+    'matched=0',
+    '/usr/bin/tr "\\000" "\\n" < "$p/cmdline" > "$argf" 2>/dev/null',
+    'while IFS= read -r a; do case "$a" in "$PIN_CWD"|"$PIN_CWD_SUB"*) matched=1;; esac; done < "$argf"',
+    '/bin/rm -f "$argf"',
     '[ "$matched" = 1 ] && { echo ' + SSH_REMOTE_LIVENESS_ALIVE + '; exit 0; }',
-    'c=$(/usr/bin/readlink "$p/cwd" 2>/dev/null) || { if [ -n "$(/usr/bin/tr -d "\\0" < "$p/cmdline" 2>/dev/null)" ]; then echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; fi; continue; }; seen=$((seen+1))',
+    'c=$(/usr/bin/readlink "$p/cwd" 2>/dev/null) || { if [ -n "$(/usr/bin/tr -d "\\000" < "$p/cmdline" 2>/dev/null)" ]; then echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; fi; continue; }; seen=$((seen+1))',
     'case "$c" in "$PIN_CWD"|"$PIN_CWD"/*|"$resolved"|"$resolved"/*) echo ' + SSH_REMOTE_LIVENESS_ALIVE + '; exit 0;; esac',
     "done",
     'if [ "$seen" -eq 0 ]; then echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; fi',
@@ -99,15 +102,15 @@ export function classifyRemoteLivenessOutput(stdout: string): SshRemoteLiveness 
 /** A vanished route or name is `host_absent`; a resolver saying it failed temporarily is not
  * absence (`unreadable`), and neither is any other failure. */
 export function classifyRemoteLivenessError(error: unknown): SshRemoteLiveness {
-  const shaped = error as { killed?: unknown; stderr?: unknown; message?: unknown } | null;
+  const shaped = error as { killed?: unknown; code?: unknown; stderr?: unknown; message?: unknown } | null;
   if (shaped?.killed === true) return "unreadable";
   const text = `${typeof shaped?.stderr === "string" ? shaped.stderr : ""}\n${error instanceof Error ? error.message : typeof shaped?.message === "string" ? shaped.message : ""}`;
   if (/Temporary failure in name resolution|Try again/i.test(text)) return "unreadable";
-  // Only the SSH CLIENT's own diagnosis counts: a remote startup command can print the same
-  // words while contacting another service, and that must never become host absence.
-  if (/^ssh: Could not resolve hostname .*: (?:Name or service not known|Temporary failure)/m.test(text) &&
-      !/Temporary failure in name resolution/i.test(text)) return "host_absent";
-  if (/^ssh: connect to host .*: No route to host/m.test(text)) return "host_absent";
+  // host_absent needs BOTH the SSH client's own exit code (255: no command ever ran) and the
+  // client's anchored diagnosis: any remote command's stderr could carry the same words.
+  const clientFailure = shaped?.code === 255;
+  if (clientFailure && /^ssh: Could not resolve hostname .*: Name or service not known/m.test(text)) return "host_absent";
+  if (clientFailure && /^ssh: connect to host .*: No route to host/m.test(text)) return "host_absent";
   return "unreadable";
 }
 
