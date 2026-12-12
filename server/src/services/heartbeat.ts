@@ -4162,7 +4162,10 @@ export function heartbeatService(
       }
     }
     await confirmClosedSshLeaseStops(db, agentIds, options.historyBefore);
-    return agentExecutionsHaveStopped(db, agentIds, options);
+    // The stop proof no longer takes historyBefore (SYNA-6309 rev 5): a cancelled run's evidence
+    // is the liveness probe against the lease's pinned identity, not a cancellation timestamp.
+    // historyBefore stays on the SSH in-place receipt path above, which writes the receipt.
+    return agentExecutionsHaveStopped(db, agentIds);
   }
 
   return {
