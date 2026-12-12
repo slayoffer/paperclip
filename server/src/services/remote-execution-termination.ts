@@ -1,6 +1,7 @@
 import { and, desc, eq } from "drizzle-orm";
 import { environmentLeases, type Db } from "@paperclipai/db";
 import { retiredReusableLeasePredecessors } from "./environment-lease-handoff.js";
+import { environmentService } from "./environments.js";
 
 type Lease = typeof environmentLeases.$inferSelect;
 
@@ -57,6 +58,44 @@ export function isWorkspaceLease(lease: Pick<ReceiptLease, "metadata">): boolean
 export function hasWorkspaceLeaseRelease(lease: ReceiptLease): boolean {
   return Boolean(lease.releasedAt && lease.status !== "active" && lease.status !== "pending_cleanup" &&
     isWorkspaceLease(lease));
+}
+
+/** Write the bound stop receipt onto the lease. Only the party that observed the remote command
+ * end writes it: the SSH adapter on an observed exit, or the liveness probe when it found no
+ * remote process. See docs/design/remote-execution-stop-proof.md. */
+export async function recordRemoteStopReceipt(
+  db: Db, lease: Lease, source: "observed-exit" | "probe",
+): Promise<boolean> {
+  if (hasBoundRemoteStopReceipt(lease)) return true;
+  const termination = remoteTerminationReceipt(lease, { providerLeaseId: lease.providerLeaseId, state: "stopped" });
+  if (!termination) return false;
+  const updated = await environmentService(db).updateLeaseMetadata(lease.id, {
+    ...(lease.metadata ?? {}), remoteExecutionTermination: { ...termination, source },
+  });
+  return Boolean(updated);
+}
+
+/** The run adapter observed the remote command's exit, so every workspace lease of the run that
+ * still lacks a receipt gets one. Execution leases write their own receipts. */
+export async function recordObservedRemoteExitForRun(db: Db, heartbeatRunId: string): Promise<number> {
+  const leases = await db.select().from(environmentLeases).where(eq(environmentLeases.heartbeatRunId, heartbeatRunId));
+  let written = 0;
+  for (const lease of leases) {
+    if (lease.provider === "local" || !lease.providerLeaseId || !isWorkspaceLease(lease)) continue;
+    if (await recordRemoteStopReceipt(db, lease, "observed-exit")) written += 1;
+  }
+  return written;
+}
+
+/** Coordinator-signed acceptance for a row whose host is ABSENT (route or DNS gone), never merely
+ * unreachable. Read only when the liveness probe's own result for this exact lease and host is
+ * host_absent; the shape is pinned in docs/design/remote-execution-stop-proof.md. */
+export function hasHostAbsentAcceptance(lease: ReceiptLease): boolean {
+  const record = lease.metadata?.remoteStopHostAbsentAcceptance as Record<string, unknown> | undefined;
+  return Boolean(record && record.version === 1 && record.leaseId === lease.id &&
+    record.runId === lease.heartbeatRunId && record.host === lease.metadata?.host &&
+    typeof record.evidence === "string" && record.evidence.trim().length > 0 &&
+    typeof record.date === "string" && typeof record.operator === "string");
 }
 
 /** The lease was released with successful cleanup and its bound stop receipt.

@@ -4,7 +4,8 @@ import { runUsedConversationAdapter, type HeartbeatRunStopEvidence } from "./con
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { environmentLeases, heartbeatRunEvents, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
 import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
-import { hasRemoteTerminationReceipt, hasWorkspaceLeaseRelease } from "./remote-execution-termination.js";
+import { hasBoundRemoteStopReceipt, hasHostAbsentAcceptance, hasRemoteTerminationReceipt, hasWorkspaceLeaseRelease, isWorkspaceLease, recordRemoteStopReceipt } from "./remote-execution-termination.js";
+import { probeLeaseRemoteLiveness, type SshRemoteLiveness } from "./remote-liveness-probe.js";
 import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
 import { executionStartedEventPredicate } from "./pre-dispatch-execution-evidence.js";
 import { readPreDispatchRefusal } from "../modules/run-dispatch/domain/pre-dispatch-refusal.js";
@@ -61,12 +62,26 @@ const stopEvidenceColumns = {
 
 /** Cancellation changes admission. Process and lease evidence controls cleanup. */
 /** Cancellation changes admission. Process and lease evidence controls cleanup. */
-export async function agentExecutionsHaveStopped(db: Db, agentIds: string[]) {
-  return (await agentExecutionStopBlocker(db, agentIds)) === null;
+export async function agentExecutionsHaveStopped(
+  db: Db, agentIds: string[], options: StopProofOptions = {},
+) {
+  return (await agentExecutionStopBlocker(db, agentIds, options)) === null;
 }
 
-export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Promise<string | null> {
+/** Test seam for the c3 liveness probe; production uses the SSH probe the lease's environment resolves. */
+export type StopProofOptions = { probeRemote?: (lease: { id: string; environmentId: string | null; companyId: string; metadata: Record<string, unknown> | null }) => Promise<SshRemoteLiveness> };
+
+/** A check never runs more than this many liveness probes (each is one SSH round trip with a
+ * 10 s timeout); over budget the cure is a refusal, never a pass. */
+const REMOTE_LIVENESS_PROBES_PER_CHECK = 5;
+
+export async function agentExecutionStopBlocker(
+  db: Db, agentIds: string[], options: StopProofOptions = {},
+): Promise<string | null> {
   if (!agentIds.length) return null;
+  const probeRemote: NonNullable<StopProofOptions["probeRemote"]> = options.probeRemote ??
+    (lease => probeLeaseRemoteLiveness(db, lease));
+  const probeBudget = { remaining: REMOTE_LIVENESS_PROBES_PER_CHECK };
   // The stop proof reads master's evidence projection: result_json and context_snapshot detoast
   // only for cancelled runs (one agent owned 1,889 runs; a full-row select detoasted 492 MB at
   // 30-37 s per check). Kept on this function's shape.
@@ -107,13 +122,35 @@ export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Pro
     const runLeases = leases.filter(lease => lease.heartbeatRunId === run.id);
     if (runLeases.some(lease => lease.provider && lease.provider !== "local")) {
       // A provider lease's workspace may host a remote command, and the lease release alone cannot
-      // prove that command ended: a killed local ssh client leaves the remote process running. So a
-      // released SSH workspace lease is accepted only when the run's own journal holds NO
-      // execution-start evidence (no adapter.invoke, session or provider event): the run never reached
-      // a provider, so nothing can be running there. Execution leases keep the receipt requirement
-      // (SYNA-6309: 35 workspace leases blocked two agents forever).
-      if (run.status === "cancelled" && !runLeases.every(lease => hasRemoteTerminationReceipt(lease) ||
-          (hasWorkspaceLeaseRelease(lease) && !executionStartedIds.has(run.id)))) return "remote_stop_unconfirmed";
+      // prove that command ended: a killed local ssh client leaves the remote process running. A
+      // released SSH workspace lease is accepted when the run's own journal holds NO execution-start
+      // evidence (it never reached a provider), or on the receipt of an observed exit, or after the
+      // liveness probe finds no remote process (c3, SYNA-6309 — docs/design/remote-execution-stop-proof.md).
+      // Execution leases keep the receipt requirement. Measured 2026-12-12: 35 such leases blocked
+      // two agents forever; the driver wrote no receipt on any path.
+      if (run.status === "cancelled") {
+        for (const lease of runLeases) {
+          if (hasRemoteTerminationReceipt(lease)) continue;
+          // The SSH driver releases without a cleanup status, so a workspace lease's bound receipt
+          // is its stop proof on its own (the resource requirement is the release itself).
+          if (isWorkspaceLease(lease) && hasBoundRemoteStopReceipt(lease)) continue;
+          if (!hasWorkspaceLeaseRelease(lease)) return "remote_stop_unconfirmed";
+          if (!executionStartedIds.has(run.id)) continue;
+          if (probeBudget.remaining <= 0) return "remote_stop_unconfirmed";
+          probeBudget.remaining -= 1;
+          const liveness = await probeRemote(lease);
+          if (liveness === "alive" || liveness === "unreadable") return "remote_stop_unconfirmed";
+          if (liveness === "host_absent") {
+            // A host that went away is distinct from one that stopped answering, and only a
+            // coordinator-signed, evidence-backed acceptance releases the row.
+            if (!hasHostAbsentAcceptance(lease)) return "remote_stop_unconfirmed:host_absent";
+            continue;
+          }
+          // The probe proved the remote command ended; persist the receipt so later checks read
+          // it instead of probing again.
+          await recordRemoteStopReceipt(db, lease, "probe").catch(() => false);
+        }
+      }
       continue;
     }
     // Process evidence applies to runs without a provider lease: a sandbox PID lives in another

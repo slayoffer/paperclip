@@ -47,6 +47,7 @@ import { logger } from "../../middleware/logger.js";
 import { normalizeResponsibleUserDenialCode } from "../responsible-user-denial-run-outcomes.js";
 import { parseObject } from "../../adapters/utils.js";
 import { withoutAdapterPreDispatchRefusal } from "../../modules/run-dispatch/domain/pre-dispatch-refusal.js";
+import { recordObservedRemoteExitForRun } from "../remote-execution-termination.js";
 import { CHAT_RUN_PRESENTATION_AUTHORIZATION_REASON, isChatOriginPublicationCandidate, isExternalChatPresentationContext, mergeHeartbeatRunResultJson, resolveHeartbeatRunResponse, type RunPresentationDecision } from "../heartbeat-run-summary.js";
 import { normalizeMaxTurnStopReason } from "../heartbeat-stop-metadata.js";
 import { CHAT_CONTROL_RECOVERY_UNRESOLVED_CODE } from "../chat-control-recovery-stop.js";
@@ -714,6 +715,11 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
       logSha256: logSummary?.sha256,
       logCompressed: logSummary?.compressed ?? false,
     };
+    // The adapter observed the remote command's exit (any code): that ends any SSH workspace
+    // command of this run, so record the bound stop receipt (SYNA-6309 design, Part 1).
+    if (typeof adapterResult.exitCode === "number") {
+      await recordObservedRemoteExitForRun(db, run.id).catch(() => 0);
+    }
     const persistedRunWrite = await measureRunPhase("completion.terminal_write", () => setRunStatusIfRunning(
       run.id,
       status,
