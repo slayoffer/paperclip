@@ -20,6 +20,20 @@ describe("remote identity pin (SYNA-6309 rev 5)", () => {
     expect(readRemoteIdentityPin(null)).toBeNull();
   });
 
+  it("reads a legacy single-fingerprint pin as a one-entry set", () => {
+    const { hostKeySha256s: _set, ...rest } = PIN;
+    const legacy = { ...rest, hostKeySha256: "SHA256:pinnedKey" };
+    expect(readRemoteIdentityPin({ remoteIdentityPin: legacy })).toMatchObject({
+      hostKeySha256s: ["SHA256:pinnedKey"], machineId: "machine-a",
+    });
+  });
+
+  it("counts a wildcard known-hosts entry as part of the endpoint's trusted set", () => {
+    const wildcard = `*.example.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIWildcardKeyBlob000000000000000`;
+    expect(hostKeyFingerprints(wildcard, "host.example.com", 22)).toHaveLength(1);
+    expect(hostKeyFingerprints(wildcard, "other.net", 22)).toHaveLength(0);
+  });
+
   it("reads the fingerprint of the known-hosts entry for the endpoint", () => {
     // A real ed25519 public key blob, base64.
     const blob = "AAAAC3NzaC1lZDI1NTE5AAAAIExampleKeyBlobForTests000000000000000";

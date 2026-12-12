@@ -25,8 +25,11 @@ export type ObservedRemoteIdentity = {
 export type RemoteIdentityVerdict = "ok" | "missing_pin" | "host_key_mismatch" | "machine_mismatch" | "workspace_mismatch";
 
 export function readRemoteIdentityPin(metadata: Record<string, unknown> | null | undefined): RemoteIdentityPin | null {
-  const pin = metadata?.remoteIdentityPin as Partial<RemoteIdentityPin> | undefined;
-  if (!pin || pin.version !== 1) return null;
+  const raw = metadata?.remoteIdentityPin as Record<string, unknown> | undefined;
+  if (!raw || raw.version !== 1) return null;
+  // Legacy v1 heads stored a single fingerprint; read it as a one-entry set.
+  const pin = { ...raw, hostKeySha256s: Array.isArray(raw.hostKeySha256s)
+    ? raw.hostKeySha256s : typeof raw.hostKeySha256 === "string" ? [raw.hostKeySha256] : undefined } as Partial<RemoteIdentityPin>;
   const complete = typeof pin.host === "string" && pin.host.length > 0 &&
     typeof pin.port === "number" && Number.isInteger(pin.port) &&
     typeof pin.username === "string" && pin.username.length > 0 &&
@@ -44,13 +47,26 @@ export function hostKeyFingerprints(knownHosts: string | null, host: string, por
   if (!knownHosts) return [];
   // OpenSSH matches a bare name entry only for the default port; any other port needs [host]:port.
   const names = new Set<string>([`[${host}]:${port}`, ...(port === 22 ? [host] : [])]);
+  // OpenSSH also accepts wildcard patterns, so their keys are part of what the endpoint may
+  // authenticate with and must be pinned too.
+  const patternMatches = (pattern: string): boolean => {
+    if (!/[*?]/.test(pattern)) return names.has(pattern);
+    let regex: RegExp;
+    try {
+      regex = new RegExp("^" + pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&")
+        .replace(/\*/g, ".*").replace(/\?/g, ".") + "$");
+    } catch {
+      return false;
+    }
+    return [...names].some(name => regex.test(name));
+  };
   const out: string[] = [];
   for (const line of knownHosts.split(/\r?\n/)) {
     const fields = line.trim().split(/\s+/);
     if (fields.length < 3) continue;
     const [entry, , blob] = fields;
     if (!entry || !blob || entry.startsWith("#")) continue;
-    if (!entry.split(",").some(name => names.has(name))) continue;
+    if (!entry.split(",").some(patternMatches)) continue;
     try {
       const digest = createHash("sha256").update(Buffer.from(blob, "base64")).digest("base64").replace(/=+$/, "");
       out.push(`SHA256:${digest}`);

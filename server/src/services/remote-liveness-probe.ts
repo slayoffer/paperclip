@@ -42,10 +42,15 @@ export function remoteLivenessCommand(): string {
     `echo "${SSH_REMOTE_LIVENESS_RESOLVED}$resolved"`,
     `echo "${SSH_REMOTE_LIVENESS_INODE}$inode"`,
     "seen=0",
+    'set -f',
     'for p in /proc/[0-9]*; do [ -r "$p/environ" ] && /bin/grep -aq "$PIN_PROBE_ID" "$p/environ" 2>/dev/null && continue',
     'own=$(/usr/bin/stat -c %u "$p" 2>/dev/null) || continue; [ "$own" = "$uid" ] || continue',
-    'cmd=$(/bin/cat "$p/cmdline" 2>/dev/null)',
-    'case "$cmd" in *"$PIN_CWD"*) echo ' + SSH_REMOTE_LIVENESS_ALIVE + '; exit 0;; esac',
+    // Token-exact cmdline match: an argument must EQUAL the pinned path or be a child of it, so
+    // a sibling like /srv/work-old never counts as /srv/work.
+    "matched=0; oldIFS=$IFS; IFS='\n'",
+    'for a in $(/usr/bin/tr "\0" "\n" < "$p/cmdline" 2>/dev/null); do case "$a" in "$PIN_CWD"|"$PIN_CWD_SUB"*) matched=1;; esac; done',
+    'IFS=$oldIFS',
+    '[ "$matched" = 1 ] && { echo ' + SSH_REMOTE_LIVENESS_ALIVE + '; exit 0; }',
     'c=$(/usr/bin/readlink "$p/cwd" 2>/dev/null) || { if [ -n "$(/usr/bin/tr -d "\\0" < "$p/cmdline" 2>/dev/null)" ]; then echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; fi; continue; }; seen=$((seen+1))',
     'case "$c" in "$PIN_CWD"|"$PIN_CWD"/*|"$resolved"|"$resolved"/*) echo ' + SSH_REMOTE_LIVENESS_ALIVE + '; exit 0;; esac',
     "done",
@@ -98,7 +103,11 @@ export function classifyRemoteLivenessError(error: unknown): SshRemoteLiveness {
   if (shaped?.killed === true) return "unreadable";
   const text = `${typeof shaped?.stderr === "string" ? shaped.stderr : ""}\n${error instanceof Error ? error.message : typeof shaped?.message === "string" ? shaped.message : ""}`;
   if (/Temporary failure in name resolution|Try again/i.test(text)) return "unreadable";
-  if (/Could not resolve hostname|Name or service not known|No route to host/i.test(text)) return "host_absent";
+  // Only the SSH CLIENT's own diagnosis counts: a remote startup command can print the same
+  // words while contacting another service, and that must never become host absence.
+  if (/^ssh: Could not resolve hostname .*: (?:Name or service not known|Temporary failure)/m.test(text) &&
+      !/Temporary failure in name resolution/i.test(text)) return "host_absent";
+  if (/^ssh: connect to host .*: No route to host/m.test(text)) return "host_absent";
   return "unreadable";
 }
 
@@ -111,7 +120,8 @@ export async function probeSshRemoteExecution(
 ): Promise<SshRemoteLivenessProbe & { observed: ObservedRemoteIdentity | null }> {
   try {
     const result = await runSshCommandIsolated(config, remoteLivenessCommand(), {
-      timeoutMs, maxBuffer: 64 * 1024, env: { PIN_CWD: remoteCwd, PIN_PROBE_ID: newProbeMarker() },
+      timeoutMs, maxBuffer: 64 * 1024,
+      env: { PIN_CWD: remoteCwd, PIN_CWD_SUB: `${remoteCwd.replace(/\/+$/, "")}/`, PIN_PROBE_ID: newProbeMarker() },
     });
     return parseRemoteLivenessOutput(result.stdout);
   } catch (error) {

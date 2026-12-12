@@ -47,8 +47,10 @@ describe("remote liveness probe classification", () => {
     expect(command).toContain('$PIN_CWD');
     expect(command).not.toContain("/srv/");
     expect(command).toContain('grep -aq "$PIN_PROBE_ID"');
-    // A process whose cmdline CONTAINS the pinned path is alive even after a chdir.
-    expect(command).toContain('case "$cmd" in *"$PIN_CWD"*)');
+    // Token-exact cmdline matching: an argument must equal the pinned path or be a child of it,
+    // so a sibling like /srv/work-old never counts as /srv/work.
+    expect(command).toContain('case "$a" in "$PIN_CWD"|"$PIN_CWD_SUB"*)');
+    expect(command).toContain("set -f");
     expect(command).toContain('case "$c" in "$PIN_CWD"|"$PIN_CWD"/*|"$resolved"|"$resolved"/*)');
     // An empty scan is unreadable, never absent; a kernel thread's empty cmdline is read as
     // CONTENT (proc files always report size 0, so a size test is blind).
