@@ -13,7 +13,7 @@ export type AgentLeaseResetRequest = { agentId: string; reason: string; actor: s
 
 export type AgentLeaseResetOutcome =
   | { ok: true; auditId: string; clearedLeaseIds: string[] }
-  | { ok: false; code: "reason_required" | "actor_required" | "agent_not_found" | "no_leases" | "execution_lease" | "live_lease"; detail?: Record<string, unknown> };
+  | { ok: false; code: "reason_required" | "actor_required" | "agent_not_found" | "no_leases" | "execution_lease" | "live_lease" | "setup_lease_unproven"; detail?: Record<string, unknown> };
 
 export async function resetAgentWorkspaceLeases(db: Db, request: AgentLeaseResetRequest): Promise<AgentLeaseResetOutcome> {
   const reason = request.reason?.trim() ?? "";
@@ -23,8 +23,10 @@ export async function resetAgentWorkspaceLeases(db: Db, request: AgentLeaseReset
   if (!actor) return { ok: false, code: "actor_required" };
 
   return await db.transaction(async tx => {
+    // The agent row is locked FIRST: the purge path locks the agent before its runs/leases, so a
+    // reset that always takes the same order can never deadlock with it (round 2 on #172).
     const [agent] = await tx.select({ id: agents.id, companyId: agents.companyId })
-      .from(agents).where(eq(agents.id, request.agentId)).limit(1);
+      .from(agents).where(eq(agents.id, request.agentId)).limit(1).for("update");
     if (!agent) return { ok: false, code: "agent_not_found" };
 
     const rows = await tx.select({ lease: environmentLeases, runStatus: heartbeatRuns.status, runId: heartbeatRuns.id })
@@ -43,11 +45,19 @@ export async function resetAgentWorkspaceLeases(db: Db, request: AgentLeaseReset
     const candidateIds = () => candidates.map(lease => lease.id);
     const candidateRunIds = () => [...new Set(candidates.map(lease => lease.heartbeatRunId))];
     if (candidates.length === 0) return { ok: false, code: "no_leases", detail: { leaseIds: [], runIds: [] } };
-    // The SSH driver acquires the workspace lease BEFORE workspaceRealization is attached, so a
-    // released lease with no realization yet is still a workspace lease, not an execution one.
-    const workspaceKind = (lease: (typeof candidates)[number]) =>
-      isWorkspaceLease(lease) || (lease.provider === "ssh" && lease.metadata?.driver === "ssh");
-    const execution = candidates.filter(lease => !workspaceKind(lease));
+    // The SSH driver acquires the workspace lease BEFORE workspaceRealization is attached. Such a
+    // lease cannot be cleared: provisioning may still be running on a reachable host, and the
+    // delete would let the startup stop check pass without a remote receipt. It fails the whole
+    // reset with its own code instead (the card can then name it).
+    const setupKind = (lease: (typeof candidates)[number]) =>
+      lease.provider === "ssh" && lease.metadata?.driver === "ssh" && !isWorkspaceLease(lease);
+    const setup = candidates.filter(setupKind);
+    if (setup.length > 0) {
+      return { ok: false, code: "setup_lease_unproven",
+        detail: { leaseIds: candidateIds(), runIds: candidateRunIds(),
+          setupLeaseIds: setup.map(lease => lease.id), providerLeaseIds: setup.map(lease => lease.providerLeaseId) } };
+    }
+    const execution = candidates.filter(lease => !isWorkspaceLease(lease));
     if (execution.length > 0) {
       return { ok: false, code: "execution_lease",
         detail: { leaseIds: candidateIds(), runIds: candidateRunIds(),

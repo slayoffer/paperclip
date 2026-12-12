@@ -91,13 +91,16 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     expect(remaining.map(row => row.id)).toEqual([settled.id]);
   });
 
-  it("treats a mid-setup SSH workspace lease as a workspace lease, not an execution one", async () => {
-    // The SSH driver acquires the workspace lease before workspaceRealization is attached.
+  it("refuses a mid-setup SSH lease whole: provisioning may still be running there", async () => {
+    // The SSH driver acquires the workspace lease before workspaceRealization is attached, so a
+    // released lease with no realization cannot be proven idle; it fails the reset by name.
     const { agent, run } = await fixture();
     const early = await lease(run, { metadata: { driver: "ssh", host: "gone.example", port: 22 } });
+    const settled = await lease(run);
     const outcome = await resetAgentWorkspaceLeases(db, { agentId: agent.id, reason: "host gone", actor: "operator" });
-    expect(outcome.ok).toBe(true);
-    if (outcome.ok) expect(outcome.clearedLeaseIds).toEqual([early.id]);
+    expect(outcome).toMatchObject({ ok: false, code: "setup_lease_unproven",
+      detail: { leaseIds: expect.arrayContaining([early.id, settled.id]), runIds: [run.id], setupLeaseIds: [early.id] } });
+    expect(await db.select().from(environmentLeases).where(eq(environmentLeases.heartbeatRunId, run.id))).toHaveLength(2);
   });
 
   it("reports no_leases for an agent that exists without run history", async () => {
