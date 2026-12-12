@@ -3,7 +3,8 @@ import { runUsedConversationAdapter, type HeartbeatRunStopEvidence } from "./con
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
 import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
-import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
+import { hasBoundRemoteStopReceipt, hasRemoteTerminationReceipt, hasWorkspaceLeaseRelease, isWorkspaceLease, recordRemoteStopReceipt } from "./remote-execution-termination.js";
+import { probeLeaseRemoteLiveness, type SshRemoteLivenessProbe } from "./remote-liveness-probe.js";
 import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
 import { readPreDispatchRefusal } from "../modules/run-dispatch/domain/pre-dispatch-refusal.js";
 
@@ -28,41 +29,58 @@ export function isPreDispatchPolicyRefusal(run: Pick<HeartbeatRunStopEvidence,
 }
 
 /**
- * The columns the stop proof reads. result_json detoasts only for cancelled runs: the CASE keeps that blob out of
- * the scan for every other row, in one snapshot and one query (perf: a full-row select over an agent's 1,889 runs
- * read 492 MB, result_json alone 448 MB, at 30-37 s per stop check; SYNA-5295 follow-up).
+ * The columns the stop proof reads. result_json and context_snapshot detoast
+ * only for cancelled runs: the CASE keeps those blobs out of the scan for every
+ * other row, in one snapshot, without a second query.
  */
 const stopEvidenceColumns = {
   id: heartbeatRuns.id,
   companyId: heartbeatRuns.companyId,
   status: heartbeatRuns.status,
   finishedAt: heartbeatRuns.finishedAt,
-  controllerLeaseExpiresAt: heartbeatRuns.controllerLeaseExpiresAt,
   processPid: heartbeatRuns.processPid,
   processGroupId: heartbeatRuns.processGroupId,
   processStartedAt: heartbeatRuns.processStartedAt,
   startedAt: heartbeatRuns.startedAt,
-  runtimeMode: heartbeatRuns.runtimeMode,
-  executionStage: heartbeatRuns.executionStage,
   sessionIdAfter: heartbeatRuns.sessionIdAfter,
+  runtimeMode: heartbeatRuns.runtimeMode,
   runtimeModeResolvedAt: heartbeatRuns.runtimeModeResolvedAt,
+  executionStage: heartbeatRuns.executionStage,
   nativeIssueId: heartbeatRuns.nativeIssueId,
   nativeSessionId: heartbeatRuns.nativeSessionId,
   errorCode: heartbeatRuns.errorCode,
   controllerBootId: heartbeatRuns.controllerBootId,
+  controllerLeaseExpiresAt: heartbeatRuns.controllerLeaseExpiresAt,
   runnerProfileJson: heartbeatRuns.runnerProfileJson,
-  resultJson: sql<Record<string, unknown> | null>`case when ${heartbeatRuns.status} = 'cancelled' then ${heartbeatRuns.resultJson} else null end`,
-  // isPreDispatchReviewWait reads the snapshot of a cancelled connection-intent run: same CASE, same one query.
-  contextSnapshot: sql<Record<string, unknown> | null>`case when ${heartbeatRuns.status} = 'cancelled' then ${heartbeatRuns.contextSnapshot} else null end`,
+  resultJson: sql<HeartbeatRunStopEvidence["resultJson"]>`case when ${heartbeatRuns.status} = 'cancelled' then ${heartbeatRuns.resultJson} else null end`,
+  contextSnapshot: sql<HeartbeatRunStopEvidence["contextSnapshot"]>`case when ${heartbeatRuns.status} = 'cancelled' then ${heartbeatRuns.contextSnapshot} else null end`,
 } as const;
 
-/** Cancellation changes admission. Process and lease evidence controls cleanup.
- * A pause proves the stop of what it cancelled: a cancel that ended before
- * `historyBefore` needs no stop receipt, since the agent kept admitting work
- * after it. Live processes and open leases still block. */
-export async function agentExecutionsHaveStopped(db: Db, agentIds: string[], options: { historyBefore?: Date | null } = {}) {
-  if (!agentIds.length) return true;
-  const history = (at: Date | null | undefined) => Boolean(options.historyBefore && at && at < options.historyBefore);
+/** Cancellation changes admission. Process and lease evidence controls cleanup. */
+/** Cancellation changes admission. Process and lease evidence controls cleanup. */
+export async function agentExecutionsHaveStopped(
+  db: Db, agentIds: string[], options: StopProofOptions = {},
+) {
+  return (await agentExecutionStopBlocker(db, agentIds, options)) === null;
+}
+
+/** Test seam for the c3 liveness probe; production uses the SSH probe the lease's environment resolves. */
+export type StopProofOptions = { probeRemote?: (lease: { id: string; environmentId: string | null; companyId: string; metadata: Record<string, unknown> | null }) => Promise<SshRemoteLivenessProbe> };
+
+/** A check never runs more than this many liveness probes (each is one SSH round trip with a
+ * 10 s timeout); over budget the cure is a refusal, never a pass. */
+const REMOTE_LIVENESS_PROBES_PER_CHECK = 5;
+
+export async function agentExecutionStopBlocker(
+  db: Db, agentIds: string[], options: StopProofOptions = {},
+): Promise<string | null> {
+  if (!agentIds.length) return null;
+  const probeRemote: NonNullable<StopProofOptions["probeRemote"]> = options.probeRemote ??
+    (lease => probeLeaseRemoteLiveness(db, lease));
+  const probeBudget = { remaining: REMOTE_LIVENESS_PROBES_PER_CHECK };
+  // The stop proof reads master's evidence projection: result_json and context_snapshot detoast
+  // only for cancelled runs (one agent owned 1,889 runs; a full-row select detoasted 492 MB at
+  // 30-37 s per check). Kept on this function's shape.
   const runs: HeartbeatRunStopEvidence[] = await db.select(stopEvidenceColumns).from(heartbeatRuns)
     .where(inArray(heartbeatRuns.agentId, agentIds));
   const runIds = db.select({ id: heartbeatRuns.id }).from(heartbeatRuns).where(inArray(heartbeatRuns.agentId, agentIds));
@@ -70,13 +88,15 @@ export async function agentExecutionsHaveStopped(db: Db, agentIds: string[], opt
     inArray(environmentLeases.heartbeatRunId, runIds),
     inArray(sql`${environmentLeases.metadata}->>'agentId'`, agentIds),
   ));
-  if (leases.some(lease => (!lease.releasedAt && !(lease.status === "retained" && lease.cleanupStatus === "success")) || lease.status === "pending_cleanup" || lease.cleanupStatus === "failed")) return false;
+  if (leases.some(lease => (!lease.releasedAt && !(lease.status === "retained" && lease.cleanupStatus === "success")) || lease.status === "pending_cleanup" || lease.cleanupStatus === "failed")) return "environment_lease_unreleased";
   const coordinators = await db.select().from(nativeRunFinalizations)
     .where(inArray(nativeRunFinalizations.runId, runIds));
+  // The runs' own journal, read once: any execution-start event means the run reached a provider, so
+  // its released workspace lease cannot vouch for a remote command's end (review round 2 on SYNA-6309).
   const now = new Date();
   const abandoned = coordinators.filter(row => row.leaseOwner);
   if (abandoned.some(row => !row.leaseExpiresAt || row.leaseExpiresAt > now || row.resultId ||
-      runs.find(run => run.id === row.runId)?.status !== "cancelled")) return false;
+      runs.find(run => run.id === row.runId)?.status !== "cancelled")) return "native_finalization_owned";
   const absent = (pid: number) => {
     try { process.kill(pid, 0); return false; }
     catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
@@ -85,17 +105,41 @@ export async function agentExecutionsHaveStopped(db: Db, agentIds: string[], opt
     if (!coordinator.controllerPid || absent(coordinator.controllerPid)) continue;
     const observed = await readProcessStartedAt(coordinator.controllerPid).catch(() => null);
     if (!observed || !coordinator.controllerProcessStartedAt ||
-        new Date(observed).getTime() === coordinator.controllerProcessStartedAt.getTime()) return false;
+        new Date(observed).getTime() === coordinator.controllerProcessStartedAt.getTime()) return "native_controller_alive";
   }
   for (const run of runs) {
-    if (!["succeeded", "failed", "cancelled", "timed_out", "interrupted"].includes(run.status)) return false;
-    if (run.controllerLeaseExpiresAt && run.controllerLeaseExpiresAt > new Date()) return false;
+    if (!["succeeded", "failed", "cancelled", "timed_out", "interrupted"].includes(run.status)) return "run_not_terminal";
+    if (run.controllerLeaseExpiresAt && run.controllerLeaseExpiresAt > new Date()) return "run_controller_lease_held";
     const runLeases = leases.filter(lease => lease.heartbeatRunId === run.id);
     if (runLeases.some(lease => lease.provider && lease.provider !== "local")) {
-      if (run.status === "cancelled" && !(history(run.finishedAt) && runLeases.every(lease => history(lease.releasedAt))) &&
-          !runLeases.every(hasRemoteTerminationReceipt)) return false;
+      // A provider lease's workspace may host a remote command, and the lease release alone cannot
+      // prove that command ended: a killed local ssh client leaves the remote process running, and
+      // even a run with NO execution-start event can have an SSH setup command in flight (review
+      // round 1 on #171). So every released workspace lease without a receipt is decided by the
+      // liveness probe against the lease's pinned identity (SYNA-6309 rev 5 — no journal shortcut).
+      // Execution leases keep the receipt requirement.
+      if (run.status === "cancelled") {
+        for (const lease of runLeases) {
+          if (hasRemoteTerminationReceipt(lease)) continue;
+          // The SSH driver releases without a cleanup status, so a workspace lease's bound receipt
+          // is its stop proof on its own (the resource requirement is the release itself).
+          if (isWorkspaceLease(lease) && hasBoundRemoteStopReceipt(lease)) continue;
+          if (!hasWorkspaceLeaseRelease(lease)) return "remote_stop_unconfirmed";
+          if (probeBudget.remaining <= 0) return "remote_stop_unconfirmed";
+          probeBudget.remaining -= 1;
+          const { result: liveness, resolved } = await probeRemote(lease);
+          // `stopped` is the only passing result: a vanished host is unreadable (ssh 255 cannot
+          // distinguish it), and its row goes through the operator lease reset.
+          if (liveness !== "stopped") return "remote_stop_unconfirmed";
+          // The probe proved the remote command ended; persist the receipt so later checks read
+          // it instead of probing again.
+          await recordRemoteStopReceipt(db, lease, "probe", resolved ?? undefined).catch(() => false);
+        }
+      }
       continue;
     }
+    // Process evidence applies to runs without a provider lease: a sandbox PID lives in another
+    // process namespace, so checking it here would read an unrelated local process.
     let processAlive = Boolean(run.processPid && !absent(run.processPid));
     let groupAlive = Boolean(run.processGroupId && !absent(-run.processGroupId));
     if (processAlive && run.processStartedAt) {
@@ -105,11 +149,11 @@ export async function agentExecutionsHaveStopped(db: Db, agentIds: string[], opt
         if (run.processGroupId === run.processPid) groupAlive = false;
       }
     }
-    if (processAlive || groupAlive) return false;
-    if (run.status !== "cancelled" || !run.startedAt || history(run.finishedAt)) continue;
+    if (processAlive || groupAlive) return "run_process_alive";
+    if (run.status !== "cancelled" || !run.startedAt) continue;
     if (run.runtimeMode === "native" && !run.processPid && !run.processGroupId &&
         !await hasNativeLocalProcessStop(db, run.companyId, run.id) &&
-        !await isCancelledNativeStartup(db, run, coordinators.find(row => row.runId === run.id))) return false;
+        !await isCancelledNativeStartup(db, run, coordinators.find(row => row.runId === run.id))) return "native_stop_unproven";
     // The dispatch gate refused this run before any adapter was invoked and said so in its own
     // cancelling transaction, so no stop confirmation can ever follow. Demanding one parks the
     // agent's stop forever (SYNA-5938: two such runs produced 291,657 pending stop checks).
@@ -117,18 +161,18 @@ export async function agentExecutionsHaveStopped(db: Db, agentIds: string[], opt
     if (run.runtimeMode === "legacy" && !run.processPid && !run.processGroupId &&
         (run.resultJson?.executionCancellation as Record<string, unknown> | undefined)?.state !== "acknowledged" &&
         !(run.executionStage === "settled" && !await runUsedConversationAdapter(db, run)) &&
-        !await isCancelledNativeStartup(db, run, coordinators.find(row => row.runId === run.id))) return false;
+        !await isCancelledNativeStartup(db, run, coordinators.find(row => row.runId === run.id))) return "legacy_stop_unproven";
   }
   // Release an expired owner only after its cancelled execution has stop proof.
   for (const coordinator of abandoned) {
     const [cleared] = await db.update(nativeRunFinalizations).set({ leaseOwner: null, leaseExpiresAt: null, updatedAt: now })
       .where(and(eq(nativeRunFinalizations.runId, coordinator.runId),
         eq(nativeRunFinalizations.leaseOwner, coordinator.leaseOwner!),
-        eq(nativeRunFinalizations.leaseExpiresAt, coordinator.leaseExpiresAt!),
+        sql`date_trunc('milliseconds', ${nativeRunFinalizations.leaseExpiresAt}) = ${coordinator.leaseExpiresAt!.toISOString()}::timestamptz`,
         eq(nativeRunFinalizations.controllerGeneration, coordinator.controllerGeneration),
         eq(nativeRunFinalizations.phase, coordinator.phase), isNull(nativeRunFinalizations.resultId)))
       .returning({ runId: nativeRunFinalizations.runId });
-    if (!cleared) return false;
+    if (!cleared) return "native_finalization_release_raced";
   }
-  return true;
+  return null;
 }
