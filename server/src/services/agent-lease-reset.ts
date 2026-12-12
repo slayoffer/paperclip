@@ -1,0 +1,62 @@
+import { and, eq, inArray } from "drizzle-orm";
+import { activityLog, environmentLeases, heartbeatRuns, type Db } from "@paperclipai/db";
+import { hasBoundRemoteStopReceipt, isWorkspaceLease } from "./remote-execution-termination.js";
+
+/** One explicit operator decision to clear the workspace leases that can never be proven
+ * stopped (SYNA-6309 design rev 5, section "Operator lease reset"). This module is never called
+ * by code automatically, and NO stop-proof path imports it: the reset itself is the operator's
+ * decision, recorded BEFORE anything is cleared, and the activity_log row is what Anton reads.
+ * It never touches an execution lease and never a live (unreleased) lease; a request that would
+ * need one fails whole, with nothing cleared. Running a reset is a data deletion and stays with
+ * the operator. */
+export type AgentLeaseResetRequest = { agentId: string; reason: string; actor: string };
+
+export type AgentLeaseResetOutcome =
+  | { ok: true; auditId: string; clearedLeaseIds: string[] }
+  | { ok: false; code: "reason_required" | "actor_required" | "agent_not_found" | "no_leases" | "execution_lease" | "live_lease"; detail?: Record<string, unknown> };
+
+export async function resetAgentWorkspaceLeases(db: Db, request: AgentLeaseResetRequest): Promise<AgentLeaseResetOutcome> {
+  const reason = request.reason?.trim() ?? "";
+  const actor = request.actor?.trim() ?? "";
+  // A reset without a reason (or without a named actor) must fail, and nothing is even read.
+  if (!reason) return { ok: false, code: "reason_required" };
+  if (!actor) return { ok: false, code: "actor_required" };
+
+  return await db.transaction(async tx => {
+    const [agent] = await tx.select({ id: heartbeatRuns.agentId, companyId: heartbeatRuns.companyId })
+      .from(heartbeatRuns).where(eq(heartbeatRuns.agentId, request.agentId)).limit(1);
+    if (!agent) return { ok: false, code: "agent_not_found" };
+
+    const rows = await tx.select({ lease: environmentLeases, runStatus: heartbeatRuns.status, runId: heartbeatRuns.id })
+      .from(environmentLeases).innerJoin(heartbeatRuns, eq(heartbeatRuns.id, environmentLeases.heartbeatRunId))
+      .where(and(eq(heartbeatRuns.agentId, request.agentId), eq(heartbeatRuns.status, "cancelled")));
+    // Only the stop-blocking set is a candidate: a released workspace lease that carries no
+    // receipt. Everything else is outside the reset's scope and stays untouched.
+    const candidates = rows
+      .map(row => row.lease)
+      .filter(lease => !hasBoundRemoteStopReceipt(lease));
+    if (candidates.length === 0) return { ok: false, code: "no_leases" };
+    const execution = candidates.filter(lease => !isWorkspaceLease(lease));
+    if (execution.length > 0) {
+      return { ok: false, code: "execution_lease",
+        detail: { leaseIds: execution.map(lease => lease.id), providerLeaseIds: execution.map(lease => lease.providerLeaseId) } };
+    }
+    const live = candidates.filter(lease => !lease.releasedAt || lease.status === "active" || lease.status === "pending_cleanup");
+    if (live.length > 0) {
+      return { ok: false, code: "live_lease", detail: { leaseIds: live.map(lease => lease.id), statuses: live.map(lease => lease.status) } };
+    }
+
+    const clearedLeaseIds = candidates.map(lease => lease.id);
+    // The audit record is written FIRST, inside the same transaction: if the clear cannot commit,
+    // the record cannot exist either, so no audit row ever describes a state that did not happen.
+    const [audit] = await tx.insert(activityLog).values({
+      companyId: agent.companyId, actorType: "operator", actorId: actor,
+      action: "environment_lease_reset", entityType: "agent", entityId: request.agentId,
+      agentId: request.agentId,
+      details: { reason, leaseIds: clearedLeaseIds, runIds: [...new Set(candidates.map(lease => lease.heartbeatRunId))],
+        at: new Date().toISOString() },
+    }).returning({ id: activityLog.id });
+    await tx.delete(environmentLeases).where(inArray(environmentLeases.id, clearedLeaseIds));
+    return { ok: true, auditId: audit!.id, clearedLeaseIds };
+  });
+}
