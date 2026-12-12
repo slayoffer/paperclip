@@ -28,11 +28,21 @@ describe("remote liveness probe classification", () => {
     expect(classifyRemoteLivenessError(new Error("boom"))).toBe("unreadable");
   });
 
-  it("quotes the workspace path and refuses a host without procfs", () => {
+  it("quotes the workspace path and refuses every unusable scan", () => {
     const command = remoteLivenessCommand("/home/user/it's a workspace");
     expect(command).toContain("[ ! -d /proc/self ]");
+    expect(command).toContain("command -v readlink");
     expect(command).toContain("PAPERCLIP_REMOTE_UNREADABLE");
     expect(command).toContain("cwd='/home/user/it'\"'\"'s a workspace'");
-    expect(command).toContain('case "$c" in "$cwd"|"$cwd"/*)');
+    expect(command).toContain('resolved=$(readlink -f -- "$cwd"');
+    expect(command).toContain('case "$c" in "$cwd"|"$cwd"/*|"$resolved"|"$resolved"/*)');
+    // An empty scan is unreadable, never absent.
+    expect(command).toContain('if [ "$seen" -eq 0 ]');
+  });
+
+  it("keeps a temporary resolver failure out of the absent class", () => {
+    const transient = Object.assign(new Error("Command failed"),
+      { stderr: "ssh: Could not resolve hostname box: Temporary failure in name resolution" });
+    expect(classifyRemoteLivenessError(transient)).toBe("unreadable");
   });
 });

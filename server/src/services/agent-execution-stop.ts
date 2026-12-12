@@ -4,7 +4,7 @@ import { runUsedConversationAdapter, type HeartbeatRunStopEvidence } from "./con
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { environmentLeases, heartbeatRunEvents, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
 import { hasNativeLocalProcessStop } from "./native-local-process-stop.js";
-import { hasBoundRemoteStopReceipt, hasHostAbsentAcceptance, hasRemoteTerminationReceipt, hasWorkspaceLeaseRelease, isWorkspaceLease, recordRemoteStopReceipt } from "./remote-execution-termination.js";
+import { hasBoundRemoteStopReceipt, hasHostAbsentAcceptance, hasRemoteTerminationReceipt, hasWorkspaceLeaseRelease, isWorkspaceLease, readRemoteLivenessResult, recordRemoteLivenessResult, recordRemoteStopReceipt } from "./remote-execution-termination.js";
 import { probeLeaseRemoteLiveness, type SshRemoteLiveness } from "./remote-liveness-probe.js";
 import { isCancelledNativeStartup } from "./cancelled-native-startup.js";
 import { executionStartedEventPredicate } from "./pre-dispatch-execution-evidence.js";
@@ -136,14 +136,22 @@ export async function agentExecutionStopBlocker(
           if (isWorkspaceLease(lease) && hasBoundRemoteStopReceipt(lease)) continue;
           if (!hasWorkspaceLeaseRelease(lease)) return "remote_stop_unconfirmed";
           if (!executionStartedIds.has(run.id)) continue;
+          // A recorded absence with its signed acceptance settles the row without another probe,
+          // so accepted rows never spend the budget again.
+          if (readRemoteLivenessResult(lease)?.result === "host_absent" && hasHostAbsentAcceptance(lease)) continue;
           if (probeBudget.remaining <= 0) return "remote_stop_unconfirmed";
           probeBudget.remaining -= 1;
           const liveness = await probeRemote(lease);
           if (liveness === "alive" || liveness === "unreadable") return "remote_stop_unconfirmed";
           if (liveness === "host_absent") {
             // A host that went away is distinct from one that stopped answering, and only a
-            // coordinator-signed, evidence-backed acceptance releases the row.
-            if (!hasHostAbsentAcceptance(lease)) return "remote_stop_unconfirmed:host_absent";
+            // coordinator-signed, evidence-backed acceptance releases the row. Record the outcome
+            // even when no acceptance exists, so the evidence and the short-circuit above persist.
+            const at = new Date().toISOString();
+            await recordRemoteLivenessResult(db, lease, "host_absent").catch(() => false);
+            const withOutcome = { ...lease, metadata: { ...(lease.metadata ?? {}),
+              remoteLiveness: { result: "host_absent", at, host: lease.metadata?.host, port: lease.metadata?.port } } };
+            if (!hasHostAbsentAcceptance(withOutcome)) return "remote_stop_unconfirmed:host_absent";
             continue;
           }
           // The probe proved the remote command ended; persist the receipt so later checks read

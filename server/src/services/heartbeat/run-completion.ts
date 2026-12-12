@@ -718,7 +718,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
     // The adapter observed the remote command's exit (any code): that ends any SSH workspace
     // command of this run, so record the bound stop receipt (SYNA-6309 design, Part 1).
     if (typeof adapterResult.exitCode === "number") {
-      await recordObservedRemoteExitForRun(db, run.id).catch(() => 0);
+      await recordObservedRemoteExitForRun(db, run.id, adapterResult.exitCode).catch(() => 0);
     }
     const persistedRunWrite = await measureRunPhase("completion.terminal_write", () => setRunStatusIfRunning(
       run.id,

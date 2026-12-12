@@ -76,8 +76,13 @@ export async function recordRemoteStopReceipt(
 }
 
 /** The run adapter observed the remote command's exit, so every workspace lease of the run that
- * still lacks a receipt gets one. Execution leases write their own receipts. */
-export async function recordObservedRemoteExitForRun(db: Db, heartbeatRunId: string): Promise<number> {
+ * still lacks a receipt gets one. Execution leases write their own receipts. Exit 255 is the SSH
+ * client's own transport failure, not the remote command's exit (the SSH execution path's stop
+ * notification excludes it the same way); a missing or out-of-range code is no observation. */
+export async function recordObservedRemoteExitForRun(
+  db: Db, heartbeatRunId: string, exitCode: number | null,
+): Promise<number> {
+  if (typeof exitCode !== "number" || !Number.isInteger(exitCode) || exitCode < 0 || exitCode >= 255) return 0;
   const leases = await db.select().from(environmentLeases).where(eq(environmentLeases.heartbeatRunId, heartbeatRunId));
   let written = 0;
   for (const lease of leases) {
@@ -87,15 +92,40 @@ export async function recordObservedRemoteExitForRun(db: Db, heartbeatRunId: str
   return written;
 }
 
+/** The persisted outcome of the liveness probe for this lease (evidence for the acceptance). */
+export function readRemoteLivenessResult(lease: Pick<ReceiptLease, "metadata">): {
+  result: string; at: string; host: unknown;
+} | null {
+  const observed = lease.metadata?.remoteLiveness as Record<string, unknown> | undefined;
+  if (!observed || typeof observed.result !== "string" || typeof observed.at !== "string") return null;
+  return { result: observed.result, at: observed.at, host: observed.host };
+}
+
 /** Coordinator-signed acceptance for a row whose host is ABSENT (route or DNS gone), never merely
- * unreachable. Read only when the liveness probe's own result for this exact lease and host is
- * host_absent; the shape is pinned in docs/design/remote-execution-stop-proof.md. */
+ * unreachable. It counts only when the lease itself recorded a probe result of host_absent for the
+ * same endpoint the marker names; the shape is pinned in docs/design/remote-execution-stop-proof.md. */
 export function hasHostAbsentAcceptance(lease: ReceiptLease): boolean {
   const record = lease.metadata?.remoteStopHostAbsentAcceptance as Record<string, unknown> | undefined;
+  const observed = readRemoteLivenessResult(lease);
   return Boolean(record && record.version === 1 && record.leaseId === lease.id &&
     record.runId === lease.heartbeatRunId && record.host === lease.metadata?.host &&
-    typeof record.evidence === "string" && record.evidence.trim().length > 0 &&
-    typeof record.date === "string" && typeof record.operator === "string");
+    record.port === lease.metadata?.port && typeof record.port === "number" &&
+    typeof record.evidence === "string" && record.evidence.trim().length >= 10 &&
+    typeof record.date === "string" && /^\d{4}-\d{2}-\d{2}/.test(record.date) &&
+    typeof record.operator === "string" && record.operator.trim().length > 0 &&
+    observed?.result === "host_absent" && observed.host === lease.metadata?.host);
+}
+
+/** Persist a probe outcome on the lease, so a later check reads it instead of probing again. */
+export async function recordRemoteLivenessResult(
+  db: Db, lease: Lease, result: "host_absent" | "stopped",
+): Promise<boolean> {
+  const updated = await environmentService(db).updateLeaseMetadata(lease.id, {
+    ...(lease.metadata ?? {}),
+    remoteLiveness: { result, at: new Date().toISOString(), host: lease.metadata?.host,
+      port: lease.metadata?.port },
+  });
+  return Boolean(updated);
 }
 
 /** The lease was released with successful cleanup and its bound stop receipt.

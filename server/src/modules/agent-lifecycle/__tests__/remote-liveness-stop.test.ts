@@ -48,7 +48,9 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     // Part 1: the adapter saw the remote command exit (any code), so every workspace lease of
     // the run gets the bound stop receipt.
     const { agent, run, lease } = await workspaceLeaseRun();
-    expect(await recordObservedRemoteExitForRun(db, run.id)).toBe(1);
+    expect(await recordObservedRemoteExitForRun(db, run.id, 0)).toBe(1);
+    // Exit 255 is the SSH client's own transport failure, never the remote command's exit.
+    expect(await recordObservedRemoteExitForRun(db, run.id, 255)).toBe(0);
     const [changed] = await db.select().from(environmentLeases).where(eq(environmentLeases.id, lease.id));
     expect(changed!.metadata?.remoteExecutionTermination).toMatchObject({ source: "observed-exit", state: "stopped" });
     expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(true);
@@ -76,15 +78,22 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
   });
 
   it("distinguishes an absent host and releases it only with a signed acceptance", async () => {
-    const { agent, run, lease } = await workspaceLeaseRun({ driver: "ssh", workspaceRealization: {}, host: "gone.example" });
+    const { agent, run, lease } = await workspaceLeaseRun({ driver: "ssh", workspaceRealization: {}, host: "gone.example", port: 22 });
     const probe = { probeRemote: async () => "host_absent" as const };
     expect(await agentExecutionStopBlocker(db, [agent.id], probe)).toBe("remote_stop_unconfirmed:host_absent");
     const acceptance = { version: 1, leaseId: lease.id, runId: run.id, host: "gone.example",
       port: 22, evidence: "ENOTFOUND gone.example; last seen 2026-12-01", date: "2026-12-12",
       operator: "coordinator message #1" };
-    await db.update(environmentLeases).set({ metadata: { ...lease.metadata, remoteStopHostAbsentAcceptance: acceptance } })
+    // Re-read the row: the first check persisted its host_absent outcome on the lease, and the
+    // acceptance is added beside that evidence, never over it.
+    const [fresh] = await db.select().from(environmentLeases).where(eq(environmentLeases.id, lease.id));
+    expect(fresh!.metadata?.remoteLiveness).toMatchObject({ result: "host_absent", host: "gone.example" });
+    await db.update(environmentLeases).set({ metadata: { ...fresh!.metadata, remoteStopHostAbsentAcceptance: acceptance } })
       .where(eq(environmentLeases.id, lease.id));
-    expect(await agentExecutionsHaveStopped(db, [agent.id], probe)).toBe(true);
+    // The recorded absence plus the signed acceptance settles the row with no second probe.
+    expect(await agentExecutionsHaveStopped(db, [agent.id], {
+      probeRemote: async () => { throw new Error("accepted row must not probe again"); },
+    })).toBe(true);
   });
 
   it("refuses after the probe budget is spent", async () => {
