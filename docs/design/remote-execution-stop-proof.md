@@ -47,8 +47,15 @@ leaves the field out; a lease without a complete pin can never be proven stopped
   3. scans the login UID's processes' cwds (raw, pinned-resolved), skipping kernel threads only
      (empty cmdline read as content, never as size);
   4. `stopped` writes the bound receipt (`source: "probe"`, the pin digest included) so later
-     checks read it and never probe again; `alive` refuses; `host_absent` (route or name gone,
-     distinct from timeout/auth, never a temporary resolver failure) refuses with its own code.
+     checks read it and never probe again; `alive` refuses; every SSH failure (`unreadable`)
+     refuses. There is NO `host_absent` result: ssh exit 255 is also a remote command's own
+     exit status, so the probe can never establish that a host is gone — a vanished host is
+     `unreadable`, and its row is the operator reset's business.
+
+A pinned lease also records the EXACT sorted host-key set for the endpoint, matched the way
+OpenSSH matches it: the bare hostname on port 22, `[host]:port` otherwise, `*`/`?` patterns
+counted, and `!pattern` negations honored. A single-fingerprint record is not a pin (a lease
+carrying one reads as unpinned: refusal).
 
 ## Historical rows
 
@@ -79,9 +86,8 @@ reason must fail. Build order: after this design's probe chain merges.
 
 A pin captures the lease endpoint at acquisition. A machine that is re-imaged with a new
 machine-id, or a workspace whose directory is replaced with a new inode, refuses forever — by
-design: the proof has no honest way to certify what it did not see. The operator route for such a
-row is the same per-row, signed acceptance used above (row, host, the evidence line, date, and
-the coordinator's word).
+design: the proof has no honest way to certify what it did not see. Such a row is the operator
+lease reset's business; the stop proof never reads a per-row marker as evidence.
 
 Two residuals stay open, both documented rather than worked around:
 
