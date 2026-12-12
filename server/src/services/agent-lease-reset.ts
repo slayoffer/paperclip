@@ -35,15 +35,23 @@ export async function resetAgentWorkspaceLeases(db: Db, request: AgentLeaseReset
     const candidates = rows
       .map(row => row.lease)
       .filter(lease => !hasBoundRemoteStopReceipt(lease));
-    if (candidates.length === 0) return { ok: false, code: "no_leases" };
+    // Every refusal that read the database names the EXACT lease and run ids involved, so the
+    // operator's answer can name them (a card must be able to cite rows without another query).
+    const candidateIds = () => candidates.map(lease => lease.id);
+    const candidateRunIds = () => [...new Set(candidates.map(lease => lease.heartbeatRunId))];
+    if (candidates.length === 0) return { ok: false, code: "no_leases", detail: { leaseIds: [], runIds: [] } };
     const execution = candidates.filter(lease => !isWorkspaceLease(lease));
     if (execution.length > 0) {
       return { ok: false, code: "execution_lease",
-        detail: { leaseIds: execution.map(lease => lease.id), providerLeaseIds: execution.map(lease => lease.providerLeaseId) } };
+        detail: { leaseIds: candidateIds(), runIds: candidateRunIds(),
+          executionLeaseIds: execution.map(lease => lease.id),
+          providerLeaseIds: execution.map(lease => lease.providerLeaseId) } };
     }
     const live = candidates.filter(lease => !lease.releasedAt || lease.status === "active" || lease.status === "pending_cleanup");
     if (live.length > 0) {
-      return { ok: false, code: "live_lease", detail: { leaseIds: live.map(lease => lease.id), statuses: live.map(lease => lease.status) } };
+      return { ok: false, code: "live_lease",
+        detail: { leaseIds: candidateIds(), runIds: candidateRunIds(),
+          liveLeaseIds: live.map(lease => lease.id), statuses: live.map(lease => lease.status) } };
     }
 
     const clearedLeaseIds = candidates.map(lease => lease.id);
@@ -53,7 +61,7 @@ export async function resetAgentWorkspaceLeases(db: Db, request: AgentLeaseReset
       companyId: agent.companyId, actorType: "operator", actorId: actor,
       action: "environment_lease_reset", entityType: "agent", entityId: request.agentId,
       agentId: request.agentId,
-      details: { reason, leaseIds: clearedLeaseIds, runIds: [...new Set(candidates.map(lease => lease.heartbeatRunId))],
+      details: { reason, leaseIds: clearedLeaseIds, runIds: candidateRunIds(),
         at: new Date().toISOString() },
     }).returning({ id: activityLog.id });
     await tx.delete(environmentLeases).where(inArray(environmentLeases.id, clearedLeaseIds));

@@ -56,7 +56,9 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     const workspace = await lease(run);
     const execution = await lease(run, { metadata: { driver: "sandbox" } });
     const outcome = await resetAgentWorkspaceLeases(db, { agentId: agent.id, reason: "host gone", actor: "operator" });
-    expect(outcome).toMatchObject({ ok: false, code: "execution_lease" });
+    expect(outcome).toMatchObject({ ok: false, code: "execution_lease",
+      detail: { leaseIds: expect.arrayContaining([workspace.id, execution.id]), runIds: [run.id],
+        executionLeaseIds: [execution.id] } });
     const remaining = await db.select({ id: environmentLeases.id }).from(environmentLeases)
       .where(eq(environmentLeases.heartbeatRunId, run.id));
     expect(remaining.map(row => row.id).sort()).toEqual([workspace.id, execution.id].sort());
@@ -92,6 +94,6 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
   it("reports no_leases when nothing is provably blocked", async () => {
     const { agent } = await fixture();
     const outcome = await resetAgentWorkspaceLeases(db, { agentId: agent.id, reason: "host gone", actor: "operator" });
-    expect(outcome).toEqual({ ok: false, code: "no_leases" });
+    expect(outcome).toEqual({ ok: false, code: "no_leases", detail: { leaseIds: [], runIds: [] } });
   });
 });
