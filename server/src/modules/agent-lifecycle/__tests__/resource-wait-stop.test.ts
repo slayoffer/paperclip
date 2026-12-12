@@ -7,6 +7,7 @@ import { resolveExternalTestDatabaseUrl } from "../../../__tests__/helpers/exter
 import { createAgentLifecycle, configureAgentLifecycle } from "../../../services/agent-lifecycle.js";
 import { createLifecycleDriver } from "../../../services/agent-lifecycle-driver.js";
 import { agentExecutionsHaveStopped } from "../../../services/agent-execution-stop.js";
+import { environmentService } from "../../../services/environments.js";
 import { withoutAdapterPreDispatchRefusal } from "../../run-dispatch/domain/pre-dispatch-refusal.js";
 import { canRetryStoppedRun } from "../../../services/cancelled-native-startup.js";
 import { legacyExecutionNeedsReconciliation } from "../../../services/legacy-execution-recovery.js";
@@ -181,6 +182,69 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     const [changed] = await db.update(heartbeatRuns).set({ nativeIssueId: issue.id }).where(eq(heartbeatRuns.id, run.id)).returning();
     await db.insert(nativeRunFinalizations).values({ companyId: run.companyId, runId: run.id, issueId: issue.id, phase: "observed" });
     expect(await canRetryStoppedRun(db, changed)).toBe(false);
+    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
+  });
+
+  it("records the release on every expiry write", async () => {
+    // SYNA-6309 (a): the only writer of status='expired' sets releasedAt in the same update, so no
+    // expired row can exist without it (the historical rows that blocked two agents came from an older build).
+    const { run } = await fixture();
+    await db.insert(environmentLeases).values({ companyId: run.companyId, heartbeatRunId: run.id,
+      provider: "ssh", providerLeaseId: "expiry-lease-1", status: "active" });
+    const released = await environmentService(db).releaseLeasesForRun(run.id, "expired");
+    expect(released.length).toBe(1);
+    expect(released[0]).toMatchObject({ status: "expired" });
+    expect(released[0]!.releasedAt).not.toBeNull();
+  });
+
+  it("stops a cancelled run whose only lease is a released SSH workspace lease", async () => {
+    // SYNA-6309: an SSH workspace lease runs no execution process, so its recorded release with
+    // successful cleanup is its termination record; no provider-execution receipt can exist.
+    const { agent, run } = await fixture();
+    await db.insert(environmentLeases).values({ companyId: run.companyId, heartbeatRunId: run.id,
+      provider: "ssh", providerLeaseId: "workspace-lease-1", status: "released", releasedAt: new Date(0),
+      cleanupStatus: "success",
+      metadata: { driver: "ssh", host: "192.168.1.87", port: 22, remoteCwd: "/home/slayo/paperclip-work",
+        workspaceRealization: { createdAt: "2000-01-01T00:00:00Z" } } });
+    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(true);
+  });
+
+  it("stops a cancelled run whose workspace lease was released without a cleanup status", async () => {
+    // The SSH driver releases without a cleanup status (releaseRunLease passes none); requiring one
+    // would keep normal releases blocked, which is the defect this exemption closes.
+    const { agent, run } = await fixture();
+    await db.insert(environmentLeases).values({ companyId: run.companyId, heartbeatRunId: run.id,
+      provider: "ssh", providerLeaseId: "workspace-lease-3", status: "released", releasedAt: new Date(0),
+      cleanupStatus: null, metadata: { driver: "ssh", workspaceRealization: {} } });
+    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(true);
+  });
+
+  it("a workspace release never masks a run with execution evidence", async () => {
+    // The release proves the WORKSPACE was released, never that a remote command ended: a run whose
+    // own journal carries an execution-start event keeps its proof.
+    const { agent, run } = await fixture();
+    await db.insert(environmentLeases).values({ companyId: run.companyId, heartbeatRunId: run.id,
+      provider: "ssh", providerLeaseId: "workspace-lease-4", status: "released", releasedAt: new Date(0),
+      metadata: { driver: "ssh", workspaceRealization: {} } });
+    await db.insert(heartbeatRunEvents).values({ companyId: run.companyId, agentId: agent.id, runId: run.id,
+      seq: 1, eventType: "adapter.invoke" });
+    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
+  });
+
+  it("keeps the stop pending for an execution lease released without a receipt", async () => {
+    // The workspace exemption is kind-specific: a released execution lease still needs its bound receipt.
+    const { agent, run } = await fixture();
+    await db.insert(environmentLeases).values({ companyId: run.companyId, heartbeatRunId: run.id,
+      provider: "ssh", providerLeaseId: "execution-lease-1", status: "released", releasedAt: new Date(0),
+      cleanupStatus: "success", metadata: { driver: "sandbox" } });
+    expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
+  });
+
+  it("keeps the stop pending for a workspace lease that was never released", async () => {
+    const { agent, run } = await fixture();
+    await db.insert(environmentLeases).values({ companyId: run.companyId, heartbeatRunId: run.id,
+      provider: "ssh", providerLeaseId: "workspace-lease-2", status: "active", cleanupStatus: null,
+      metadata: { driver: "ssh", workspaceRealization: {} } });
     expect(await agentExecutionsHaveStopped(db, [agent.id])).toBe(false);
   });
 
