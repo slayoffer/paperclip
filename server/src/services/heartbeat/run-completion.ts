@@ -719,7 +719,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
     // evidence: that ends any SSH workspace command of this run, so record the bound stop receipt
     // (SYNA-6309 design, Part 1). The semantic `exitCode` is NOT evidence: the ACPX engine sets a
     // synthetic 0/1 from turn outcome, even when the remote runtime close failed.
-    const observedTerminalExit = (adapterResult as { acpProcessTerminalExitCode?: unknown }).acpProcessTerminalExitCode;
+    const observedTerminalExit = (adapterResult.resultJson as Record<string, unknown> | null | undefined)?.acpProcessTerminalExitCode;
     if (typeof observedTerminalExit === "number") {
       await recordObservedRemoteExitForRun(db, run.id, observedTerminalExit).catch(() => 0);
     }

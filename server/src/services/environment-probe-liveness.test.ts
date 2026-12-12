@@ -41,6 +41,8 @@ describe("remote liveness probe classification", () => {
     // resolution refuses.
     expect(command).toContain('if [ "$seen" -eq 0 ]');
     expect(command).toContain('stat -c %u "$p"');
+    // A kernel thread (empty cmdline, no cwd) is skipped, not read as a failure.
+    expect(command).toContain('[ -s "$p/cmdline" ]');
     expect(command).toContain('"$resolved" != "$recorded"');
   });
 

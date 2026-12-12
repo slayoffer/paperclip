@@ -36,7 +36,9 @@ export function remoteLivenessCommand(remoteCwd: string, recordedResolution = ""
     'uid=$(id -u 2>/dev/null) || { echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }',
     "seen=0",
     'for p in /proc/[0-9]*; do own=$(stat -c %u "$p" 2>/dev/null) || continue; [ "$own" = "$uid" ] || continue',
-    'c=$(readlink "$p/cwd" 2>/dev/null) || { echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }; seen=$((seen+1))',
+    // A kernel thread of the same UID has no cwd and an empty cmdline: it is skipped, not read as
+    // a failure. Any user-space process with an unreadable cwd makes the scan unreadable.
+    'c=$(readlink "$p/cwd" 2>/dev/null) || { if [ -s "$p/cmdline" ]; then echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; fi; continue; }; seen=$((seen+1))',
     `case "$c" in "$cwd"|"$cwd"/*|"$resolved"|"$resolved"/*) echo ${SSH_REMOTE_LIVENESS_ALIVE}; exit 0;; esac`,
     "done",
     `if [ "$seen" -eq 0 ]; then echo ${SSH_REMOTE_LIVENESS_UNREADABLE}; exit 0; fi`,
@@ -107,9 +109,12 @@ export async function probeLeaseRemoteLiveness(
     if (parsed.driver !== "ssh") return { result: "unreadable", resolved: null };
     if (parsed.config.host !== lease.metadata?.host || parsed.config.port !== lease.metadata?.port ||
         parsed.config.username !== lease.metadata?.username) return { result: "unreadable", resolved: null };
-    if (!parsed.config.strictHostKeyChecking && !parsed.config.knownHosts) return { result: "unreadable", resolved: null };
+    // Verified host identity only: with strict checking off the SSH helper ignores any known-hosts
+    // file and uses /dev/null, so an unverified endpoint could supply the verdict.
+    if (parsed.config.strictHostKeyChecking !== true) return { result: "unreadable", resolved: null };
     const liveness = lease.metadata?.remoteLiveness as Record<string, unknown> | undefined;
-    const recorded = typeof liveness?.resolved === "string" ? liveness.resolved : "";
+    const recordedResolved = typeof lease.metadata?.remoteCwdResolved === "string" ? lease.metadata.remoteCwdResolved : "";
+    const recorded = typeof liveness?.resolved === "string" ? liveness.resolved : recordedResolved;
     return await probeSshRemoteExecution(parsed.config, remoteCwd, recorded, timeoutMs);
   } catch {
     return { result: "unreadable", resolved: null };
