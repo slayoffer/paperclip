@@ -82,3 +82,12 @@ machine-id, or a workspace whose directory is replaced with a new inode, refuses
 design: the proof has no honest way to certify what it did not see. The operator route for such a
 row is the same per-row, signed acceptance used above (row, host, the evidence line, date, and
 the coordinator's word).
+
+Two residuals stay open, both documented rather than worked around:
+
+- The launch verifies the pinned BASE directory; the Codex adapter's per-run staging directory
+  under it is not re-pinned, so a swap inside the pinned subtree is not observable.
+- OpenSSH runs the account's login shell before the isolated command starts. A run that can
+  write the account's shell startup files could therefore influence the probe. Closing it needs
+  a probe run as a different (non-account) user, which the environment configuration does not
+  define today; until then this is a named account-trust boundary, not a claim of isolation.
