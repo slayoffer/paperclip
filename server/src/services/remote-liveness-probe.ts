@@ -55,8 +55,10 @@ export function remoteLivenessCommand(): string {
     // split it into a false match; grep -z reads NUL-delimited records. A failed copy is
     // unreadable, never a silent miss.
     '/bin/cat "$p/cmdline" > "$argf" 2>/dev/null || { /bin/rm -f "$argf"; echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }',
-    '/bin/grep -zFxq -- "$PIN_CWD" "$argf" 2>/dev/null && { /bin/rm -f "$argf"; echo ' + SSH_REMOTE_LIVENESS_ALIVE + '; exit 0; }',
-    '/bin/grep -zFq -- "$PIN_CWD_SUB" "$argf" 2>/dev/null && { /bin/rm -f "$argf"; echo ' + SSH_REMOTE_LIVENESS_ALIVE + '; exit 0; }',
+    // In GNU grep, 1 means "no match" and anything above 1 is the tool failing: only 1 may be a
+    // miss; a failed scan is unreadable and never a silent stopped.
+    '/bin/grep -zFxq -- "$PIN_CWD" "$argf" 2>/dev/null; rc=$?; [ "$rc" -gt 1 ] && { /bin/rm -f "$argf"; echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }; [ "$rc" -eq 0 ] && { /bin/rm -f "$argf"; echo ' + SSH_REMOTE_LIVENESS_ALIVE + '; exit 0; }',
+    '/bin/grep -zFq -- "$PIN_CWD_SUB" "$argf" 2>/dev/null; rc=$?; [ "$rc" -gt 1 ] && { /bin/rm -f "$argf"; echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; }; [ "$rc" -eq 0 ] && { /bin/rm -f "$argf"; echo ' + SSH_REMOTE_LIVENESS_ALIVE + '; exit 0; }',
     '/bin/rm -f "$argf"',
     'c=$(/usr/bin/readlink "$p/cwd" 2>/dev/null) || { if [ -n "$(/usr/bin/tr -d "\\000" < "$p/cmdline" 2>/dev/null)" ]; then echo ' + SSH_REMOTE_LIVENESS_UNREADABLE + '; exit 0; fi; continue; }; seen=$((seen+1))',
     'case "$c" in "$PIN_CWD"|"$PIN_CWD"/*|"$resolved"|"$resolved"/*) echo ' + SSH_REMOTE_LIVENESS_ALIVE + '; exit 0;; esac',
