@@ -1,0 +1,120 @@
+import { createHash } from "node:crypto";
+import { runSshCommand, shellQuote, type SshConnectionConfig } from "@paperclipai/adapter-utils/ssh";
+
+/** The identity a workspace lease was acquired against (SYNA-6309 rev 5, probe-only proof).
+ * The probe proves a stop only when the machine, the host key and the workspace directory it
+ * scans are exactly the ones the launch used; anything unpinned or mismatched is unreadable. */
+export type RemoteIdentityPin = {
+  version: 1;
+  host: string;
+  port: number;
+  username: string;
+  hostKeySha256: string;
+  machineId: string;
+  cwdResolved: string;
+  cwdInode: string;
+  at: string;
+};
+
+export type ObservedRemoteIdentity = {
+  machineId: string;
+  cwdResolved: string;
+  cwdInode: string;
+};
+
+export type RemoteIdentityVerdict = "ok" | "missing_pin" | "host_key_mismatch" | "machine_mismatch" | "workspace_mismatch";
+
+export function readRemoteIdentityPin(metadata: Record<string, unknown> | null | undefined): RemoteIdentityPin | null {
+  const pin = metadata?.remoteIdentityPin as Partial<RemoteIdentityPin> | undefined;
+  if (!pin || pin.version !== 1) return null;
+  const complete = typeof pin.host === "string" && pin.host.length > 0 &&
+    typeof pin.port === "number" && Number.isInteger(pin.port) &&
+    typeof pin.username === "string" && pin.username.length > 0 &&
+    typeof pin.hostKeySha256 === "string" && pin.hostKeySha256.length > 0 &&
+    typeof pin.machineId === "string" && pin.machineId.length > 0 &&
+    typeof pin.cwdResolved === "string" && pin.cwdResolved.startsWith("/") &&
+    typeof pin.cwdInode === "string" && pin.cwdInode.length > 0 &&
+    typeof pin.at === "string";
+  return complete ? pin as RemoteIdentityPin : null;
+}
+
+/** The fingerprints of the host-key lines a known-hosts text provides for this endpoint. */
+export function hostKeyFingerprints(knownHosts: string | null, host: string, port: number): string[] {
+  if (!knownHosts) return [];
+  // OpenSSH matches a bare name entry only for the default port; any other port needs [host]:port.
+  const names = new Set<string>([`[${host}]:${port}`, ...(port === 22 ? [host] : [])]);
+  const out: string[] = [];
+  for (const line of knownHosts.split(/\r?\n/)) {
+    const fields = line.trim().split(/\s+/);
+    if (fields.length < 3) continue;
+    const [entry, , blob] = fields;
+    if (!entry || !blob || entry.startsWith("#")) continue;
+    if (!entry.split(",").some(name => names.has(name))) continue;
+    try {
+      const digest = createHash("sha256").update(Buffer.from(blob, "base64")).digest("base64").replace(/=+$/, "");
+      out.push(`SHA256:${digest}`);
+    } catch {
+      // An unreadable key line contributes no fingerprint.
+    }
+  }
+  return out;
+}
+
+/** One SSH call that observes the remote identity: machine id, workspace resolution and inode. */
+export async function observeRemoteIdentity(
+  config: SshConnectionConfig, remoteCwd: string, timeoutMs = 10_000,
+): Promise<ObservedRemoteIdentity | null> {
+  const script = [
+    'machine=$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null)',
+    `cwd=${shellQuote(remoteCwd)}`,
+    'resolved=$(readlink -f -- "$cwd" 2>/dev/null) || exit 3',
+    'inode=$(stat -c %i -- "$resolved" 2>/dev/null) || exit 4',
+    'printf "%s\\n%s\\n%s\\n" "$machine" "$resolved" "$inode"',
+  ].join("; ");
+  try {
+    const result = await runSshCommand(config, script, { timeoutMs, maxBuffer: 8 * 1024 });
+    const [machineId, cwdResolved, cwdInode] = result.stdout.split(/\r?\n/).map(line => line.trim());
+    if (!machineId || !cwdResolved || !cwdInode) return null;
+    return { machineId, cwdResolved, cwdInode };
+  } catch {
+    return null;
+  }
+}
+
+/** Capture the pin in the same call that records the lease. Absent anything the pin needs, the
+ * returned pin is null and the lease can never be proven stopped (refusal, never a pass). */
+export async function captureRemoteIdentityPin(
+  config: SshConnectionConfig, remoteCwd: string, timeoutMs = 10_000,
+): Promise<RemoteIdentityPin | null> {
+  if (config.strictHostKeyChecking !== true) return null;
+  const fingerprints = hostKeyFingerprints(config.knownHosts, config.host, config.port);
+  const observed = await observeRemoteIdentity(config, remoteCwd, timeoutMs);
+  if (!observed || fingerprints.length === 0) return null;
+  return {
+    version: 1,
+    host: config.host,
+    port: config.port,
+    username: config.username,
+    hostKeySha256: fingerprints[0]!,
+    machineId: observed.machineId,
+    cwdResolved: observed.cwdResolved,
+    cwdInode: observed.cwdInode,
+    at: new Date().toISOString(),
+  };
+}
+
+/** The probe may report a stop only for the exact pinned machine and workspace. A pin captured
+ * over the current configuration's host key that no longer matches the current known-hosts
+ * entry (an operator replaced the host and updated its key) is a mismatch too. */
+export function verifyRemoteIdentityPin(
+  pin: RemoteIdentityPin | null,
+  observed: ObservedRemoteIdentity | null,
+  currentHostKeyFingerprints: string[],
+): RemoteIdentityVerdict {
+  if (!pin) return "missing_pin";
+  if (!currentHostKeyFingerprints.includes(pin.hostKeySha256)) return "host_key_mismatch";
+  if (!observed) return "workspace_mismatch";
+  if (observed.machineId !== pin.machineId) return "machine_mismatch";
+  if (observed.cwdResolved !== pin.cwdResolved || observed.cwdInode !== pin.cwdInode) return "workspace_mismatch";
+  return "ok";
+}
