@@ -25,9 +25,11 @@ or the duplex channel `onExit` with a real exit code, not `transportClosed`).
 
 Rule: when the local client observes the remote command's exit, write the bound receipt
 `remoteTerminationReceipt(lease, { providerLeaseId, state: "stopped" })` into the lease
-metadata (`remoteExecutionTermination`, `source: "observed-exit"`). Any exit code 0-254 counts.
-Exit 255 is OpenSSH's own transport failure, not a remote exit, and is excluded exactly as the
-SSH execution path excludes it from its stop notification. No exit observed means no receipt.
+metadata (`remoteExecutionTermination`, `source: "observed-exit"`). The trigger is the
+process-session terminal evidence (`acpProcessTerminalExitCode`), never the adapter's semantic
+`exitCode`: the ACPX engine sets a synthetic 0/1 from turn outcome even when the remote runtime
+close failed. Exit code 0-254 counts; 255 is OpenSSH's own transport failure and is excluded,
+exactly as the SSH execution path excludes it. No observed exit means no receipt.
 
 Effect: every future run whose exit is observed — normal completion, cancellation after the ssh
 exit, stop after exit 0 — passes the existing `hasRemoteTerminationReceipt` clause. Case 2
@@ -53,14 +55,16 @@ host, port and username the lease recorded at acquisition; a moved environment i
 never `stopped`. Any resolution failure (an offline Tailscale peer, a deleted environment) is
 `unreadable` too.
 
-Probe: one SSH round trip per run per check. Read each remote process's working directory (not
-its cmdline, so the probe never matches itself) and compare it with the run's `remoteCwd` and
-its resolved form (a workspace acquisition can record a symlink; `/proc/<pid>/cwd` reports the
-resolved path). Any match = alive -> refusal. No match = stopped -> write the bound receipt
-(`remoteExecutionTermination`, `source: "probe"`, timestamp) and pass. The persisted receipt
-makes every later check read the receipt and skip the probe (self-healing). A host without
-procfs, without a working `readlink`, or a scan that yields no processes at all is `unreadable`,
-never `stopped`.
+Probe: one SSH round trip per run per check. Read each process's working directory (not its
+cmdline, so the probe never matches itself) and compare it with the run's `remoteCwd` and its
+resolved form (an acquisition can record a symlink; `/proc/<pid>/cwd` reports the resolved
+path). Only processes of the login user's UID are scanned; a same-UID process whose cwd cannot
+be read, a zero-process scan, a host without procfs or `readlink`, unexpected output, or a
+resolution that changed since the lease first recorded it are all `unreadable`, never `stopped`.
+The SSH target must pass host-identity verification (`strictHostKeyChecking` or known hosts), or
+the endpoint is `unreadable`. Any match = alive -> refusal. No match = stopped -> write the bound
+receipt (`remoteExecutionTermination`, `source: "probe"`, timestamp) and pass. The persisted
+receipt makes every later check read the receipt and skip the probe (self-healing).
 
 Cost and its bound: one SSH handshake with a hard 10 s timeout, only while the outcome is
 unknown. A check probes at most 5 runs; over budget = refusal for the rest, never a pass.
@@ -100,11 +104,15 @@ coordinator sees the evidence):
 - `operator`: the coordinator word that signed it (message id and text).
 
 The stop proof reads the marker only when the lease itself recorded a probe result of
-`host_absent` for the same host and port (`metadata.remoteLiveness`), and all marker fields are
-present: a non-empty `evidence` (at least 10 characters), an ISO date, a non-empty `operator`,
-and the exact lease, run, host and port. Any other marker, any other result code: refusal.
-A recorded absence plus its acceptance settles the row with no further probe, so accepted rows
-never exhaust the per-check budget.
+`host_absent` for the same host AND port (`metadata.remoteLiveness`), read back from the stored
+row — an in-memory copy never counts, and a failed evidence write refuses. All marker fields
+must be present: `evidence` of at least 10 characters, a date shaped and parseable as
+`YYYY-MM-DD`, a non-empty `operator`, and the exact lease, run, host and port. Any other marker,
+any other result code: refusal. A recorded absence plus its acceptance settles the row with no
+further probe, so accepted rows never exhaust the per-check budget.
+
+Every evidence write is a locked merge (`SELECT … FOR UPDATE`, then merge the patch), so a
+concurrent receipt or acceptance can never be erased by a snapshot taken before it.
 
 ## Build order (one chain)
 
