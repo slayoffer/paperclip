@@ -66,13 +66,33 @@ unparsable output = refusal, never a pass. A probe result counts only when it is
 readable; partial output is treated as unreadable. This follows the same positive-evidence
 rule as the marker work in SYNA-5938.
 
+Probe result codes (distinct, so a reader never conflates them):
+
+- `stopped` — the probe ran and found no matching remote process. The only passing result.
+- `alive` — the probe ran and found a matching remote process. Refusal.
+- `unreadable` — the host answered but the probe could not be completed: auth failure,
+  connection refused, timeout, non-zero probe exit, partial output. Refusal
+  (`remote_stop_unconfirmed`).
+- `host_absent` — the host itself went away: the name no longer resolves, or the route to the
+  address is gone (`ENOTFOUND`, `NXDOMAIN`, `EHOSTUNREACH`, no route). Refusal
+  (`remote_stop_unconfirmed:host_absent`) — DISTINCT from `unreadable`.
+
 ## Residual, named
 
-A historical run whose host no longer exists can never be probed. It stays refused — correct
-without an evidence-backed decision. If homelab's host inventory shows the host is
-decommissioned, the remaining route is a per-row, dated risk-acceptance marker that names the
-evidence and its owner; that is a coordinator decision, not code, and is not part of this
-design.
+A historical row whose host is `host_absent` can never be probed. Its only release route is a
+per-row, coordinator-signed acceptance marker; a host that merely stopped answering
+(`unreadable`) is NOT absent and gets no marker.
+
+Marker shape (lease metadata `remoteStopHostAbsentAcceptance`, written only after the
+coordinator sees the evidence):
+
+- `version: 1`, `leaseId`, `runId`, `host`, `port`;
+- `evidence`: route/DNS result (the exact error or lookup output) plus last-seen time;
+- `date`: the acceptance date;
+- `operator`: the coordinator word that signed it (message id and text).
+
+The stop proof reads the marker only when the probe result is `host_absent`, and only for that
+exact lease and host. Any other marker, any other result code: refusal.
 
 ## Build order (one chain)
 
