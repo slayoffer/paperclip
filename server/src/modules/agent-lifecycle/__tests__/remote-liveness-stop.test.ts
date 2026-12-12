@@ -1,0 +1,84 @@
+import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { agents, applyPendingMigrations, closeRegisteredClients, companies, createDb, environmentLeases, heartbeatRunEvents, heartbeatRuns, type Db } from "@paperclipai/db";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../../../__tests__/helpers/embedded-postgres.js";
+import { resolveExternalTestDatabaseUrl } from "../../../__tests__/helpers/external-test-database.js";
+import { agentExecutionsHaveStopped, agentExecutionStopBlocker } from "../../../services/agent-execution-stop.js";
+import { legacyControllerBootId } from "../../../services/legacy-controller-lease.js";
+
+const external = resolveExternalTestDatabaseUrl("PAPERCLIP_AGENT_LIFECYCLE_TEST_DATABASE_URL");
+const support = external ? { supported: true } : await getEmbeddedPostgresTestSupport();
+(support.supported ? describe : describe.skip)("remote stop proof: receipts and the liveness probe (SYNA-6309)", () => {
+  let database: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>> | undefined;
+  let db: Db;
+  beforeAll(async () => {
+    if (external) { await applyPendingMigrations(external); db = createDb(external); }
+    else { database = await startEmbeddedPostgresTestDatabase("paperclip-remote-liveness-stop-"); db = createDb(database.connectionString); }
+  }, 90_000);
+  afterAll(async () => { if (external) await closeRegisteredClients(external); else await database?.cleanup(); });
+
+  async function fixture() {
+    const id = randomUUID();
+    const [company] = await db.insert(companies).values({ name: "Remote liveness", issuePrefix: `L${id.slice(0, 7)}` }).returning();
+    const [agent] = await db.insert(agents).values({ companyId: company.id, name: "Remote agent",
+      adapterType: "paperclip_runner", status: "idle", lifecycleState: "ready" }).returning();
+    const [run] = await db.insert(heartbeatRuns).values({ companyId: company.id, agentId: agent.id,
+      status: "cancelled", invocationSource: "on_demand", errorCode: "workspace_busy", runtimeMode: "legacy",
+      executionStage: "preparing", startedAt: new Date("2000-01-01T00:00:00Z"),
+      finishedAt: new Date("2000-01-01T00:00:01Z"), controllerBootId: legacyControllerBootId,
+      controllerLeaseExpiresAt: new Date("2000-01-01T00:01:00Z"),
+      resultJson: { executionRecovery: { kind: "workspace_wait", providerWorkStarted: false } },
+    }).returning();
+    return { agent, run };
+  }
+
+  async function workspaceLeaseRun(metadata: Record<string, unknown> = { driver: "ssh", workspaceRealization: {} }) {
+    const { agent, run } = await fixture();
+    const [lease] = await db.insert(environmentLeases).values({ companyId: run.companyId, heartbeatRunId: run.id,
+      provider: "ssh", providerLeaseId: `workspace-${run.id}`, status: "released", releasedAt: new Date(0),
+      metadata }).returning();
+    await db.insert(heartbeatRunEvents).values({ companyId: run.companyId, agentId: agent.id, runId: run.id,
+      seq: 1, eventType: "adapter.invoke" });
+    return { agent, run, lease: lease! };
+  }
+
+  it("stops a run when the liveness probe finds no remote process, then skips the probe", async () => {
+    // Part 2: a released workspace lease with execution evidence is settled by the provider, not
+    // by the journal; a passing probe writes the receipt.
+    const { agent } = await workspaceLeaseRun();
+    const calls: string[] = [];
+    expect(await agentExecutionsHaveStopped(db, [agent.id], {
+      probeRemote: async lease => { calls.push(lease.id); return { result: "stopped", resolved: "/srv/ws" }; },
+    })).toBe(true);
+    expect(calls).toHaveLength(1);
+    // Self-healing: the receipt from the first check means the second one never probes.
+    expect(await agentExecutionsHaveStopped(db, [agent.id], {
+      probeRemote: async () => { throw new Error("must not probe again"); },
+    })).toBe(true);
+  });
+
+  it.each(["alive", "unreadable"] as const)("keeps the stop pending when the probe reports %s", async liveness => {
+    const { agent } = await workspaceLeaseRun();
+    expect(await agentExecutionStopBlocker(db, [agent.id], { probeRemote: async () => ({ result: liveness, resolved: null }) }))
+      .toBe("remote_stop_unconfirmed");
+  });
+
+  it("refuses after the probe budget is spent", async () => {
+    // Six runs in the class on one agent: five probes run, the sixth is refused, never passed.
+    const { agent, run } = await workspaceLeaseRun();
+    for (let i = 1; i < 6; i += 1) {
+      const [next] = await db.insert(heartbeatRuns).values({ ...run, id: randomUUID() }).returning();
+      await db.insert(environmentLeases).values({ companyId: next!.companyId, heartbeatRunId: next!.id,
+        provider: "ssh", providerLeaseId: `workspace-${next!.id}`, status: "released", releasedAt: new Date(0),
+        metadata: { driver: "ssh", workspaceRealization: {} } });
+      await db.insert(heartbeatRunEvents).values({ companyId: next!.companyId, agentId: agent.id, runId: next!.id,
+        seq: 1, eventType: "adapter.invoke" });
+    }
+    let probes = 0;
+    expect(await agentExecutionStopBlocker(db, [agent.id], {
+      probeRemote: async () => { probes += 1; return { result: "stopped", resolved: null }; },
+    })).toBe("remote_stop_unconfirmed");
+    expect(probes).toBe(5);
+  });
+});

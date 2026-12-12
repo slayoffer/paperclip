@@ -75,6 +75,7 @@ import type {
   PluginSyncOperation,
 } from "@paperclipai/plugin-sdk";
 import { ensureSshWorkspaceReady } from "@paperclipai/adapter-utils/ssh";
+import { captureRemoteIdentityPin } from "./remote-identity-pin.js";
 import {
   getActiveStepContext,
   runWithRuntimeParent,
@@ -1242,6 +1243,10 @@ function createSshEnvironmentDriver(db: Db): EnvironmentRuntimeDriver {
       }
 
       const { remoteCwd } = await ensureSshWorkspaceReady(parsed.config);
+      // Pin the launch identity in the same call that records the lease (SYNA-6309 rev 5): host
+      // key, machine id, and the workspace path with its inode. The stop proof probes only
+      // against this pin, and a lease without one can never be proven stopped.
+      const identityPin = await captureRemoteIdentityPin(parsed.config, remoteCwd).catch(() => null);
       return await environmentsSvc.acquireLease({
         companyId: input.companyId,
         environmentId: input.environment.id,
@@ -1261,6 +1266,7 @@ function createSshEnvironmentDriver(db: Db): EnvironmentRuntimeDriver {
           username: parsed.config.username,
           remoteWorkspacePath: parsed.config.remoteWorkspacePath,
           remoteCwd,
+          ...(identityPin ? { remoteIdentityPin: identityPin } : {}),
         },
       });
     },

@@ -20,6 +20,7 @@ import { getStartupTracer } from "../instrumentation.js";
 import { resolveEnvironmentDriverConfigForRuntime } from "./environment-config.js";
 import type { EnvironmentRuntimeService } from "./environment-runtime.js";
 import { getEnvironmentDriverTraits } from "./environment-driver-traits.js";
+import { hostKeyFingerprints, observeRemoteIdentity, readRemoteIdentityPin, verifyRemoteIdentityPin } from "./remote-identity-pin.js";
 
 export const DEFAULT_SANDBOX_REMOTE_CWD = "/tmp";
 
@@ -687,10 +688,24 @@ export async function resolveEnvironmentExecutionTarget(input: {
     return null;
   }
 
+  const identityPin = readRemoteIdentityPin(input.leaseMetadata);
+  // The launch uses the SAME identity the lease pinned: the pinned workspace directory, verified
+  // against the pinned machine before the run's remote command executes (SYNA-6309 rev 5). A
+  // lease without a pin launches as before; its stop proof refuses (documented residual).
+  if (identityPin) {
+    const observed = await observeRemoteIdentity(parsed.config, identityPin.cwdResolved);
+    const verdict = verifyRemoteIdentityPin(identityPin, observed,
+      hostKeyFingerprints(parsed.config.knownHosts, parsed.config.host, parsed.config.port));
+    if (verdict !== "ok") {
+      throw new Error(`remote_identity_mismatch: the SSH target no longer matches the lease's pinned identity (${verdict})`);
+    }
+  }
+
   const remoteCwd =
-    typeof input.leaseMetadata?.remoteCwd === "string" && input.leaseMetadata.remoteCwd.trim().length > 0
+    identityPin?.cwdResolved ??
+    (typeof input.leaseMetadata?.remoteCwd === "string" && input.leaseMetadata.remoteCwd.trim().length > 0
       ? input.leaseMetadata.remoteCwd.trim()
-      : parsed.config.remoteWorkspacePath;
+      : parsed.config.remoteWorkspacePath);
 
   return {
     kind: "remote",
