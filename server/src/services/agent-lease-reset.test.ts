@@ -91,6 +91,24 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     expect(remaining.map(row => row.id)).toEqual([settled.id]);
   });
 
+  it("treats a mid-setup SSH workspace lease as a workspace lease, not an execution one", async () => {
+    // The SSH driver acquires the workspace lease before workspaceRealization is attached.
+    const { agent, run } = await fixture();
+    const early = await lease(run, { metadata: { driver: "ssh", host: "gone.example", port: 22 } });
+    const outcome = await resetAgentWorkspaceLeases(db, { agentId: agent.id, reason: "host gone", actor: "operator" });
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) expect(outcome.clearedLeaseIds).toEqual([early.id]);
+  });
+
+  it("reports no_leases for an agent that exists without run history", async () => {
+    const id = randomUUID();
+    const [company] = await db.insert(companies).values({ name: "Lease reset", issuePrefix: `N${id.slice(0, 7)}` }).returning();
+    const [fresh] = await db.insert(agents).values({ companyId: company.id, name: "Fresh agent",
+      adapterType: "paperclip_runner", status: "idle", lifecycleState: "ready" }).returning();
+    const outcome = await resetAgentWorkspaceLeases(db, { agentId: fresh!.id, reason: "host gone", actor: "operator" });
+    expect(outcome).toEqual({ ok: false, code: "no_leases", detail: { leaseIds: [], runIds: [] } });
+  });
+
   it("reports no_leases when nothing is provably blocked", async () => {
     const { agent } = await fixture();
     const outcome = await resetAgentWorkspaceLeases(db, { agentId: agent.id, reason: "host gone", actor: "operator" });

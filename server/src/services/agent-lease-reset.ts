@@ -1,5 +1,5 @@
 import { and, eq, inArray } from "drizzle-orm";
-import { activityLog, environmentLeases, heartbeatRuns, type Db } from "@paperclipai/db";
+import { activityLog, agents, environmentLeases, heartbeatRuns, type Db } from "@paperclipai/db";
 import { hasBoundRemoteStopReceipt, isWorkspaceLease } from "./remote-execution-termination.js";
 
 /** One explicit operator decision to clear the workspace leases that can never be proven
@@ -23,13 +23,16 @@ export async function resetAgentWorkspaceLeases(db: Db, request: AgentLeaseReset
   if (!actor) return { ok: false, code: "actor_required" };
 
   return await db.transaction(async tx => {
-    const [agent] = await tx.select({ id: heartbeatRuns.agentId, companyId: heartbeatRuns.companyId })
-      .from(heartbeatRuns).where(eq(heartbeatRuns.agentId, request.agentId)).limit(1);
+    const [agent] = await tx.select({ id: agents.id, companyId: agents.companyId })
+      .from(agents).where(eq(agents.id, request.agentId)).limit(1);
     if (!agent) return { ok: false, code: "agent_not_found" };
 
     const rows = await tx.select({ lease: environmentLeases, runStatus: heartbeatRuns.status, runId: heartbeatRuns.id })
       .from(environmentLeases).innerJoin(heartbeatRuns, eq(heartbeatRuns.id, environmentLeases.heartbeatRunId))
-      .where(and(eq(heartbeatRuns.agentId, request.agentId), eq(heartbeatRuns.status, "cancelled")));
+      .where(and(eq(heartbeatRuns.agentId, request.agentId), eq(heartbeatRuns.status, "cancelled")))
+      // The lock makes a concurrent second reset wait, then re-read an empty set: one deletion,
+      // one audit row.
+      .for("update", { of: environmentLeases });
     // Only the stop-blocking set is a candidate: a released workspace lease that carries no
     // receipt. Everything else is outside the reset's scope and stays untouched.
     const candidates = rows
@@ -40,7 +43,11 @@ export async function resetAgentWorkspaceLeases(db: Db, request: AgentLeaseReset
     const candidateIds = () => candidates.map(lease => lease.id);
     const candidateRunIds = () => [...new Set(candidates.map(lease => lease.heartbeatRunId))];
     if (candidates.length === 0) return { ok: false, code: "no_leases", detail: { leaseIds: [], runIds: [] } };
-    const execution = candidates.filter(lease => !isWorkspaceLease(lease));
+    // The SSH driver acquires the workspace lease BEFORE workspaceRealization is attached, so a
+    // released lease with no realization yet is still a workspace lease, not an execution one.
+    const workspaceKind = (lease: (typeof candidates)[number]) =>
+      isWorkspaceLease(lease) || (lease.provider === "ssh" && lease.metadata?.driver === "ssh");
+    const execution = candidates.filter(lease => !workspaceKind(lease));
     if (execution.length > 0) {
       return { ok: false, code: "execution_lease",
         detail: { leaseIds: candidateIds(), runIds: candidateRunIds(),
@@ -64,7 +71,13 @@ export async function resetAgentWorkspaceLeases(db: Db, request: AgentLeaseReset
       details: { reason, leaseIds: clearedLeaseIds, runIds: candidateRunIds(),
         at: new Date().toISOString() },
     }).returning({ id: activityLog.id });
-    await tx.delete(environmentLeases).where(inArray(environmentLeases.id, clearedLeaseIds));
+    const deleted = await tx.delete(environmentLeases).where(inArray(environmentLeases.id, clearedLeaseIds))
+      .returning({ id: environmentLeases.id });
+    if (deleted.length !== clearedLeaseIds.length) {
+      // Under the row lock this cannot happen; if it does, roll everything back rather than
+      // report an audit row for a partial deletion.
+      throw new Error(`lease reset deleted ${deleted.length} of ${clearedLeaseIds.length} rows; rolled back`);
+    }
     return { ok: true, auditId: audit!.id, clearedLeaseIds };
   });
 }
