@@ -103,6 +103,21 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     expect(await db.select().from(environmentLeases).where(eq(environmentLeases.heartbeatRunId, run.id))).toHaveLength(2);
   });
 
+  it("retries the whole transaction on a deadlock abort", async () => {
+    const { agent, run } = await fixture();
+    const created = await lease(run);
+    let aborts = 2;
+    const flaky = { transaction: async (fn: (tx: Db) => Promise<unknown>) => {
+      if (aborts > 0) { aborts -= 1; throw Object.assign(new Error("deadlock detected"), { code: "40P01" }); }
+      return await (db as unknown as { transaction: (cb: (tx: Db) => Promise<unknown>) => Promise<unknown> }).transaction(fn);
+    } };
+    const outcome = await resetAgentWorkspaceLeases(flaky as unknown as Db,
+      { agentId: agent.id, reason: "host gone", actor: "operator" });
+    expect(outcome.ok).toBe(true);
+    if (outcome.ok) expect(outcome.clearedLeaseIds).toEqual([created.id]);
+    expect(aborts).toBe(0);
+  });
+
   it("reports no_leases for an agent that exists without run history", async () => {
     const id = randomUUID();
     const [company] = await db.insert(companies).values({ name: "Lease reset", issuePrefix: `N${id.slice(0, 7)}` }).returning();
