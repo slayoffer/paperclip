@@ -99,14 +99,9 @@ export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Pro
     if (!["succeeded", "failed", "cancelled", "timed_out", "interrupted"].includes(run.status)) return "run_not_terminal";
     if (run.controllerLeaseExpiresAt && run.controllerLeaseExpiresAt > new Date()) return "run_controller_lease_held";
     const runLeases = leases.filter(lease => lease.heartbeatRunId === run.id);
-    if (runLeases.some(lease => lease.provider && lease.provider !== "local")) {
-      // An SSH workspace lease has no execution process, so its recorded release with successful
-      // cleanup is its termination record; the receipt requirement stays for execution leases
-      // (SYNA-6309: 35 workspace leases blocked two agents forever).
-      if (run.status === "cancelled" && !runLeases.every(lease =>
-          hasRemoteTerminationReceipt(lease) || hasWorkspaceLeaseRelease(lease))) return "remote_stop_unconfirmed";
-      continue;
-    }
+    // Process evidence comes first, remote lease or not: a recorded live process or group always
+    // blocks, so a workspace release can never mask an execution that is still running (review
+    // finding on the first head of this change).
     let processAlive = Boolean(run.processPid && !absent(run.processPid));
     let groupAlive = Boolean(run.processGroupId && !absent(-run.processGroupId));
     if (processAlive && run.processStartedAt) {
@@ -117,6 +112,14 @@ export async function agentExecutionStopBlocker(db: Db, agentIds: string[]): Pro
       }
     }
     if (processAlive || groupAlive) return "run_process_alive";
+    if (runLeases.some(lease => lease.provider && lease.provider !== "local")) {
+      // An SSH workspace lease has no execution process, so its recorded release is its termination
+      // record; the receipt requirement stays for execution leases (SYNA-6309: 35 workspace leases
+      // blocked two agents forever).
+      if (run.status === "cancelled" && !runLeases.every(lease =>
+          hasRemoteTerminationReceipt(lease) || hasWorkspaceLeaseRelease(lease))) return "remote_stop_unconfirmed";
+      continue;
+    }
     if (run.status !== "cancelled" || !run.startedAt) continue;
     if (run.runtimeMode === "native" && !run.processPid && !run.processGroupId &&
         !await hasNativeLocalProcessStop(db, run.companyId, run.id) &&

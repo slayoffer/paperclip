@@ -50,10 +50,13 @@ export function isWorkspaceLease(lease: Pick<ReceiptLease, "metadata">): boolean
   return metadata.driver === "ssh" && metadata.workspaceRealization !== undefined;
 }
 
-/** The workspace lease was released with successful cleanup: its provider-side teardown is recorded
- * by the release itself. Never accepts an unreleased lease. */
+/** The workspace lease was released: its provider-side teardown is the release itself. The SSH driver
+ * releases without a cleanup status (environment-runtime.ts releaseRunLease), so requiring one would
+ * keep normal releases blocked — the very defect this exemption closes. An active or still-cleaning
+ * lease is never accepted. */
 export function hasWorkspaceLeaseRelease(lease: ReceiptLease): boolean {
-  return Boolean(lease.releasedAt && lease.cleanupStatus === "success" && isWorkspaceLease(lease));
+  return Boolean(lease.releasedAt && lease.status !== "active" && lease.status !== "pending_cleanup" &&
+    isWorkspaceLease(lease));
 }
 
 /** The lease was released with successful cleanup and its bound stop receipt.
