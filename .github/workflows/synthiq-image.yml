@@ -73,7 +73,9 @@ jobs:
           REVISION: ${{ steps.tag.outputs.revision }}
         run: |
           set -euo pipefail
-          docker build --target production \
+          # --progress=plain so a stalled step names itself in the log (2026-12-13: two attempts sat ~65 min
+          # with a byte-identical builder cache and the default progress output hid the step).
+          docker build --progress=plain --target production \
             --build-arg PAPERCLIP_BUILD_VERSION="$VERSION" \
             --build-arg PAPERCLIP_BUILD_COMMIT="$REVISION" \
             --label org.opencontainers.image.source=https://github.com/slayoffer/paperclip \
