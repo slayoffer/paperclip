@@ -74,7 +74,7 @@ import type {
   PluginEnvironmentSyncResult,
   PluginSyncOperation,
 } from "@paperclipai/plugin-sdk";
-import { ensureSshWorkspaceReady } from "@paperclipai/adapter-utils/ssh";
+import { ensureSshWorkspaceReady, runSshCommand, shellQuote } from "@paperclipai/adapter-utils/ssh";
 import {
   getActiveStepContext,
   runWithRuntimeParent,
@@ -1242,6 +1242,12 @@ function createSshEnvironmentDriver(db: Db): EnvironmentRuntimeDriver {
       }
 
       const { remoteCwd } = await ensureSshWorkspaceReady(parsed.config);
+      // Pin the resolved workspace path at acquisition: the stop proof's liveness probe compares
+      // against it, so a retargeted symlink can never move a scan away from the directory a live
+      // process holds (SYNA-6309 design). A failed read leaves the pin absent; the probe then
+      // treats an unpinned path with the documented residual.
+      const resolvedCwd = await runSshCommand(parsed.config, `readlink -f -- ${shellQuote(remoteCwd)}`, { timeoutMs: 10_000 })
+        .then(result => result.stdout.trim()).catch(() => "");
       return await environmentsSvc.acquireLease({
         companyId: input.companyId,
         environmentId: input.environment.id,
@@ -1261,6 +1267,7 @@ function createSshEnvironmentDriver(db: Db): EnvironmentRuntimeDriver {
           username: parsed.config.username,
           remoteWorkspacePath: parsed.config.remoteWorkspacePath,
           remoteCwd,
+          ...(resolvedCwd ? { remoteCwdResolved: resolvedCwd } : {}),
         },
       });
     },

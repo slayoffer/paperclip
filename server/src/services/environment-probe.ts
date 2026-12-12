@@ -1,6 +1,7 @@
 import type { Environment, EnvironmentProbeResult } from "@paperclipai/shared";
 import type { Db } from "@paperclipai/db";
 import { ensureSshWorkspaceReady } from "@paperclipai/adapter-utils/ssh";
+export { classifyRemoteLivenessError, classifyRemoteLivenessOutput, probeLeaseRemoteLiveness, remoteLivenessCommand, type SshRemoteLiveness } from "./remote-liveness-probe.js";
 import {
   parseEnvironmentDriverConfig,
   resolveEnvironmentDriverConfigForRuntime,
