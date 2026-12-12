@@ -108,7 +108,8 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     const created = await lease(run);
     let aborts = 2;
     const flaky = { transaction: async (fn: (tx: Db) => Promise<unknown>) => {
-      if (aborts > 0) { aborts -= 1; throw Object.assign(new Error("deadlock detected"), { code: "40P01" }); }
+      // Drizzle keeps the SQLSTATE in error.cause.code, exactly as a real deadlock arrives.
+      if (aborts > 0) { aborts -= 1; throw Object.assign(new Error("deadlock detected"), { cause: { code: "40P01" } }); }
       return await (db as unknown as { transaction: (cb: (tx: Db) => Promise<unknown>) => Promise<unknown> }).transaction(fn);
     } };
     const outcome = await resetAgentWorkspaceLeases(flaky as unknown as Db,

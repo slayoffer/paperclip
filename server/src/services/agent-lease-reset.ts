@@ -25,7 +25,7 @@ export async function resetAgentWorkspaceLeases(db: Db, request: AgentLeaseReset
   // Deletion paths (agent purge, company deletion) lock the agent, run and lease rows in their
   // own orders, so no global lock order exists; a deadlock abort (40P01) or lock timeout (55P03)
   // retries the whole transaction, where every re-read sees the survivor's committed state.
-  const runOnce = async () => await db.transaction(async tx => {
+  const runOnce = async (): Promise<AgentLeaseResetOutcome> => await db.transaction(async tx => {
     // The agent row is locked FIRST: the purge path locks the agent before its runs/leases, so a
     // reset that always takes the same order can never deadlock with it (round 2 on #172).
     const [agent] = await tx.select({ id: agents.id, companyId: agents.companyId })
@@ -98,7 +98,10 @@ export async function resetAgentWorkspaceLeases(db: Db, request: AgentLeaseReset
     try {
       return await runOnce();
     } catch (error) {
-      const code = (error as { code?: unknown } | null)?.code;
+      // Drizzle wraps a statement failure in DrizzleQueryError and keeps the SQLSTATE in
+      // error.cause.code; a driver-level error may carry it directly.
+      const shaped = error as { code?: unknown; cause?: { code?: unknown } } | null;
+      const code = shaped?.cause?.code ?? shaped?.code;
       if (code !== "40P01" && code !== "55P03") throw error;
       lastError = error;
       await new Promise(resolve => setTimeout(resolve, attempt * 50));
