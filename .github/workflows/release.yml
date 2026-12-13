@@ -605,6 +605,17 @@ jobs:
             exit 1
           fi
 
+          # Fork reality (SYNA-6382, 2026-12-13): publish_canary refuses every
+          # non-upstream repository, so this fork's newest canary is months old
+          # while tests/release-smoke has moved on. Smoke-testing that artifact
+          # with the current suite can only fail, and promoting it would ship
+          # old code. Skip the nightly with the reason instead of reddening the
+          # Release workflow; publish a fresh canary to unblock it.
+          if ! git diff --quiet "$sha" origin/master -- tests/release-smoke/; then
+            skip "The newest canary \`$canary_version\` ($sha) predates changes to tests/release-smoke; a nightly of it cannot pass the current gate. Publish a fresh canary first."
+            exit 0
+          fi
+
           echo "proceed=true" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "canary_version=$canary_version" >> "$GITHUB_OUTPUT"
