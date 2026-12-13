@@ -57,21 +57,36 @@ jobs:
         # The job may run on the host, in a bridge container, or on a network
         # that only reaches the service's own bridge address. Probe real TCP
         # (the path tsx src/migrate.ts uses) and take the first that connects.
+        # The runner image has no `ip` (run 49108524764): the default gateway
+        # is read from /proc/net/route instead.
         run: |
           set -euo pipefail
           container_ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$PG_CONTAINER")
-          gateway=$(ip route show default | awk '{print $3; exit}')
+          gateway=""
+          if [ -r /proc/net/route ]; then
+            gwhex=$(awk '$2 == "00000000" { print $3; exit }' /proc/net/route)
+            if [ -n "${gwhex:-}" ] && [ "${#gwhex}" -eq 8 ]; then
+              gateway="$((16#${gwhex:6:2})).$((16#${gwhex:4:2})).$((16#${gwhex:2:2})).$((16#${gwhex:0:2}))"
+            fi
+          fi
+          connect() {
+            if command -v timeout >/dev/null 2>&1; then
+              timeout 5 bash -c "</dev/tcp/$1/5432" 2>/dev/null
+            else
+              bash -c "</dev/tcp/$1/5432" 2>/dev/null
+            fi
+          }
           chosen=""
-          for candidate in 127.0.0.1 "${gateway:-}" "${container_ip:-}"; do
+          for candidate in 127.0.0.1 "$gateway" "$container_ip"; do
             [ -n "$candidate" ] || continue
-            if timeout 5 bash -c "</dev/tcp/${candidate}/5432" 2>/dev/null; then
+            if connect "$candidate"; then
               chosen="$candidate"
               break
             fi
             echo "postgres: ${candidate}:5432 not reachable"
           done
           if [ -z "$chosen" ]; then
-            echo "::error::postgres service is not reachable from the job (tried loopback, gateway, container address)"
+            echo "::error::postgres service is not reachable from the job (tried loopback, gateway '$gateway', container address '$container_ip')"
             exit 1
           fi
           echo "PAPERCLIP_BACKUP_CHECKPOINT_SOURCE_TEST_DATABASE_URL=postgres://paperclip:backup-qualification-fixture@${chosen}:5432/backup_source_test" >> "$GITHUB_ENV"
