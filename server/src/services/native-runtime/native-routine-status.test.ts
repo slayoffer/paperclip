@@ -69,7 +69,7 @@ if (!support.supported) console.warn(`Skipping native routine status tests: ${su
   it.each(["done", "blocked", "cancelled", "in_progress"] as const)("projects real %s task status into the exact routine invocation", async status => {
     const f = await seed(); const first = await commit(f, status);
     const [saved] = await db.select().from(routineRuns).where(eq(routineRuns.id, f.invocationId));
-    expect(saved).toMatchObject({ linkedIssueId: f.issueId, status: status === "done" ? "completed" : status === "in_progress" ? "issue_created" : "failed", triggerPayload: expect.objectContaining({ retainedInput: "Launch" }) });
+    expect(saved).toMatchObject({ linkedIssueId: f.issueId, status: status === "blocked" ? "failed" : status === "in_progress" ? "issue_created" : "completed", triggerPayload: expect.objectContaining({ retainedInput: "Launch" }) });
     expect(saved.completedAt !== null).toBe(status !== "in_progress");
     const replay = await commit(f, status); expect(replay.replayed).toBe(true); expect(replay.decision.id).toBe(first.decision.id);
     expect((await db.select().from(routineRuns).where(eq(routineRuns.id, f.invocationId)))[0]).toEqual(saved);

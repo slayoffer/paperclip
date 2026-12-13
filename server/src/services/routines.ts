@@ -1701,25 +1701,33 @@ export function routineService(
   ) {
     const live = await findLiveExecutionIssue(routine, executor, dispatchFingerprint, origin);
     if (live) return live;
-    const fingerprintCondition = routineExecutionFingerprintCondition(dispatchFingerprint, origin?.allowLegacyDefault);
     const originKind = origin?.kind ?? "routine_execution";
     const originId = origin?.id ?? routine.id;
-    return executor
-      .select()
-      .from(issues)
-      .where(
-        and(
-          eq(issues.companyId, routine.companyId),
-          eq(issues.originKind, originKind),
-          eq(issues.originId, originId),
-          inArray(issues.status, OPEN_ISSUE_STATUSES),
-          visibleIssueCondition(),
-          ...(fingerprintCondition ? [fingerprintCondition] : []),
-        ),
-      )
-      .orderBy(desc(issues.updatedAt), desc(issues.createdAt))
-      .limit(1)
-      .then((rows) => rows[0] ?? null);
+    const openIssue = (allowLegacyDefault?: boolean) => {
+      const fingerprintCondition = routineExecutionFingerprintCondition(dispatchFingerprint, allowLegacyDefault);
+      return executor
+        .select()
+        .from(issues)
+        .where(
+          and(
+            eq(issues.companyId, routine.companyId),
+            eq(issues.originKind, originKind),
+            eq(issues.originId, originId),
+            inArray(issues.status, OPEN_ISSUE_STATUSES),
+            visibleIssueCondition(),
+            ...(fingerprintCondition ? [fingerprintCondition] : []),
+          ),
+        )
+        .orderBy(desc(issues.updatedAt), desc(issues.createdAt))
+        .limit(1)
+        .then((rows) => rows[0] ?? null);
+    };
+    // Prefer the exact dispatch fingerprint; the legacy "default" wildcard is a
+    // last resort, so an idle legacy issue cannot absorb a different set of
+    // resolved inputs indefinitely (Codex P2 on SYNA-6380).
+    const exact = await openIssue(false);
+    if (exact || !origin?.allowLegacyDefault) return exact;
+    return openIssue(true);
   }
 
   async function finalizeRun(runId: string, patch: Partial<typeof routineRuns.$inferInsert>, executor: Db = db) {

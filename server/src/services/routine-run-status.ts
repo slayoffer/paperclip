@@ -31,9 +31,10 @@ function executionIssueTransientFailureClearedAtFromPayload(payload: unknown): s
 
 function executionIssueCancelledAtFromPayload(payload: unknown): string | null {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
-  const cancellation = (payload as Record<string, unknown>).cancellation;
-  if (!cancellation || typeof cancellation !== "object" || Array.isArray(cancellation)) return null;
-  const record = cancellation as Record<string, unknown>;
+  const settlement = (payload as Record<string, unknown>).executionIssueSettlement;
+  if (!settlement || typeof settlement !== "object" || Array.isArray(settlement)) return null;
+  const record = settlement as Record<string, unknown>;
+  if (record.code !== EXECUTION_ISSUE_TRANSIENT_FAILURE_CODE) return null;
   if (record.status !== "cancelled") return null;
   return typeof record.recordedAt === "string" ? record.recordedAt : null;
 }
@@ -120,19 +121,24 @@ async function syncLockedRoutineRunStatusForIssue(executor: Db, issueId: string)
     // SYNA-6380: cancelling an execution issue is a deliberate board action,
     // not an execution failure. Settling the run as failed made the duplicates
     // impossible to clean up ("Execution issue moved to cancelled" landed on
-    // every run). The run cycle completed; the cancellation is recorded, and a
+    // every run). The run cycle completed; the settlement is recorded under its
+    // own key so caller-supplied payload fields are never overwritten, and a
     // second sync is a no-op.
     if (run.status === "completed" && run.completedAt
       && executionIssueCancelledAtFromPayload(run.triggerPayload) !== null) return null;
     const basePayload = { ...(run.triggerPayload ?? {}) };
-    delete basePayload.transientFailure;
+    // Only a marker this module wrote may be retired; a caller's own
+    // transientFailure field is data, not settlement state.
+    if (executionIssueTransientFailureStatusFromPayload(basePayload) !== null) {
+      delete basePayload.transientFailure;
+    }
     return finalizeRoutineRun(executor, issue.originRunId, {
       status: "completed",
       failureReason: null,
       completedAt: new Date(),
       triggerPayload: {
         ...basePayload,
-        cancellation: {
+        executionIssueSettlement: {
           code: EXECUTION_ISSUE_TRANSIENT_FAILURE_CODE,
           status: issue.status,
           reason: executionIssueTransientFailureReason(issue.status),
@@ -161,6 +167,18 @@ async function syncLockedRoutineRunStatusForIssue(executor: Db, issueId: string)
   }
   const transientFailureStatus = executionIssueTransientFailureStatusFromPayload(run.triggerPayload)
     ?? legacyExecutionIssueTransientFailureStatus(run.failureReason);
+  if (run.status === "completed" && executionIssueCancelledAtFromPayload(run.triggerPayload) !== null) {
+    // The cancelled issue reopened (Codex P1 on SYNA-6380): reactivate the run
+    // like a reopened blocked one, and retire this module's settlement marker.
+    const resumedPayload = { ...(run.triggerPayload ?? {}) };
+    delete resumedPayload.executionIssueSettlement;
+    return finalizeRoutineRun(executor, issue.originRunId, {
+      status: "issue_created",
+      failureReason: null,
+      completedAt: null,
+      triggerPayload: resumedPayload,
+    });
+  }
   if (run.status === "failed" && transientFailureStatus) {
     return finalizeRoutineRun(executor, issue.originRunId, {
       status: "issue_created",
@@ -187,17 +205,26 @@ export function routineExecutionStatusDebtCondition() {
   const transientFailure = sql`((${routineRuns.triggerPayload} -> 'transientFailure' ->> 'code' = ${EXECUTION_ISSUE_TRANSIENT_FAILURE_CODE}
       and ${routineRuns.triggerPayload} -> 'transientFailure' ->> 'status' in ('blocked', 'cancelled'))
     or ${routineRuns.failureReason} in ('Execution issue moved to blocked', 'Execution issue moved to cancelled'))`;
+  // A cancelled execution issue is settled as completed + this module's own
+  // settlement marker (SYNA-6380); anything short of that is still debt, so
+  // legacy failed-cancelled runs and runs whose done issue was later cancelled
+  // are repaired rather than left behind.
+  const settledCancellation = sql`(${routineRuns.triggerPayload} -> 'executionIssueSettlement' ->> 'code' = ${EXECUTION_ISSUE_TRANSIENT_FAILURE_CODE}
+    and ${routineRuns.triggerPayload} -> 'executionIssueSettlement' ->> 'status' = 'cancelled'
+    and ${routineRuns.completedAt} is not null)`;
   return or(
     and(eq(routineRuns.status, "issue_created"), inArray(issues.status, ["done", "blocked", "cancelled"])),
-    // A completed run whose issue was cancelled is settled (SYNA-6380): the
-    // cancellation is recorded once and is not failure debt. A blocked issue
-    // still needs the failed-run settlement below.
     and(eq(routineRuns.status, "completed"), or(eq(issues.status, "blocked"),
-      and(eq(issues.status, "done"), sql`(${routineRuns.completedAt} is null or ${routineRuns.failureReason} is not null)`))),
+      and(eq(issues.status, "done"), sql`(${routineRuns.completedAt} is null or ${routineRuns.failureReason} is not null)`),
+      and(eq(issues.status, "cancelled"), sql`not ${settledCancellation}`))),
     and(eq(routineRuns.status, "failed"), transientFailure,
-      sql`(${issues.status} not in ('blocked', 'cancelled')
-        or ${routineRuns.completedAt} is null
-        or ${routineRuns.failureReason} is distinct from 'Execution issue moved to ' || ${issues.status})`),
+      or(and(eq(issues.status, "cancelled"), eq(routineRuns.failureReason, "Execution issue moved to cancelled")),
+        sql`(${issues.status} not in ('blocked', 'cancelled')
+          or ${routineRuns.completedAt} is null
+          or ${routineRuns.failureReason} is distinct from 'Execution issue moved to ' || ${issues.status})`)),
+    // A cancelled settlement whose issue reopened needs reactivation.
+    and(inArray(issues.status, ["backlog", "todo", "in_progress", "in_review"]),
+      eq(routineRuns.status, "completed"), sql`${settledCancellation}`),
   );
 }
 
