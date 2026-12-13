@@ -68,8 +68,16 @@ describe("real automatic backup checkpoint qualification", () => {
     } finally { await target.end({ timeout: 5 }); }
   }
   it("rejects the same actual database behind a hostname alias and nonempty targets", async () => {
-    const alias = new URL(pair.sourceUrl); alias.hostname = alias.hostname === "localhost" ? "127.0.0.1" : "localhost";
-    await expect(assertDistinctEmptyRestore({ ...pair, restoreUrl: alias.toString() })).rejects.toThrow("same actual database");
+    // The same URL is always the same actual database; a hostname flip only
+    // names the same server when the configured host is loopback (the service
+    // may also be reached by the runner's gateway, run 49109157811).
+    await expect(assertDistinctEmptyRestore({ ...pair, restoreUrl: pair.sourceUrl })).rejects.toThrow("same actual database");
+    const source = new URL(pair.sourceUrl);
+    if (source.hostname === "localhost" || source.hostname === "127.0.0.1") {
+      const alias = new URL(pair.sourceUrl);
+      alias.hostname = source.hostname === "localhost" ? "127.0.0.1" : "localhost";
+      await expect(assertDistinctEmptyRestore({ ...pair, restoreUrl: alias.toString() })).rejects.toThrow("same actual database");
+    }
     const target = createDb(pair.restoreUrl, { maxConnections: 1 }).$client;
     try {
       for (const [create, drop] of [

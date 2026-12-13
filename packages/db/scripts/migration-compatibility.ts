@@ -8,7 +8,6 @@
 //   tsx scripts/migration-compatibility.ts --check [--base <ref>]
 //       fail when a migration added since the merge base with <ref>
 //       (default origin/master, then master) is `unknown` without an override
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +19,7 @@ import {
   type MigrationCompatInput,
 } from "../src/migration-compatibility.js";
 import { compatBaseRefs } from "../src/migration-compat-base.js";
+import { gitIn, resolveBaseRef } from "../src/migration-compat-resolve.js";
 
 const migrationsDir = fileURLToPath(new URL("../src/migrations", import.meta.url));
 const lineBasePath = process.env.MIGRATION_LINE_BASE_FILE
@@ -49,17 +49,15 @@ function read(file: string): MigrationCompatInput {
   return { fileName: path.basename(file), sql: readFileSync(file, "utf8") };
 }
 
-function git(args: string[]): string | null {
-  try {
-    return execFileSync("git", args, { cwd: migrationsDir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  } catch {
-    return null;
-  }
+function git(args: string[], cwd: string = migrationsDir): string | null {
+  return gitIn(cwd, args);
 }
 
 /** Journal migrations split by whether the merge base has them, or null without git history. */
 function migrationsAddedSince(requestedBase: string | null): { base: string; prior: string[]; files: string[] } | null {
-  for (const ref of compatBaseRefs(requestedBase, readLineBase())) {
+  for (const requested of compatBaseRefs(requestedBase, readLineBase())) {
+    const ref = resolveBaseRef(requested, migrationsDir);
+    if (!ref) continue;
     const base = git(["merge-base", "HEAD", ref])?.trim();
     if (!base) continue;
     // ls-tree lists the current directory (the migrations folder) of the base.
