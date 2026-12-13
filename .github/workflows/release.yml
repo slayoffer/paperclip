@@ -549,6 +549,7 @@ jobs:
         id: select
         env:
           EXPLICIT_CANARY_VERSION: ${{ github.event_name == 'workflow_dispatch' && inputs.source_version || '' }}
+          INPUT_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || 'false' }}
         run: |
           set -euo pipefail
 
@@ -611,7 +612,11 @@ jobs:
           # with the current suite can only fail, and promoting it would ship
           # old code. Skip the nightly with the reason instead of reddening the
           # Release workflow; publish a fresh canary to unblock it.
-          if ! git diff --quiet "$sha" origin/master -- tests/release-smoke/; then
+          # The smoke suite runs from the triggering commit (GITHUB_SHA), so compare against it, not
+          # a moving origin/master. A dry-run dispatch skips the smoke entirely and still previews
+          # the release, so it must not be blocked here (Codex on #176).
+          if [ "${INPUT_DRY_RUN:-false}" != "true" ] \
+             && ! git diff --quiet "$sha" "${GITHUB_SHA}" -- tests/release-smoke/; then
             skip "The newest canary \`$canary_version\` ($sha) predates changes to tests/release-smoke; a nightly of it cannot pass the current gate. Publish a fresh canary first."
             exit 0
           fi
