@@ -89,10 +89,13 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     await start(); await quiet();
     const f = await fixture(), run = await dispatch(f);
     await issueService(db).update(run.linkedIssueId!, { status });
-    await projected(run.id, status === "done" ? "completed" : "failed");
+    // SYNA-6380: only a blocked execution issue is an execution failure.
+    // Cancellation is a deliberate board action, and the run settles completed.
+    await projected(run.id, status === "blocked" ? "failed" : "completed");
     expect((await saved(run.id)).completedAt).toBeInstanceOf(Date);
+    if (status === "cancelled") expect((await saved(run.id)).failureReason).toBeNull();
     await quiet(); expect(errors).toEqual([]);
-    if (status !== "done") {
+    if (status === "blocked") {
       await issueService(db).update(run.linkedIssueId!, { status: "in_progress" });
       await projected(run.id, "issue_created");
       expect(await saved(run.id)).toMatchObject({ completedAt: null, failureReason: null });
@@ -255,7 +258,7 @@ const support = external ? { supported: true } : await getEmbeddedPostgresTestSu
     draining = true;
     await issueService(db).update(run.linkedIssueId!, { status: "cancelled" });
     await settled(); await quiet(); expect((await saved(run.id)).status).toBe("issue_created");
-    draining = false; await vi.advanceTimersByTimeAsync(30_000); await projected(run.id, "failed");
+    draining = false; await vi.advanceTimersByTimeAsync(30_000); await projected(run.id, "completed");
     await quiet(); expect(errors).toEqual([]);
   });
   it.each(["standby", "disabled"])("does no owner SQL while %s and reconstructs when enabled", async mode => {

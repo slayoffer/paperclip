@@ -28,11 +28,12 @@ if (!support.supported) console.warn(`Skipping routine status database tests: ${
     const f = await seed(status); const service = routineService(db);
     expect(await service.reconcileExecutionRunStatuses()).toEqual({ scanned: 1, settled: 1, deferred: 0 });
     const [run] = await db.select().from(routineRuns);
-    expect(run!.status).toBe(status === "done" ? "completed" : "failed");
+    // SYNA-6380: cancelled is not an execution failure; only blocked is.
+    expect(run!.status).toBe(status === "blocked" ? "failed" : "completed");
     expect(run!.completedAt).toBeInstanceOf(Date); expect(run!.triggerPayload).toMatchObject({ retainedInput: true });
     expect((await db.select().from(issues))[0]).toEqual(f.issue);
     expect(await service.reconcileExecutionRunStatuses()).toEqual({ scanned: 0, settled: 0, deferred: 0 });
-    if (status !== "done") {
+    if (status === "blocked") {
       await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, f.issue.id));
       await service.syncRunStatusForIssue(f.issue.id);
       expect((await db.select().from(routineRuns))[0]).toMatchObject({ status: "issue_created", completedAt: null });

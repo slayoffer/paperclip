@@ -29,6 +29,15 @@ function executionIssueTransientFailureClearedAtFromPayload(payload: unknown): s
   return typeof clearedAt === "string" ? clearedAt : null;
 }
 
+function executionIssueCancelledAtFromPayload(payload: unknown): string | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const cancellation = (payload as Record<string, unknown>).cancellation;
+  if (!cancellation || typeof cancellation !== "object" || Array.isArray(cancellation)) return null;
+  const record = cancellation as Record<string, unknown>;
+  if (record.status !== "cancelled") return null;
+  return typeof record.recordedAt === "string" ? record.recordedAt : null;
+}
+
 function legacyExecutionIssueTransientFailureStatus(
   failureReason: string | null,
 ): ExecutionIssueTransientFailureStatus | null {
@@ -107,7 +116,32 @@ async function syncLockedRoutineRunStatusForIssue(executor: Db, issueId: string)
         : {}),
     });
   }
-  if (issue.status === "blocked" || issue.status === "cancelled") {
+  if (issue.status === "cancelled") {
+    // SYNA-6380: cancelling an execution issue is a deliberate board action,
+    // not an execution failure. Settling the run as failed made the duplicates
+    // impossible to clean up ("Execution issue moved to cancelled" landed on
+    // every run). The run cycle completed; the cancellation is recorded, and a
+    // second sync is a no-op.
+    if (run.status === "completed" && run.completedAt
+      && executionIssueCancelledAtFromPayload(run.triggerPayload) !== null) return null;
+    const basePayload = { ...(run.triggerPayload ?? {}) };
+    delete basePayload.transientFailure;
+    return finalizeRoutineRun(executor, issue.originRunId, {
+      status: "completed",
+      failureReason: null,
+      completedAt: new Date(),
+      triggerPayload: {
+        ...basePayload,
+        cancellation: {
+          code: EXECUTION_ISSUE_TRANSIENT_FAILURE_CODE,
+          status: issue.status,
+          reason: executionIssueTransientFailureReason(issue.status),
+          recordedAt: new Date().toISOString(),
+        },
+      },
+    });
+  }
+  if (issue.status === "blocked") {
     const failureReason = executionIssueTransientFailureReason(issue.status);
     if (run.status === "failed" && run.failureReason === failureReason && run.completedAt) return null;
     return finalizeRoutineRun(executor, issue.originRunId, {
@@ -155,7 +189,10 @@ export function routineExecutionStatusDebtCondition() {
     or ${routineRuns.failureReason} in ('Execution issue moved to blocked', 'Execution issue moved to cancelled'))`;
   return or(
     and(eq(routineRuns.status, "issue_created"), inArray(issues.status, ["done", "blocked", "cancelled"])),
-    and(eq(routineRuns.status, "completed"), or(inArray(issues.status, ["blocked", "cancelled"]),
+    // A completed run whose issue was cancelled is settled (SYNA-6380): the
+    // cancellation is recorded once and is not failure debt. A blocked issue
+    // still needs the failed-run settlement below.
+    and(eq(routineRuns.status, "completed"), or(eq(issues.status, "blocked"),
       and(eq(issues.status, "done"), sql`(${routineRuns.completedAt} is null or ${routineRuns.failureReason} is not null)`))),
     and(eq(routineRuns.status, "failed"), transientFailure,
       sql`(${issues.status} not in ('blocked', 'cancelled')
