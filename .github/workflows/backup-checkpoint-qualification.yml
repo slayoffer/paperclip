@@ -30,13 +30,14 @@ jobs:
           POSTGRES_USER: paperclip
           POSTGRES_PASSWORD: backup-qualification-fixture
           POSTGRES_DB: backup_source_test
-        ports: ['5432:5432']
+        # No host port: the fixture steps reach the container by its bridge IP
+        # (resolved below). A published 5432 collides on the shared self-hosted
+        # runners, and on the containerized runner 127.0.0.1:5432 is not the
+        # service at all — that is what failed run 49105711877 (SYNA-6382).
         options: >-
           --health-cmd "pg_isready -U paperclip -d backup_source_test"
           --health-interval 5s --health-timeout 5s --health-retries 12
     env:
-      PAPERCLIP_BACKUP_CHECKPOINT_SOURCE_TEST_DATABASE_URL: postgres://paperclip:backup-qualification-fixture@127.0.0.1:5432/backup_source_test
-      PAPERCLIP_BACKUP_CHECKPOINT_RESTORE_TEST_DATABASE_URL: postgres://paperclip:backup-qualification-fixture@127.0.0.1:5432/backup_restore_test
       PAPERCLIP_BACKUP_QUALIFICATION_RECEIPT: ${{ github.workspace }}/backup-checkpoint-evidence/qualification.json
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -50,6 +51,19 @@ jobs:
       # Installs dependencies and builds the shared and plugin SDK packages.
       - name: Restore materialized dependencies and shared builds
         uses: ./.github/actions/setup-ci-dependencies
+      - name: Point the fixture URLs at the service container
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$PG_CONTAINER")
+          if [ -z "$ip" ]; then
+            echo "::error::the postgres service container has no network address"
+            exit 1
+          fi
+          echo "PAPERCLIP_BACKUP_CHECKPOINT_SOURCE_TEST_DATABASE_URL=postgres://paperclip:backup-qualification-fixture@${ip}:5432/backup_source_test" >> "$GITHUB_ENV"
+          echo "PAPERCLIP_BACKUP_CHECKPOINT_RESTORE_TEST_DATABASE_URL=postgres://paperclip:backup-qualification-fixture@${ip}:5432/backup_restore_test" >> "$GITHUB_ENV"
+          echo "fixture postgres: ${ip}:5432"
       - name: Build the database package
         run: pnpm --filter @paperclipai/db build
       - name: Use the service image's matching real PostgreSQL clients
