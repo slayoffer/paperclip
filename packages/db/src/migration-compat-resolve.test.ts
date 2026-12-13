@@ -1,6 +1,6 @@
-// The compat guard must reach the sync line's base tag in a fresh CI checkout:
-// CI clones are single-commit and tag-less, so resolveBaseRef fetches tags once
-// instead of refusing every @paperclipai/db build (SYNA-6382, run 49052552238).
+// The compat guard must reach the sync line's base in a fresh CI checkout:
+// CI clones are one-commit and tag-less, and a fetched tag alone does not give
+// merge-base the ancestry it needs (SYNA-6382, run 49052552238; Codex r1 on #174).
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,34 +27,38 @@ function makeRepo(withTag = true): string {
   return dir;
 }
 
+function shallowClone(origin: string): string {
+  const clone = mkdtempSync(path.join(tmpdir(), "migration-compat-clone-"));
+  gitIn(origin, ["clone", "--quiet", "--depth", "1", `file://${origin}`, clone]);
+  return clone;
+}
+
 describe("resolveBaseRef", () => {
-  it("returns a ref that already resolves", () => {
+  it("returns a ref that is present and shares history", () => {
     const repo = makeRepo();
     expect(resolveBaseRef("v2026.1202.0", repo)).toBe("v2026.1202.0");
   });
 
-  it("still returns null for an unknown ref with no origin to fetch from", () => {
+  it("returns null for an unknown ref with no origin to fetch from", () => {
     // the fixture has no origin remote, so no fetch happens and the ref stays unknown
     const repo = makeRepo();
     expect(resolveBaseRef("v2026.1202.0-does-not-exist", repo)).toBeNull();
   });
 
-  it("fetches the missing tag from origin once", () => {
+  it("unshallows for a shallow clone so the tag has a merge base, not just an object", () => {
     const origin = makeRepo();
-    const clone = mkdtempSync(path.join(tmpdir(), "migration-compat-clone-"));
-    gitIn(origin, ["clone", "--quiet", "--depth", "1", "--no-tags", `file://${origin}`, clone]);
-    expect(gitIn(clone, ["tag", "--list"]).trim()).toBe("");
+    const clone = shallowClone(origin);
+    expect(gitIn(clone, ["rev-parse", "--is-shallow-repository"]).trim()).toBe("true");
     expect(resolveBaseRef("v2026.1202.0", clone)).toBe("v2026.1202.0");
-    expect(gitIn(clone, ["tag", "--list"]).trim()).toBe("v2026.1202.0");
+    expect(gitIn(clone, ["rev-parse", "--is-shallow-repository"]).trim()).toBe("false");
+    expect(gitIn(clone, ["merge-base", "HEAD", "v2026.1202.0"]).trim()).not.toBe("");
   });
 
   it("unshallows once for a commit the shallow clone does not carry", () => {
     // no tag in this fixture: only unshallowing can reach the older commit
     const origin = makeRepo(false);
     const baseSha = gitIn(origin, ["rev-parse", "HEAD~1"]).trim();
-    const clone = mkdtempSync(path.join(tmpdir(), "migration-compat-shallow-"));
-    gitIn(origin, ["clone", "--quiet", "--depth", "1", `file://${origin}`, clone]);
-    expect(gitIn(clone, ["rev-parse", "--is-shallow-repository"]).trim()).toBe("true");
+    const clone = shallowClone(origin);
     expect(resolveBaseRef(baseSha, clone)).toBe(baseSha);
     expect(gitIn(clone, ["rev-parse", "--is-shallow-repository"]).trim()).toBe("false");
   });

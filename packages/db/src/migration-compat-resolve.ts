@@ -15,21 +15,28 @@ export function gitIn(cwd: string, args: string[]): string | null {
 }
 
 /**
- * Resolve a compat base ref. Order: use the ref if present; fetch tags once;
- * if the checkout is shallow, unshallow once. An offline or archive checkout
- * still returns null so the caller fails loudly.
+ * Resolve a compat base ref that the caller can actually compare with:
+ * a ref whose object exists AND that shares history with HEAD (a fetched tag
+ * can deliver the object into a shallow clone without the ancestry merge-base
+ * needs — Codex r1 on PR #174). Order: use the ref if usable; unshallow once
+ * when the clone is shallow; fetch tags once (never with --force: a build must
+ * not rewrite a developer's local tags); recheck. An offline or archive
+ * checkout returns null so the caller fails loudly.
  */
 export function resolveBaseRef(ref: string, cwd: string): string | null {
   // cat-file -e proves the object exists; `rev-parse --verify --quiet` exits 0
   // for a full 40-hex sha that is merely well-formed (measured 2026-12-13).
-  const resolves = () => gitIn(cwd, ["cat-file", "-e", `${ref}^{commit}`]) !== null;
-  if (resolves()) return ref;
+  const usable = () => {
+    if (gitIn(cwd, ["cat-file", "-e", `${ref}^{commit}`]) === null) return false;
+    return Boolean(gitIn(cwd, ["merge-base", "HEAD", ref])?.trim());
+  };
+  if (usable()) return ref;
   if (gitIn(cwd, ["rev-parse", "--is-inside-work-tree"])?.trim() !== "true") return null;
   if (gitIn(cwd, ["remote", "get-url", "origin"]) === null) return null;
-  gitIn(cwd, ["fetch", "--tags", "--force", "origin"]);
-  if (resolves()) return ref;
   if (gitIn(cwd, ["rev-parse", "--is-shallow-repository"])?.trim() === "true") {
     gitIn(cwd, ["fetch", "--unshallow", "origin"]);
+    if (usable()) return ref;
   }
-  return resolves() ? ref : null;
+  gitIn(cwd, ["fetch", "--tags", "origin"]);
+  return usable() ? ref : null;
 }
