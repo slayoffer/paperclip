@@ -847,7 +847,8 @@ describeDatabase("assembled maintenance server production wiring", () => {
         const cancel = await server.api<{ hold: { id: string } }>("POST", `/issues/${restoredRun.linkedIssueId}/tree-holds`, { mode: "cancel", reason: "Ordinary cancel before restore" });
         await server.advance(1_000); await settleClock(server);
         const [cancelled] = await fixture.$client`select status from routine_runs where id=${restoredRun.id}`;
-        expect(cancelled!.status).toBe("failed");
+        // SYNA-6380: a deliberate cancel settles the run completed, not failed.
+        expect(cancelled!.status).toBe("completed");
         await server.api("POST", `/issues/${restoredRun.linkedIssueId}/tree-holds`, { mode: "restore", reason: "Ordinary restore" });
         await server.advance(1_000); await settleClock(server);
         const [restored] = await fixture.$client`select rr.status, rr.completed_at, rr.failure_reason, i.status as issue_status

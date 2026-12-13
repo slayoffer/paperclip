@@ -763,6 +763,126 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     });
   });
 
+  it("settles a cancelled execution issue without failing its run", async () => {
+    // SYNA-6380: cancelling a duplicate execution issue used to fail its run
+    // with execution_issue_status, so the duplicates could not be cleaned up
+    // without poisoning the routine history. Cancellation is deliberate, not
+    // an execution failure.
+    const { companyId, issueSvc, routine, svc } = await seedFixture();
+    const runId = randomUUID();
+    const executionIssue = await issueSvc.create(companyId, {
+      projectId: routine.projectId,
+      title: routine.title,
+      description: routine.description,
+      status: "in_progress",
+      priority: routine.priority,
+      assigneeAgentId: routine.assigneeAgentId,
+      originKind: "routine_execution",
+      originId: routine.id,
+      originRunId: runId,
+    });
+    await db.insert(routineRuns).values({
+      id: runId,
+      companyId,
+      routineId: routine.id,
+      source: "manual",
+      status: "issue_created",
+      triggeredAt: new Date("2026-07-16T12:00:00.000Z"),
+      linkedIssueId: executionIssue.id,
+      triggerPayload: { input: "preserved" },
+    });
+
+    await db.update(issues).set({ status: "cancelled" }).where(eq(issues.id, executionIssue.id));
+    await svc.syncRunStatusForIssue(executionIssue.id);
+
+    const [run] = await db.select().from(routineRuns).where(eq(routineRuns.id, runId));
+    expect(run).toMatchObject({
+      status: "completed",
+      failureReason: null,
+      triggerPayload: {
+        input: "preserved",
+        executionIssueSettlement: {
+          code: "execution_issue_status",
+          status: "cancelled",
+          reason: "Execution issue moved to cancelled",
+        },
+      },
+    });
+    expect(run?.completedAt).toBeInstanceOf(Date);
+
+    // A second sync is a no-op: the cancellation is already settled.
+    await svc.syncRunStatusForIssue(executionIssue.id);
+    const [again] = await db.select().from(routineRuns).where(eq(routineRuns.id, runId));
+    expect(again).toMatchObject({ status: "completed", failureReason: null });
+    expect(again?.completedAt).toEqual(run?.completedAt);
+  });
+
+  it("reactivates a cancelled settlement when the execution issue reopens", async () => {
+    // Codex P1 on SYNA-6380: a cancelled run left completed went stale when
+    // the issue reopened; the restore path must return it to issue_created.
+    const { companyId, issueSvc, routine, svc } = await seedFixture();
+    const runId = randomUUID();
+    const executionIssue = await issueSvc.create(companyId, {
+      projectId: routine.projectId,
+      title: routine.title,
+      description: routine.description,
+      status: "in_progress",
+      priority: routine.priority,
+      assigneeAgentId: routine.assigneeAgentId,
+      originKind: "routine_execution",
+      originId: routine.id,
+      originRunId: runId,
+    });
+    await db.insert(routineRuns).values({
+      id: runId, companyId, routineId: routine.id, source: "manual", status: "issue_created",
+      triggeredAt: new Date("2026-07-16T12:00:00.000Z"), linkedIssueId: executionIssue.id,
+      triggerPayload: { input: "preserved" },
+    });
+
+    await db.update(issues).set({ status: "cancelled" }).where(eq(issues.id, executionIssue.id));
+    await svc.syncRunStatusForIssue(executionIssue.id);
+    await db.update(issues).set({ status: "in_progress" }).where(eq(issues.id, executionIssue.id));
+    await svc.syncRunStatusForIssue(executionIssue.id);
+
+    const [run] = await db.select().from(routineRuns).where(eq(routineRuns.id, runId));
+    expect(run).toMatchObject({ status: "issue_created", failureReason: null, completedAt: null });
+    expect(run?.triggerPayload).toEqual({ input: "preserved" });
+  });
+
+  it("keeps caller-supplied payload keys through a cancellation settlement", async () => {
+    // Codex P1 on SYNA-6380: routine payloads accept arbitrary keys; the
+    // settlement may not overwrite a caller's own fields.
+    const { companyId, issueSvc, routine, svc } = await seedFixture();
+    const runId = randomUUID();
+    const executionIssue = await issueSvc.create(companyId, {
+      projectId: routine.projectId,
+      title: routine.title,
+      description: routine.description,
+      status: "in_progress",
+      priority: routine.priority,
+      assigneeAgentId: routine.assigneeAgentId,
+      originKind: "routine_execution",
+      originId: routine.id,
+      originRunId: runId,
+    });
+    const callerPayload = {
+      input: "preserved",
+      transientFailure: { code: "caller_owned", note: "keep me" },
+      cancellation: { by: "caller" },
+    };
+    await db.insert(routineRuns).values({
+      id: runId, companyId, routineId: routine.id, source: "manual", status: "issue_created",
+      triggeredAt: new Date("2026-07-16T12:00:00.000Z"), linkedIssueId: executionIssue.id,
+      triggerPayload: callerPayload,
+    });
+
+    await db.update(issues).set({ status: "cancelled" }).where(eq(issues.id, executionIssue.id));
+    await svc.syncRunStatusForIssue(executionIssue.id);
+
+    const [run] = await db.select().from(routineRuns).where(eq(routineRuns.id, runId));
+    expect(run?.triggerPayload).toMatchObject(callerPayload);
+  });
+
   it("filters listed routines by project", async () => {
     const { companyId, agentId, projectId, routine, svc } = await seedFixture();
     const otherProjectId = randomUUID();
@@ -1066,7 +1186,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     await expect(svc.evaluateActivityGate(activityGateRow(projectRoutine), now)).resolves.toMatchObject({ fire: true });
   });
 
-  it("creates a fresh execution issue when the previous routine issue is open but idle", async () => {
+  it("coalesces into an open execution issue even while it is idle (no live run)", async () => {
     const { companyId, issueSvc, routine, svc } = await seedFixture();
     const previousRunId = randomUUID();
     const previousIssue = await issueSvc.create(companyId, {
@@ -1097,8 +1217,11 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     expect(detailBefore?.activeIssue).toBeNull();
 
     const run = await svc.runRoutine(routine.id, { source: "manual" });
-    expect(run.status).toBe("issue_created");
-    expect(run.linkedIssueId).not.toBe(previousIssue.id);
+    // SYNA-6380: an open execution issue is active for the policy whatever its
+    // status; only a done or cancelled one lets a fresh issue through.
+    expect(run.status).toBe("coalesced");
+    expect(run.linkedIssueId).toBe(previousIssue.id);
+    expect(run.coalescedIntoRunId).toBe(previousRunId);
 
     const routineIssues = await db
       .select({
@@ -1108,9 +1231,8 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       .from(issues)
       .where(eq(issues.originId, routine.id));
 
-    expect(routineIssues).toHaveLength(2);
-    expect(routineIssues.map((issue) => issue.id)).toContain(previousIssue.id);
-    expect(routineIssues.map((issue) => issue.id)).toContain(run.linkedIssueId);
+    expect(routineIssues).toHaveLength(1);
+    expect(routineIssues[0]?.id).toBe(previousIssue.id);
   });
 
   it("creates draft routines without a project or default assignee", async () => {
@@ -1852,7 +1974,7 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     expect(wakeupResolved).toBe(true);
   });
 
-  it("coalesces only when the existing routine issue has a live execution run", async () => {
+  it("coalesces into the live execution issue first when several are open", async () => {
     const { agentId, companyId, issueSvc, routine, svc } = await seedFixture();
     const previousRunId = randomUUID();
     const liveHeartbeatRunId = randomUUID();
@@ -1912,6 +2034,53 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
       .from(issues)
       .where(eq(issues.originId, routine.id));
 
+    expect(routineIssues).toHaveLength(1);
+    expect(routineIssues[0]?.id).toBe(previousIssue.id);
+  });
+
+  it("coalesces into a blocked execution issue that has no live run, tick after tick", async () => {
+    // SYNA-6380: a blocked execution issue has no live heartbeat run, so the
+    // coalesce query never saw it and every hourly tick minted another wrapper.
+    const { companyId, issueSvc, routine, svc } = await seedFixture();
+    const previousRunId = randomUUID();
+    const previousIssue = await issueSvc.create(companyId, {
+      projectId: routine.projectId,
+      title: routine.title,
+      description: routine.description,
+      status: "blocked",
+      priority: routine.priority,
+      assigneeAgentId: routine.assigneeAgentId,
+      originKind: "routine_execution",
+      originId: routine.id,
+      originRunId: previousRunId,
+    });
+    await db.insert(routineRuns).values({
+      id: previousRunId,
+      companyId,
+      routineId: routine.id,
+      triggerId: null,
+      source: "manual",
+      status: "issue_created",
+      triggeredAt: new Date("2026-03-20T12:00:00.000Z"),
+      linkedIssueId: previousIssue.id,
+    });
+
+    // The display question stays "is something running now": a blocked issue
+    // with no live run is not active. The concurrency policy still sees it.
+    const detailBefore = await svc.getDetail(routine.id);
+    expect(detailBefore?.activeIssue).toBeNull();
+
+    for (const tick of [1, 2]) {
+      const run = await svc.runRoutine(routine.id, { source: "manual" });
+      expect(run.status, `tick ${tick}`).toBe("coalesced");
+      expect(run.linkedIssueId, `tick ${tick}`).toBe(previousIssue.id);
+      expect(run.coalescedIntoRunId, `tick ${tick}`).toBe(previousRunId);
+    }
+
+    const routineIssues = await db
+      .select({ id: issues.id })
+      .from(issues)
+      .where(eq(issues.originId, routine.id));
     expect(routineIssues).toHaveLength(1);
     expect(routineIssues[0]?.id).toBe(previousIssue.id);
   });
