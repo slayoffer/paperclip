@@ -96,8 +96,10 @@ jobs:
   publish:
     needs: build
     runs-on: [self-hosted, paperclip-fork]
-    # Three 90-minute attempts, their termination grace, and time for verification.
-    timeout-minutes: 285
+    # Three 90-minute attempts, the bounded read-only maintenance wait (15 minutes, SYNA-6301), their
+    # termination grace, and time for verification. 360 is the platform's job cap; a pathological sequence
+    # (a full pre-window push + the wait + three full attempts) is cut by that cap, as with any budget.
+    timeout-minutes: 360
     env:
       IMAGE: ${{ needs.build.outputs.image }}
       VERSION: ${{ needs.build.outputs.version }}
@@ -117,7 +119,9 @@ jobs:
           test "$RUNNER_NAME" = "$EXPECTED_RUNNER"
           node .github/scripts/synthiq-image.mjs inspect
       - name: Push
-        timeout-minutes: 275
+        # 90-minute attempt ceiling x3 (270), the 900-second maintenance wait and its polling, and kill grace.
+        # 360 is the platform's step cap (SYNA-6301).
+        timeout-minutes: 360
         env:
           REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
           REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}

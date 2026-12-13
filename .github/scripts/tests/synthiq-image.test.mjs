@@ -52,14 +52,13 @@ test("record and check the local image without rebuilding or retagging", () => {
   assert.throws(() => inspectImage(spec, () => { throw new Error("No such image"); }), /No such image/);
 });
 
-test("a successful publication stops after one attempt", () => {
+test("a successful publication stops after one attempt", async () => {
   let checks = 0;
   let attempts = 0;
-  pushImage(spec, {
+  await pushImage(spec, {
     inspect: () => { checks++; },
-    run: (command, args) => {
+    run: async (args) => {
       attempts++;
-      assert.equal(command, "timeout");
       assert.deepEqual(args, ["--signal=TERM", "--kill-after=30s", "5400", "docker", "push", image]);
       return { status: 0 };
     },
@@ -68,25 +67,153 @@ test("a successful publication stops after one attempt", () => {
   assert.equal(checks, 1);
 });
 
-test("timeout retries retain the image and stop at the attempt limit", () => {
+test("timeout retries retain the image and stop at the attempt limit", async () => {
   for (const statuses of [[124, 0], [1, 124, 0], [124, 124, 124]]) {
     let checks = 0;
     let attempts = 0;
-    const run = () => ({ status: statuses[attempts++] });
+    const run = async () => ({ status: statuses[attempts++] });
     const execute = () => pushImage(spec, { inspect: () => { checks++; }, run });
-    if (statuses.at(-1) === 0) execute();
-    else assert.throws(execute, /three attempts/);
+    if (statuses.at(-1) === 0) await execute();
+    else await assert.rejects(execute, /three attempts/);
     assert.equal(attempts, statuses.length);
     assert.equal(checks, attempts);
   }
 });
 
-test("changed local identity prevents the next publication attempt", () => {
+test("a read-only maintenance answer waits past a 405 and then publishes", async () => {
+  // The measured failure: one build, three pushes inside the worker-03 prune window, then a 90-minute stall.
+  // Now the 405s poll within a bounded wait and are never counted as the three ordinary attempts.
+  const statuses = [
+    { status: 1, output: "unknown: Method not allowed\n" },
+    { status: 1, output: "405 Method Not Allowed\n" },
+    { status: 0 },
+  ];
+  let attempts = 0;
+  const waits = [];
+  let now = 1_000;
+  await pushImage(spec, {
+    inspect: () => {},
+    run: async () => statuses[attempts++],
+    sleep: async (ms) => { waits.push(ms); now += ms; },
+    clock: () => now,
+    waitSeconds: 900, pollSeconds: 30,
+  });
+  assert.equal(attempts, 3);
+  assert.deepEqual(waits, [30_000, 30_000]);
+});
+
+test("a maintenance window that outlasts the budget ends with a clear error", async () => {
+  let attempts = 0;
+  let now = 0;
+  await assert.rejects(pushImage(spec, {
+    inspect: () => {},
+    run: async () => { attempts++; return { status: 1, output: "Method not allowed" }; },
+    sleep: async (ms) => { now += ms; },
+    clock: () => now,
+    waitSeconds: 60, pollSeconds: 30,
+  }), /stayed read-only.*60s/);
+  // Pushes at 0 s and 30 s; the 60 s mark is the deadline, so the loop throws instead of pushing again.
+  assert.equal(attempts, 2);
+});
+
+test("an unusable wait value falls back to the default instead of never expiring", async () => {
+  // NaN would make every deadline comparison false (codex P2). "900s" is not a number.
+  let attempts = 0;
+  let now = 0;
+  await assert.rejects(pushImage(spec, {
+    inspect: () => {},
+    run: async () => { attempts++; return { status: 1, output: "Method not allowed" }; },
+    sleep: async (ms) => { now += ms; },
+    clock: () => now,
+    waitSeconds: "900s",
+    pollSeconds: 1000,
+  }), /stayed read-only.*900s/);
+  // Poll 1000 s: the second attempt starts at 1000 s, still inside 900 s? No: 1000 > 900, so the top of
+  // the loop throws before the second push.
+  assert.equal(attempts, 1);
+});
+
+test("a poll that crosses the deadline never starts another push", async () => {
+  let attempts = 0;
+  let now = 0;
+  await assert.rejects(pushImage(spec, {
+    inspect: () => {},
+    run: async () => { attempts++; return { status: 1, output: "Method not allowed" }; },
+    sleep: async (ms) => { now += ms; },
+    clock: () => now,
+    waitSeconds: 60,
+    pollSeconds: 120,
+  }), /stayed read-only.*60s/);
+  assert.equal(attempts, 1);
+});
+
+test("a push killed by the ceiling is a timeout even when its stream showed a 405", async () => {
+  // The measured stall: the push waits forever on the read-only registry and the step kills it. Its output
+  // already contains the maintenance text, but it must keep the ordinary attempts (codex P2).
+  let attempts = 0;
+  await assert.rejects(pushImage(spec, {
+    inspect: () => {},
+    run: async () => { attempts++; return { status: 124, output: "unknown: Method not allowed\n" }; },
+    sleep: async () => {},
+    clock: () => 0,
+    waitSeconds: 900, pollSeconds: 30,
+  }), /three attempts/);
+  assert.equal(attempts, 3);
+});
+
+test("a maintenance wait does not consume an attempt that then times out", async () => {
+  // 405 -> long timeout -> success: the deadline passed during the timeout, but an ordinary failure keeps
+  // its remaining attempts and must not be reported as a read-only window (codex P2).
+  let attempts = 0;
+  let now = 0;
+  await pushImage(spec, {
+    inspect: () => {},
+    run: async () => {
+      attempts++;
+      if (attempts === 1) return { status: 1, output: "Method not allowed" };
+      if (attempts === 2) { now += 90 * 60_000; return { status: 124 }; }
+      return { status: 0 };
+    },
+    sleep: async (ms) => { now += ms; },
+    clock: () => now,
+    waitSeconds: 60,
+    pollSeconds: 30,
+  });
+  assert.equal(attempts, 3);
+});
+
+test("a poll interval longer than the remaining wait sleeps only to the deadline", async () => {
+  const sleeps = [];
+  let now = 0;
+  await assert.rejects(pushImage(spec, {
+    inspect: () => {},
+    run: async () => ({ status: 1, output: "Method not allowed" }),
+    sleep: async (ms) => { sleeps.push(ms); now += ms; },
+    clock: () => now,
+    waitSeconds: 60,
+    pollSeconds: 120,
+  }), /stayed read-only.*60s/);
+  assert.deepEqual(sleeps, [60_000]);
+});
+
+test("ordinary failures still stop after three attempts and never wait", async () => {
+  let attempts = 0;
+  const waits = [];
+  await assert.rejects(pushImage(spec, {
+    inspect: () => {},
+    run: async () => { attempts++; return { status: 1, output: "denied" }; },
+    sleep: async (ms) => { waits.push(ms); },
+  }), /three attempts/);
+  assert.equal(attempts, 3);
+  assert.deepEqual(waits, []);
+});
+
+test("changed local identity prevents the next publication attempt", async () => {
   let attempts = 0;
   let checks = 0;
-  assert.throws(() => pushImage(spec, {
+  await assert.rejects(pushImage(spec, {
     inspect: () => { if (++checks === 2) throw new Error("identity changed"); },
-    run: () => { attempts++; return { status: 124 }; },
+    run: async () => { attempts++; return { status: 124 }; },
   }), /identity changed/);
   assert.equal(attempts, 1);
 });
@@ -136,10 +263,10 @@ test("receipt limits registry metadata while it streams", async () => {
   await assert.rejects(receipt(spec, async () => new Response(Buffer.alloc(2 * 1024 * 1024 + 1))), /size limit/);
 });
 
-test("publication rejects an absent identity and command failures", () => {
-  assert.throws(() => pushImage({ ...spec, image_id: "" }), /identity/);
-  assert.throws(() => pushImage(spec, {
-    inspect: () => {}, run: () => ({ error: new Error("No timeout command") }),
+test("publication rejects an absent identity and command failures", async () => {
+  await assert.rejects(pushImage({ ...spec, image_id: "" }), /identity/);
+  await assert.rejects(pushImage(spec, {
+    inspect: () => {}, run: async () => ({ error: new Error("No timeout command") }),
   }), /No timeout command/);
 });
 
@@ -147,8 +274,8 @@ test("publication has its own complete retry budget and no build command", () =>
   const workflow = readFileSync(new URL("../../workflows/synthiq-image.yml", import.meta.url), "utf8");
   const publish = workflow.split("\n  publish:\n")[1];
   assert.match(publish, /needs: build/);
-  assert.match(publish, /timeout-minutes: 285/);
-  assert.match(publish, /timeout-minutes: 275/);
+  assert.match(publish.split("    steps:")[0], /timeout-minutes: 360/); // the job ceiling
+  assert.match(publish.split("- name: Push")[1], /timeout-minutes: 360/); // the Push step ceiling
   assert.match(publish, /test "\$RUNNER_NAME" = "\$EXPECTED_RUNNER"/);
   assert.match(publish, /needs.build.outputs.image_id/);
   assert.doesNotMatch(publish, /docker build|docker tag|pull_request/);

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
@@ -61,18 +61,80 @@ export function inspectImage(spec, exec = execFileSync) {
   return { ...spec, image_id: image.Id };
 }
 
-export function pushImage(spec, { inspect = inspectImage, run = spawnSync } = {}) {
+// The worker-03 prune holds the registry read-only for each run, and a write then answers 405
+// "Method not allowed"; measured windows run from about two minutes to 42 minutes. The deploy helper
+// (synthiq-bot scripts/deploy/registry-write.sh) already rides this out: poll while the answer is that
+// maintenance rejection, start the clock at the first one, never reset it, and stop with a clear error.
+// This publisher had three plain attempts and no wait, so it failed inside any window.
+const maintenancePattern = /Method not allowed/i;
+
+function streamPush(args) {
+  return new Promise((resolve) => {
+    const child = spawn("timeout", args, { stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    const forward = (chunk, stream) => {
+      output += chunk.toString();
+      stream.write(chunk);
+    };
+    child.stdout.on("data", (chunk) => forward(chunk, process.stdout));
+    child.stderr.on("data", (chunk) => forward(chunk, process.stderr));
+    child.on("error", (error) => resolve({ error }));
+    child.on("close", (status, signal) => resolve({ status, signal, output }));
+  });
+}
+
+export async function pushImage(spec, {
+  inspect = inspectImage, run = streamPush,
+  sleep = (ms) => new Promise((done) => setTimeout(done, ms)), clock = () => Date.now(),
+  waitSeconds, pollSeconds,
+} = {}) {
   validate(spec, true);
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  // An unusable value must not become NaN: `now >= NaN` is false for every clock, which would let the
+  // maintenance retries run until the workflow timeout (codex P2). Fall back to the documented default.
+  const seconds = (value, fallback) => {
+    const number = Number(value);
+    return Number.isFinite(number) && number > 0 ? number : fallback;
+  };
+  const wait = seconds(waitSeconds ?? process.env.REGISTRY_WRITE_WAIT_SECONDS, 900);
+  const poll = seconds(pollSeconds ?? process.env.REGISTRY_WRITE_POLL_SECONDS, 30);
+  let deadline = 0;
+  let failures = 0;
+  // The maintenance clock only governs maintenance retries. A 90-minute push that times out after a 405 is
+  // an ORDINARY failure and must keep its two remaining attempts (codex P2), so `waiting` scopes the check.
+  let waiting = false;
+  const expired = () => waiting && deadline !== 0 && clock() >= deadline;
+  const timeout = () => new Error(`registry.synthiq.ru stayed read-only (worker-03 prune window) for ${wait}s; `
+    + "check registry-standin-prune.service on worker-03.");
+  for (;;) {
+    // Checked on both sides of the inspection: a stalled inspection must not run past the deadline, and a
+    // failed one must not mask the promised maintenance error (codex P2). `inspect` is a local image read.
+    if (expired()) throw timeout();
     inspect(spec);
-    const result = run("timeout", ["--signal=TERM", "--kill-after=30s", "5400", "docker", "push", spec.image], {
-      stdio: "inherit",
-    });
+    if (expired()) throw timeout();
+    const result = await run(["--signal=TERM", "--kill-after=30s", "5400", "docker", "push", spec.image]);
     if (result.error) throw result.error;
     if (result.status === 0) return;
-    console.error(`Publication attempt ${attempt} failed (${result.status ?? result.signal}).`);
+    // A push killed by our own ceiling is a timeout, even when its stream already showed a maintenance
+    // rejection: that is the measured stall (a push waiting forever on the read-only registry), and it must
+    // keep its ordinary attempts instead of being reported as an expired maintenance window (codex P2).
+    const timedOut = result.signal != null || result.status === 124;
+    if (!timedOut && maintenancePattern.test(result.output ?? "")) {
+      // A maintenance rejection is not an ordinary failure: it does not consume the three attempts,
+      // and it is the only case that waits. The deadline does not move on later rejections.
+      waiting = true;
+      if (deadline === 0) deadline = clock() + wait * 1000;
+      if (expired()) throw timeout();
+      // Never sleep past the deadline: a poll interval longer than the remaining wait would overshoot it.
+      const pause = Math.min(poll * 1000, deadline - clock());
+      console.warn(`registry.synthiq.ru is read-only (worker-03 prune window); `
+        + `pushing again in ${Math.ceil(pause / 1000)}s`);
+      await sleep(pause);
+      continue;
+    }
+    waiting = false;
+    console.error(`Publication attempt ${++failures} failed (${result.status ?? result.signal}).`);
+    if (failures >= 3) throw new Error("Publication failed after three attempts.");
   }
-  throw new Error("Publication failed after three attempts.");
 }
 
 export async function receipt(spec, fetcher = fetch) {
@@ -117,7 +179,7 @@ async function main() {
     const result = inspectImage(spec);
     appendFileSync(process.env.GITHUB_OUTPUT, `image_id=${result.image_id}\n`);
   } else if (command === "push") {
-    pushImage(spec);
+    await pushImage(spec);
   } else if (command === "receipt") {
     const result = await receipt(spec);
     writeFileSync("publication.json", `${JSON.stringify(result, null, 2)}\n`);
