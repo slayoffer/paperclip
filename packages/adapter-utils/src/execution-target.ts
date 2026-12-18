@@ -38,6 +38,7 @@ export type {
 } from "./sandbox-managed-runtime.js";
 import {
   createCommandManagedSandboxCallbackBridgeQueueClient,
+  resolveBridgeLifetimeMs,
   createSandboxCallbackBridgeAsset,
   createSandboxCallbackBridgeToken,
   DEFAULT_SANDBOX_CALLBACK_BRIDGE_MAX_BODY_BYTES,
@@ -4686,6 +4687,7 @@ export async function startAdapterExecutionTargetPaperclipBridge(input: {
         PAPERCLIP_BRIDGE_PORT: String(assignedPort),
         PAPERCLIP_BRIDGE_NONCE: nonce,
         PAPERCLIP_BRIDGE_MAX_BODY_BYTES: String(maxBodyBytes),
+        PAPERCLIP_BRIDGE_MAX_LIFETIME_MS: String(resolveBridgeLifetimeMs()),
       };
       const command = buildDuplexGatewayLaunchArgv({
         shellCommand,
@@ -4964,13 +4966,20 @@ export async function startAdapterExecutionTargetPaperclipBridge(input: {
 
   let runLogTail: SandboxRunLogTailFactory | null = null;
   if (target.transport === "sandbox" && target.streamRunLogs !== false) {
-    runLogTail = createSandboxRunLogTailFactory({
-      runner,
-      remoteCwd: target.remoteCwd,
-      logsDir: sandboxCallbackBridgeDirectories(queueDir).logsDir,
-      shellCommand,
-    });
-    await onLog("stdout", "[paperclip] Sandbox run log streaming enabled for this run.\n");
+    // A startup failure after the bridge is up must not orphan the worker:
+    // stop both before rethrowing.
+    try {
+      runLogTail = createSandboxRunLogTailFactory({
+        runner,
+        remoteCwd: target.remoteCwd,
+        logsDir: sandboxCallbackBridgeDirectories(queueDir).logsDir,
+        shellCommand,
+      });
+      await onLog("stdout", "[paperclip] Sandbox run log streaming enabled for this run.\n");
+    } catch (error) {
+      await Promise.allSettled([server?.stop(), worker?.stop()]);
+      throw error;
+    }
   }
 
   return {
