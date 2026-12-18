@@ -25,6 +25,17 @@ export function privateJsonEtag(): RequestHandler {
         || typeof contentType !== "string"
         || !contentType.includes("application/json")
       ) return originalSend(body);
+      // A route that computed its own change token (one aggregate instead of the
+      // serialized body) owns the ETag; hashing the body here would replace that
+      // token and make the next conditional read miss its early 304 (SYNA-5906).
+      const presetEtag = res.getHeader("ETag");
+      if (typeof presetEtag === "string") {
+        if (matchesEtag(req.header("if-none-match"), presetEtag)) {
+          res.status(304).end();
+          return res;
+        }
+        return originalSend(body);
+      }
       const serialized = typeof body === "string" ? body : JSON.stringify(body);
       const etag = `"${createHash("sha256").update(serialized).digest("base64url")}"`;
       res.setHeader("Cache-Control", "private, must-revalidate");

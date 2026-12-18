@@ -5,10 +5,13 @@ import { describe, expect, it, vi, onTestFinished } from "vitest";
 import { registerIssueInteractionReads } from "../routes/issue-interaction-reads.js";
 
 async function fixture() {
-  const issue = { id: "issue-1", companyId: "company-1" };
+  const issue = { id: "issue-1", companyId: "company-1", status: "in_progress", executionWorkspaceId: null };
   const service = {
     listForIssue: vi.fn().mockResolvedValue([]),
     getForIssue: vi.fn().mockResolvedValue(null),
+    changeTokenForIssue: vi.fn().mockResolvedValue({
+      issueStatus: "in_progress", rows: 0, revisions: null, workspace: null, bodyProjection: false,
+    }),
   };
   const context = {
     getIssue: vi.fn(async (_req: Request, _res: Response) => issue),

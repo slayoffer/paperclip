@@ -23,4 +23,19 @@ describe("privateJsonEtag", () => {
     expect(changed.status).toBe(200);
     expect(changed.headers.etag).not.toBe(first.headers.etag);
   });
+
+  it("keeps an ETag the route computed from its own change token", async () => {
+    const app = express();
+    app.get("/issue", privateJsonEtag(), (_req, res) => {
+      res.setHeader("ETag", '"route-token"');
+      res.json({ revision: 1 });
+    });
+
+    const first = await request(app).get("/issue");
+    expect(first.status).toBe(200);
+    expect(first.headers.etag).toBe('"route-token"');
+
+    const unchanged = await request(app).get("/issue").set("If-None-Match", '"route-token"');
+    expect(unchanged.status).toBe(304);
+  });
 });

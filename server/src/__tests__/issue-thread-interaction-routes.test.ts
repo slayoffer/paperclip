@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import express from "express";
 import { resolveMockInteraction, createMockIssue, createLoopbackServer, closeRouteServers } from "./helpers/interaction-route-resolution.js";
 import request from "supertest";
@@ -31,6 +32,7 @@ const mockIssueService = vi.hoisted(() => ({
 const mockInteractionService = vi.hoisted(() => ({
   getById: vi.fn(),
   listForIssue: vi.fn(),
+  changeTokenForIssue: vi.fn(),
   getForIssue: vi.fn(),
   create: vi.fn(),
   acceptInteraction: vi.fn(),
@@ -329,6 +331,7 @@ describe("issue thread interaction routes", () => {
     mockIssueService.getById.mockResolvedValue(createIssue());
     mockIssueService.listReviewAttention.mockResolvedValue(new Map());
     mockInteractionService.listForIssue.mockResolvedValue([]);
+    mockInteractionService.changeTokenForIssue.mockResolvedValue({ issueStatus: "in_progress", rows: 0, revisions: null, workspace: null });
     mockInteractionService.expireRequestConfirmationsSupersededByHistoricalComments.mockResolvedValue([]);
     mockInteractionService.expirePendingInteractionsForTerminalIssue.mockResolvedValue([]);
     mockInteractionService.getForIssue.mockResolvedValue({
@@ -621,6 +624,60 @@ describe("issue thread interaction routes", () => {
     expect(mockInteractionService.getForIssue).not.toHaveBeenCalled();
     expect(mockLogActivity).not.toHaveBeenCalled();
     expect(mockHeartbeatService.wakeup).not.toHaveBeenCalled();
+  });
+
+  it("answers a matching conditional interactions read with 304 and the token", async () => {
+    const { interactionChangeEtag } = await import("../routes/issue-interaction-reads.js");
+    const token = { issueStatus: "in_progress", rows: 0, revisions: "d41d8cd98f00b204e9800998ecf8427e", workspace: null, bodyProjection: false };
+    mockInteractionService.changeTokenForIssue.mockResolvedValue(token);
+
+    const res = await request(await createApp())
+      .get("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .set("If-None-Match", interactionChangeEtag(token));
+
+    expect(res.status).toBe(304);
+    expect(res.headers.etag).toBe(interactionChangeEtag(token));
+    expect(mockInteractionService.listForIssue).not.toHaveBeenCalled();
+  });
+
+  it("answers a non-matching conditional read with a body and an etag derived from its rows", async () => {
+    mockInteractionService.changeTokenForIssue.mockResolvedValue({ issueStatus: "in_progress", rows: 0, revisions: "d41d8cd98f00b204e9800998ecf8427e", workspace: null, bodyProjection: false });
+    mockInteractionService.listForIssue.mockResolvedValue([]);
+
+    const res = await request(await createApp())
+      .get("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .set("If-None-Match", '"stale"');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual([]);
+    expect(String(res.headers.etag)).toMatch(/^"[0-9a-f]{32}"$/);
+    expect(res.headers["cache-control"]).toBe("private, no-cache");
+  });
+
+  it("keeps the body-hash etag for a page holding a read-time projection", async () => {
+    const { interactionChangeEtag } = await import("../routes/issue-interaction-reads.js");
+    const token = { issueStatus: "in_progress", rows: 1, revisions: null, workspace: null, bodyProjection: true };
+    mockInteractionService.changeTokenForIssue.mockResolvedValue(token);
+    mockInteractionService.listForIssue.mockResolvedValue([{
+      id: "interaction-tool", kind: "request_confirmation", status: "pending",
+      companyId: "company-1", issueId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      sourceRunId: null, acceptanceBlocker: null,
+      payload: { toolAction: { connectionId: "connection-1" } },
+    }]);
+
+    // Present the aggregate token itself as the validator: a route that wrongly
+    // treated the projected page as token-eligible would answer 304 here.
+    const res = await request(await createApp())
+      .get("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/interactions")
+      .set("If-None-Match", interactionChangeEtag(token));
+
+    // The route sets no aggregate ETag for a projected page, so the response is
+    // a 200 whose ETag is the hash of the bytes it actually sent.
+    expect(res.status).toBe(200);
+    expect(res.headers.etag).toBeTruthy();
+    expect(res.headers.etag).not.toBe(interactionChangeEtag(token));
+    expect(res.headers.etag).toBe(`"${createHash("sha256").update(res.text).digest("base64url")}"`);
+    expect(mockInteractionService.listForIssue).toHaveBeenCalled();
   });
 
   it("normalizes a canonical-only mixed question form at the HTTP boundary", async () => {
