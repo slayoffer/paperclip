@@ -171,6 +171,7 @@ function loadInteractionLane(options: AttentionSourceLaneOptions) {
         issueId: issueThreadInteractions.issueId,
         kind: issueThreadInteractions.kind,
         status: issueThreadInteractions.status,
+        revision: issueThreadInteractions.revision,
         title: summaryOnly && !includeQueues ? sql<string | null>`null` : issueThreadInteractions.title,
         summary: summaryOnly && !includeQueues ? sql<string | null>`null` : issueThreadInteractions.summary,
         changeContent: changeHashExpr(

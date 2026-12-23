@@ -22,6 +22,7 @@ import {
   type IssueAssignmentWakeupDeps,
 } from "../../issue-assignment-wakeup.js";
 import { issueThreadInteractionService } from "../../issue-thread-interactions.js";
+import { CHAT_RESOLUTION_VIA } from "../../interaction-resolution-attribution.js";
 import { nativeSha256 } from "../../native-runtime/canonical.js";
 import { validateNativeQuestionResponseInput } from "../../native-runtime/native-question-bridge.js";
 import { PhotonChatAdapter } from "../../photon/adapter.js";
@@ -417,7 +418,7 @@ export function createPhotonInteractionResponses(
           issue,
           interaction.id,
           { answers },
-          { userId: principal.userId },
+          { userId: principal.userId, via: CHAT_RESOLUTION_VIA },
           {
             beforeResolveInTransaction: async (tx) => {
               await requireCurrentExternalActionAuthorization(tx, {
@@ -669,7 +670,7 @@ export function createPhotonInteractionResponses(
               ...(selectedOptionIds ? { selectedOptionIds } : {}),
               ...(selectedClientKeys ? { selectedClientKeys } : {}),
             },
-            { userId: principal.userId },
+            { userId: principal.userId, via: CHAT_RESOLUTION_VIA },
             mutation,
           );
           if (options.heartbeat && accepted.createdIssues.length > 0) {
@@ -690,7 +691,7 @@ export function createPhotonInteractionResponses(
             issue,
             interaction.id,
             { reason },
-            { userId: principal.userId },
+            { userId: principal.userId, via: CHAT_RESOLUTION_VIA },
             mutation,
           );
         }

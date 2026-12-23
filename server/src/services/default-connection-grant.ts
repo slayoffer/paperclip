@@ -94,6 +94,7 @@ export async function upsertDefaultOrganizationGrant(
             scopeSource: oauthProvenance.scopeSource,
             unrequestedScopes: oauthProvenance.unrequestedScopes,
             requestedScopes: oauthProvenance.requestedScopes,
+            consentedAt: new Date().toISOString(),
           },
         }
       : current;
