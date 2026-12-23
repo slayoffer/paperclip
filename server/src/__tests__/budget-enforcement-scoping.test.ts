@@ -138,7 +138,7 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(runLock).toHaveLength(1);
     const selected = runLock[0].slice(0, runLock[0].indexOf(' from "heartbeat_runs"')).replaceAll('"heartbeat_runs".', "");
     expect([...selected.matchAll(/"(\w+)"/g)].map(match => match[1]).sort())
-      .toEqual(["agent_id", "company_id", "cost_accounted_at", "id", "native_issue_id", "result_json", "runtime_mode", "status", "usage_json"]);
+      .toEqual(["agent_id", "company_id", "controller_boot_id", "cost_accounted_at", "id", "native_issue_id", "result_json", "runtime_mode", "status", "usage_json"]);
   });
 
   it("commits a budget release while dispatch waits for asynchronous lifecycle readiness", async () => {

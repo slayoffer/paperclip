@@ -511,6 +511,7 @@ async function loadBudgetIncidentLane(options: AttentionSourceLaneOptions) {
       .select({
         id: budgetIncidents.id,
         policyId: budgetIncidents.policyId,
+        metric: budgetIncidents.metric,
         scopeType: budgetIncidents.scopeType,
         scopeId: budgetIncidents.scopeId,
         windowStart: budgetIncidents.windowStart,

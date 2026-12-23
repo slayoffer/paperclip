@@ -984,7 +984,9 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
             isActive: nextIsActive,
             updatedByUserId: actorUserId,
             updatedAt: now,
-            enforcementVersion: sql`${budgetPolicies.enforcementVersion} + 1`,
+            ...(metric === "attempted_runs" ? {} : {
+              enforcementVersion: sql`${budgetPolicies.enforcementVersion} + 1`,
+            }),
           })
           .where(eq(budgetPolicies.id, existing.id))
           .returning()
@@ -1316,7 +1318,9 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
             isActive: true,
             updatedByUserId: actorUserId,
             updatedAt: now,
-            enforcementVersion: sql`${budgetPolicies.enforcementVersion} + 1`,
+            ...(policy.metric === "attempted_runs" ? {} : {
+              enforcementVersion: sql`${budgetPolicies.enforcementVersion} + 1`,
+            }),
           })
           .where(eq(budgetPolicies.id, policy.id));
 
@@ -1436,6 +1440,7 @@ export async function deliverBudgetEnforcement(db: Db, hooks: BudgetServiceHooks
   const scopeKey = (scope: BudgetEnforcementScope) => `${scope.companyId}:${scope.scopeType}:${scope.scopeId}`;
   const pending = await db.select().from(budgetPolicies).where(and(
     sql`${budgetPolicies.enforcementVersion} > ${budgetPolicies.enforcementDeliveredVersion}`,
+    sql`${budgetPolicies.metric} <> 'attempted_runs'`,
     companyId ? eq(budgetPolicies.companyId, companyId) : undefined,
   )).orderBy(budgetPolicies.updatedAt, budgetPolicies.id).limit(100);
   await deliverScopes(pending, policy => withBudgetSpan("budget.enforcement.scope", async () => {
@@ -1472,7 +1477,8 @@ export async function deliverBudgetEnforcement(db: Db, hooks: BudgetServiceHooks
 
 export async function hasPendingBudgetEnforcement(db: Db): Promise<boolean> {
   const [pending] = await db.select({ id: budgetPolicies.id }).from(budgetPolicies)
-    .where(sql`${budgetPolicies.enforcementVersion} > ${budgetPolicies.enforcementDeliveredVersion}`).limit(1);
+    .where(and(sql`${budgetPolicies.enforcementVersion} > ${budgetPolicies.enforcementDeliveredVersion}`,
+      sql`${budgetPolicies.metric} <> 'attempted_runs'`)).limit(1);
   return Boolean(pending) || (await listPendingBudgetCancellationScopes(db, 1)).length > 0;
 }
 

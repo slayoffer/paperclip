@@ -555,7 +555,7 @@ export function emailChannelService(db: Db, options: EmailChannelOptions) {
       if (
         !agent ||
         ["paused", "terminated", "pending_approval"].includes(agent.status) ||
-        await budgetServiceInTransaction(db).getInvocationBlock(endpoint.companyId, actor.agentId, { issueId })
+        await budgetServiceInTransaction(db).getInvocationBlock(endpoint.companyId, actor.agentId, { issueId, runId: actor.runId })
       )
         throw forbidden("Agent is not available to send email");
       if (!actor.runId)

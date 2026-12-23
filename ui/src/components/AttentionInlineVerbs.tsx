@@ -159,6 +159,14 @@ function parseDollarInput(value: string) {
   return Math.round(parsed * 100);
 }
 
+function parseRunLimitInput(value: string) {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return 0;
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 0) return null;
+  return parsed;
+}
+
 /**
  * Raise limit / Keep paused on a budget card. "Keep paused" records that the
  * pause continues; it never says that work started again (PAP-749 plan §2,
@@ -186,8 +194,13 @@ export function BudgetAlertActions({
   const observed = metadataNumber(item, "amountObserved") ?? 0;
   const limit = metadataNumber(item, "amountLimit") ?? 0;
   const isWarning = item.subject.metadata?.thresholdType === "soft";
-  const [draft, setDraft] = useState(() => centsInputValue(Math.max(observed + 1000, limit + (isWarning ? 1000 : 0))));
-  const amount = parseDollarInput(draft);
+  const isRunCap = metadataString(item, "metric") === "attempted_runs";
+  const defaultDraft = isRunCap
+    ? String(Math.max(Math.round(observed) + 1, Math.round(limit) + (isWarning ? 1 : 0)))
+    : centsInputValue(Math.max(observed + 1000, limit + (isWarning ? 1000 : 0)));
+  const [draft, setDraft] = useState(() => defaultDraft);
+  const amount = isRunCap ? parseRunLimitInput(draft) : parseDollarInput(draft);
+  const formatLimit = (value: number) => isRunCap ? `${Math.round(value)} ${Math.round(value) === 1 ? "run" : "runs"}` : formatCents(value);
   const tooLow = amount !== null && amount <= observed;
   const resolve = useMutation({
     mutationFn: (input: { action: "keep_paused" | "raise_budget_and_resume"; amount?: number }) =>
@@ -210,13 +223,13 @@ export function BudgetAlertActions({
   const limitInput = (
     <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
       <label className="text-xs font-medium text-muted-foreground" htmlFor={`attention-budget-${item.id}`}>
-        New limit (USD)
+        {isRunCap ? "New limit (runs)" : "New limit (USD)"}
       </label>
       <Input
         id={`attention-budget-${item.id}`}
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
-        inputMode="decimal"
+        inputMode={isRunCap ? "numeric" : "decimal"}
         className="sm:max-w-40"
         autoFocus={presentation === "card"}
       />
@@ -231,7 +244,7 @@ export function BudgetAlertActions({
     return <>
       <NeedsYouPanel>
         <div className="flex items-baseline justify-between gap-3">
-          <span className="truncate text-(length:--text-compact) font-medium text-foreground">{`${formatCents(observed)} spent of ${formatCents(limit)}`}</span>
+          <span className="truncate text-(length:--text-compact) font-medium text-foreground">{isRunCap ? `${formatLimit(observed)} attempted of ${formatLimit(limit)}` : `${formatCents(observed)} spent of ${formatCents(limit)}`}</span>
           <span className="shrink-0 text-xs text-muted-foreground">{`${percent}% used`}</span>
         </div>
         <div className="h-1 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Budget used" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(percent, 100)}>
@@ -262,7 +275,7 @@ export function BudgetAlertActions({
   return (
     <div className="space-y-3" data-attention-budget-actions>
       <p className="text-sm text-muted-foreground">
-        {`Spend is ${formatCents(observed)} of a ${formatCents(limit)} limit.`}
+        {isRunCap ? `Attempted starts are ${formatLimit(observed)} of a ${formatLimit(limit)} limit.` : `Spend is ${formatCents(observed)} of a ${formatCents(limit)} limit.`}
         {isWarning ? " This warning does not pause work." : " Work in this scope is paused."}
       </p>
       {limitInput}

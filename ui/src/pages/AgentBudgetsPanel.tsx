@@ -58,13 +58,16 @@ export function AgentBudgetsPanel({ agent, companyId }: { agent: BudgetAgent; co
     queryClient.invalidateQueries({ queryKey: queryKeys.agents.list(companyId) });
   };
   const policy = useMutation({
-    mutationFn: (changes: { amount?: number; reservationCents?: string; unpricedUsagePolicy?: "block" | "allow" }) =>
+    mutationFn: (changes: { amount?: number; reservationCents?: string; unpricedUsagePolicy?: "block" | "allow";
+      metric?: BudgetPolicySummary["metric"]; windowKind?: BudgetPolicySummary["windowKind"] }) =>
       budgetsApi.upsertPolicy(companyId, {
         scopeType: "agent",
         scopeId: agent.id,
-        metric: summary.metric,
-        windowKind: summary.windowKind,
-        ...changes,
+        metric: changes.metric ?? summary.metric,
+        windowKind: changes.windowKind ?? summary.windowKind,
+        amount: changes.amount,
+        reservationCents: changes.reservationCents,
+        unpricedUsagePolicy: changes.unpricedUsagePolicy,
       }),
     onSuccess: invalidate,
   });
@@ -87,9 +90,13 @@ export function AgentBudgetsPanel({ agent, companyId }: { agent: BudgetAgent; co
         <div key={entry.id} className="space-y-2">
           <BudgetIncidentCard
             incident={entry}
-            policy={summary.policyId === entry.policyId ? summary : null}
+            policy={overview.data?.policies.find((candidate) => candidate.policyId === entry.policyId) ?? null}
             isMutating={incident.isPending || policy.isPending}
-            onAllowUnpricedUsage={() => policy.mutate({ unpricedUsagePolicy: "allow" })}
+            onAllowUnpricedUsage={() => policy.mutate({
+              metric: entry.metric,
+              windowKind: entry.windowKind,
+              unpricedUsagePolicy: "allow",
+            })}
             onKeepPaused={() => incident.mutate({ incidentId: entry.id, action: "keep_paused" })}
             onRaiseAndResume={(amount) => incident.mutate({ incidentId: entry.id, action: "raise_budget_and_resume", amount })}
           />

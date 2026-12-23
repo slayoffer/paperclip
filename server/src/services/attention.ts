@@ -2189,6 +2189,7 @@ export function attentionService(db: Db, serviceOptions: AttentionServiceOptions
               href: `/${prefix}/costs`,
               metadata: {
                 policyId: incident.policyId,
+                metric: incident.metric,
                 scopeType: incident.scopeType,
                 scopeId: incident.scopeId,
                 thresholdType: incident.thresholdType,

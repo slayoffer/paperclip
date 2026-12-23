@@ -1897,29 +1897,39 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         });
     if (!claimed) return null;
 
+    let attemptResult: Awaited<ReturnType<NonNullable<typeof budgets.recordRunAttempt>>> | null = null;
     if (budgets.recordRunAttempt) {
-      const attemptResult = await budgets.recordRunAttempt(run.companyId, {
-        agentId: run.agentId,
-        projectId: readNonEmptyString(context.projectId),
-        heartbeatRunId: run.id,
-        triggerKind: classifyRunAttemptTrigger({
-          invocationSource: run.invocationSource,
-          triggerDetail: run.triggerDetail,
-          isRetry: run.status === "scheduled_retry" || Boolean(context.retryOfRunId),
-        }),
-      });
-      if (!attemptResult.allowed && attemptResult.block) {
-        await cancelRunInternal(run.id, attemptResult.block.reason, {
-          resultJson: {
-            budgetAdmissionStop: {
-              scopeType: attemptResult.block.scopeType,
-              scopeId: attemptResult.block.scopeId,
-              reason: attemptResult.block.reason.slice(0, 512),
-            },
-          },
+      try {
+        attemptResult = await budgets.recordRunAttempt(run.companyId, {
+          agentId: run.agentId,
+          projectId: readNonEmptyString(context.projectId),
+          heartbeatRunId: run.id,
+          triggerKind: classifyRunAttemptTrigger({
+            invocationSource: run.invocationSource,
+            triggerDetail: run.triggerDetail,
+            isRetry: run.status === "scheduled_retry" || Boolean(context.retryOfRunId),
+          }),
         });
+      } catch (error) {
+        logger.warn({ err: error, runId: claimed.id, agentId: claimed.agentId, companyId: claimed.companyId },
+          "claimQueuedRun: budget attempt accounting failed after claim; cancelling run");
+        await cancelRunInternal(claimed.id, "Cancelled because budget admission accounting failed")
+          .catch((cancelError) => logger.warn({ err: cancelError, runId: claimed.id },
+            "claimQueuedRun: could not cancel run after budget accounting failure"));
         return null;
       }
+    }
+    if (attemptResult && !attemptResult.allowed && attemptResult.block) {
+      await cancelRunInternal(run.id, attemptResult.block.reason, {
+        resultJson: {
+          budgetAdmissionStop: {
+            scopeType: attemptResult.block.scopeType,
+            scopeId: attemptResult.block.scopeId,
+            reason: attemptResult.block.reason.slice(0, 512),
+          },
+        },
+      });
+      return null;
     }
 
     publishLiveEvent({

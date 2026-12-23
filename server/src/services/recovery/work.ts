@@ -33,16 +33,14 @@ export const resolvedDependencyCandidate = sql`exists (select 1 from ${issueRela
       where r.company_id = ${issues.companyId} and r.related_issue_id = ${issues.id}
         and r.type = 'blocks' and blocker.status not in ('done', 'cancelled') offset 0)`;
 
-const resolvedDependencyQueueCandidate = and(
-  resolvedDependencyCandidate,
-  or(
-    eq(issues.status, "blocked"),
-    dependencyReleaseRetryCondition(),
-    sql`exists (select 1 from ${agentWakeupRequests} w where w.company_id = ${issues.companyId}
-      and w.requested_by_actor_type = 'system' and w.requested_by_actor_id = 'blocked-dependency-release'
-      and w.status in ('pending_dependency_dispatch', 'dispatching_dependency')
-      and w.payload->>'issueId' = ${issues.id}::text offset 0)`,
-  ),
+const resolvedDependencyPendingIntent = sql`exists (select 1 from ${agentWakeupRequests} w where w.company_id = ${issues.companyId}
+  and w.requested_by_actor_type = 'system' and w.requested_by_actor_id = 'blocked-dependency-release'
+  and w.status in ('pending_dependency_dispatch', 'dispatching_dependency')
+  and w.payload->>'issueId' = ${issues.id}::text offset 0)`;
+
+const resolvedDependencyQueueCandidate = or(
+  and(resolvedDependencyCandidate, or(eq(issues.status, "blocked"), dependencyReleaseRetryCondition())),
+  resolvedDependencyPendingIntent,
 );
 
 export function registerIssueRecoveryWork(

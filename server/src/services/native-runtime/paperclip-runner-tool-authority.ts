@@ -1563,7 +1563,7 @@ export class PaperclipRunnerToolAuthority {
       if (!decision.allowed) throw forbidden(decision.explanation, authorizationDeniedDetails(decision));
       // #boundContext checks company and agent budgets; spending also needs the task's project.
       if (current.issue.projectId && await budgetServiceInTransaction(this.db).getInvocationBlock(this.binding.companyId, this.binding.agentId,
-        { issueId: current.issue.id, projectId: current.issue.projectId })) throw forbidden("Company or budget authority unavailable");
+        { issueId: current.issue.id, projectId: current.issue.projectId, runId: this.binding.runId, admittedRecovery: true })) throw forbidden("Company or budget authority unavailable");
       return current;
     };
     const current = await authorize();
