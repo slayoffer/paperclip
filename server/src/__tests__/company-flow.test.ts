@@ -113,7 +113,7 @@ if (!support.supported) console.warn(`Company flow database tests skipped: ${sup
   it("refuses an agent principal with HTTP 403", async () => {
     const response = await fetch(`${baseUrl}/${companyId}/flow`, { headers: { "x-test-actor": "agent" } });
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: "Board access required" });
+    expect(await response.json()).toEqual({ error: "User access required" });
   });
 
   it("uses scoped database rows, pending decisions, exact WIP, and live runs", async () => {

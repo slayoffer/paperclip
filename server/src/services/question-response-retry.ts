@@ -2,8 +2,10 @@ import { and, eq } from "drizzle-orm";
 import { issueQuestionResponseDeliveries as deliveries, type Db } from "@paperclipai/db";
 import { outboxBackoff } from "./outbox-backoff.js";
 
+type DbTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
 export async function releaseQuestionResponseForRetry(
-  db: Db,
+  db: Pick<DbTransaction, "update">,
   delivery: typeof deliveries.$inferSelect,
   errorCode: string,
   options: { bounded: boolean },

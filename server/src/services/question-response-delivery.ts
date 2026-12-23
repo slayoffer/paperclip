@@ -333,13 +333,15 @@ export function questionResponseDeliveryService(
     errorCode: string,
     options: { bounded: boolean } = { bounded: true },
   ) {
-    const exhausted = await releaseQuestionResponseForRetry(
-      db, delivery, errorCode, options, now(), MAX_DELIVERY_ATTEMPTS,
-    );
-    if (!exhausted) {
-      await notifyChatRunMilestones(db, { companyId: delivery.companyId, issueId: delivery.issueId });
-    }
-    return exhausted;
+    return db.transaction(async (tx) => {
+      const exhausted = await releaseQuestionResponseForRetry(
+        tx, delivery, errorCode, options, now(), MAX_DELIVERY_ATTEMPTS,
+      );
+      if (!exhausted) {
+        await notifyChatRunMilestones(tx, { companyId: delivery.companyId, issueId: delivery.issueId });
+      }
+      return exhausted;
+    });
   }
 
   async function withClaimLease<T>(

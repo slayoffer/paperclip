@@ -262,6 +262,9 @@ export function normalizeQuestionAnswers(args: {
     const otherText = args.textQuestionIds?.has(answer.questionId)
       ? answer.otherText ?? ""
       : normalizeEscapedLineBreaks(answer.otherText ?? "").trim();
+    if (otherText && question.allowOther === false && !question.options.some(option => option.freeText)) {
+      throw unprocessable(`Question ${answer.questionId} only allows listed options`);
+    }
     if (!otherText.trim() && question.options.some((option) => option.freeText && uniqueOptionIds.includes(option.id))) {
       throw unprocessable(
         `Question ${answer.questionId} requires text for the selected free-text option. ` +

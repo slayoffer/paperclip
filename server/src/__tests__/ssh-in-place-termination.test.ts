@@ -89,7 +89,8 @@ it.skipIf(!support.supported || !containmentSupported)("realizes consecutive run
   async function launch(row: EnvironmentLease, command: string, args: string[]) {
     const target = await buildSshSpawnTarget({ spec: { ...config, remoteCwd: worktree }, command, args,
       env: { PAPERCLIP_RUN_ID: row.heartbeatRunId! } });
-    const child = spawn(target.command, target.args, { stdio: "ignore" });
+    const child = spawn(target.command, target.args, { stdio: ["pipe", "ignore", "ignore"] });
+    child.stdin.end(target.stdinPrefix);
     return { child, cleanup: target.cleanup, exited: once(child, "exit") };
   }
   let writerPid: number | undefined;

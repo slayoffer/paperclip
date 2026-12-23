@@ -70,7 +70,8 @@ it.skipIf(!support.supported || !containmentSupported)("stops a live SSH writer 
   const target = await buildSshSpawnTarget({ spec: { ...config, remoteCwd: worktree }, command: "sh",
     args: ["-c", 'printf ready > "$1"; exec sleep 300', "sh", ready],
     env: { PAPERCLIP_RUN_ID: run.id } });
-  const child = spawn(target.command, target.args, { stdio: "ignore" });
+  const child = spawn(target.command, target.args, { stdio: ["pipe", "ignore", "ignore"] });
+  child.stdin.end(target.stdinPrefix);
   const exited = once(child, "exit");
   try {
     // The writer marker exists before systemd starts its scope and the provider.

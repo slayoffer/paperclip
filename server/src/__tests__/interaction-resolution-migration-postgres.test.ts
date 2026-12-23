@@ -10,7 +10,7 @@ describe("resolution provenance migration", () => {
     const db = createDb(temporary.connectionString);
     try {
       const migration = await readFile(new URL(
-        "../../../packages/db/src/migrations/0383_hot_enchantress.sql", import.meta.url,
+        "../../../packages/db/src/migrations/0541_hot_enchantress.sql", import.meta.url,
       ), "utf8");
       const hash = createHash("sha256").update(migration).digest("hex");
       // Recreate the pre-migration schema only in this disposable database.
