@@ -92,8 +92,9 @@ it.each(["set -x;", "set -v\n", "set -xv\n"])("disables profile tracing before r
 it.each([0, 255])("rejects an early SSH input closure without crashing (exit %s)", async (exitCode) => {
   const calls = path.join(root, "ssh-calls");
   await writeFile(path.join(root, "bin/ssh"), `#!/bin/sh
-for arg do command=$arg; done
-printf '%s\\n' "$command" >> '${calls}'
+IFS= read -r paperclip_ssh_command_b64
+printf '%s' "$paperclip_ssh_command_b64" | base64 -d >> '${calls}'
+printf '\\n' >> '${calls}'
 exit ${exitCode}
 `, { mode: 0o700 });
   // A separate process proves that an unhandled stream error cannot escape the caller.
@@ -135,7 +136,7 @@ it.each(["in_place", "copy"])("delivers values and stdin without argv exposure i
         parents.push(fs.readFileSync('/proc/' + pid + '/cmdline', 'utf8'));
         pid = Number(fs.readFileSync('/proc/' + pid + '/status', 'utf8').match(/^PPid:\\s+(\\d+)/m)[1]);
       }
-      const ps = cp.execFileSync('ps', ['-ef'], { encoding: 'utf8' });
+      const ps = cp.execFileSync('ps', ['-ef'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
       const value = process.env.PAPERCLIP_API_KEY;
       console.log(JSON.stringify({ value, custom: process.env.CUSTOM_BINDING, cwd: process.cwd(),
         input: fs.readFileSync(0, 'utf8'), exposed: parents.some(p => p.includes(value)) || ps.includes(value) }));

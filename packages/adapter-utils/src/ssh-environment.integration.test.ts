@@ -48,7 +48,7 @@ it.skipIf(!supported).each([
     for (const name of fs.readdirSync('/proc').filter(name => /^\\d+$/.test(name))) {
       try { commands.push(fs.readFileSync('/proc/' + name + '/cmdline', 'utf8')); } catch {}
     }
-    const ps = cp.execFileSync('ps', ['-ef'], { encoding: 'utf8' });
+    const ps = cp.execFileSync('ps', ['-ef'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
     const input = fs.readFileSync(0, 'utf8');
     fs.writeFileSync(${JSON.stringify(output)}, JSON.stringify({ value, input, cwd: process.cwd(),
       custom: process.env.CUSTOM_BINDING, exposed: commands.some(c => c.includes(value)) || ps.includes(value) }));
