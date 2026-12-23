@@ -1573,6 +1573,9 @@ async function hasPendingTaskWorkspaceRecovery(tx: DbTransaction, input: {
 export async function releaseAncestorWorkspaceBinding(tx: DbTransaction, input: { companyId: string; issueId: string; runId?: string }) {
   const [task] = await tx.select().from(issues).where(and(eq(issues.id, input.issueId), eq(issues.companyId, input.companyId))).for("update");
   if (!task?.executionWorkspaceId || task.workspacePendingSelection) return false;
+  // An explicit task environment selection derives its own binding from the
+  // inherited workspace (task environment routing) instead of dropping it.
+  if (parseIssueExecutionWorkspaceSettings(task.executionWorkspaceSettings, { includeEnvironmentId: true })?.environmentId) return false;
   if (!await bindsRelativesExecutionWorkspace(tx, { companyId: input.companyId, executionWorkspaceId: task.executionWorkspaceId, task })) {
     return false;
   }

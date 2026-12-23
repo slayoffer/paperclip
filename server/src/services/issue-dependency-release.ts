@@ -5,6 +5,7 @@ import { listIssueDependencyReadinessMap } from "./issue-dependency-readiness.js
 import { resolveSuppressedDependencyRecoveries } from "./dependency-recovery-resolution.js";
 import { persistActivity, publishActivity } from "./activity-log.js";
 import { isAutomaticRecoverySuppressedByPauseHold } from "./recovery/pause-hold-guard.js";
+import { isStaleIssueOnlyWait } from "./blocked-state-integrity.js";
 
 /** The release audit row commits with the status change and survives enqueue failure. */
 export function dependencyReleaseRetryCondition() {
@@ -38,9 +39,11 @@ export async function releaseReadyDependencyWait(db: Db, companyId: string, issu
     const [issue] = await tx.select().from(issues).where(and(eq(issues.companyId, companyId),
       eq(issues.id, issueId))).for("update");
     if (issue && ["todo", "in_progress", "in_review"].includes(issue.status)) return true;
-    if (!issue || issue.conversationAgentId || issue.status !== "blocked" || issue.unblockDescriptor ||
+    if (!issue || issue.conversationAgentId || issue.status !== "blocked" ||
       issue.executionRunId || issue.checkoutRunId || issue.monitorNextCheckAt ||
       issue.executionState?.status === "pending") return null;
+    if (issue.unblockDescriptor &&
+      !(await isStaleIssueOnlyWait(tx, issue, issue.unblockDescriptor))) return null;
     const readiness = (await listIssueDependencyReadinessMap(tx, companyId, [issueId])).get(issueId);
     if (!readiness?.isDependencyReady || !readiness.blockerIssueIds.length) return null;
     const [interaction] = await tx.select({ id: issueThreadInteractions.id }).from(issueThreadInteractions)
