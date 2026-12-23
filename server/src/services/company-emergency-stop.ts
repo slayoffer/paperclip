@@ -223,7 +223,13 @@ export async function emergencyStopCompany(
 
   const captured = await db.transaction(async (tx) => {
     const [existing] = await tx
-      .select({ id: companies.id, status: companies.status })
+      .select({
+        id: companies.id,
+        status: companies.status,
+        pauseReason: companies.pauseReason,
+        pausedAt: companies.pausedAt,
+        stoppedAt: companies.stoppedAt,
+      })
       .from(companies)
       .where(eq(companies.id, companyId))
       .for("update");
@@ -246,9 +252,14 @@ export async function emergencyStopCompany(
       .update(companies)
       .set({
         status: existing.status === "archived" ? "archived" : "paused",
-        ...(existing.status === "archived" ? {} : { pauseReason: "emergency_stop", pausedAt: now }),
+        ...(existing.status === "archived" ? {} : {
+          pauseReason: "emergency_stop",
+          // A repeated STOP keeps the first stop time so stop status still
+          // covers every lease released during this stop episode.
+          pausedAt: existing.pauseReason === "emergency_stop" && existing.pausedAt ? existing.pausedAt : now,
+        }),
         stopReason: normalizedReason,
-        stoppedAt: now,
+        stoppedAt: existing.stoppedAt ?? now,
         updatedAt: now,
       })
       .where(eq(companies.id, companyId));

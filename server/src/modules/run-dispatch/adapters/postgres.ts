@@ -24,6 +24,7 @@ import type { Db } from "@paperclipai/db";
 import {
   agentWakeupRequests,
   agents,
+  budgetIncidents,
   budgetReservations,
   companies,
   connectionIntentDeliveries,
@@ -403,9 +404,17 @@ export function createPostgresRunDispatchAdapter(
     };
     const isBlocked = () => !decideScheduledRetryGate(facts, now).allowed;
 
+    let budgetProjectId = readNonEmptyString(input.contextSnapshot.projectId);
+    if (issueId) {
+      // The task's current project is authoritative when it moved after the retry was saved.
+      const [currentIssueProject] = await dbOrTx.select({ projectId: issues.projectId }).from(issues)
+        .where(and(eq(issues.id, issueId), eq(issues.companyId, input.companyId))).limit(1);
+      if (currentIssueProject) budgetProjectId = currentIssueProject.projectId ?? null;
+    }
     const budgetBlock = await budgetsForRead.getInvocationBlock(input.companyId, input.agentId, {
       issueId,
-      projectId: readNonEmptyString(input.contextSnapshot.projectId),
+      projectId: budgetProjectId,
+      runId: input.runId,
     });
     facts.budgetBlock = budgetBlock
       ? {
@@ -881,6 +890,17 @@ export function createPostgresRunDispatchAdapter(
           reason: input.reason.slice(0, 512),
         }
       : null;
+    if (budgetStop) {
+      // Touch the scope's open incident in the same commit so a concurrent
+      // Raise budget and resume conflicts and retries against the stamped run.
+      await tx.update(budgetIncidents).set({ updatedAt: input.now }).where(and(
+        eq(budgetIncidents.companyId, input.companyId),
+        eq(budgetIncidents.scopeType, budgetStop.scopeType),
+        eq(budgetIncidents.scopeId, budgetStop.scopeId),
+        eq(budgetIncidents.status, "open"),
+        budgetStop.policyId ? eq(budgetIncidents.policyId, budgetStop.policyId) : undefined,
+      ));
+    }
     const budgetResultJson = budgetStop
       ? {
           budgetAdmissionStop: budgetStop,

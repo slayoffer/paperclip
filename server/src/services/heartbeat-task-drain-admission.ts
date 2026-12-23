@@ -5,7 +5,7 @@ import { queueBudgetEvaluation } from "./budget-evaluation-work.js";
 import { logger } from "../middleware/logger.js";
 import type { NativeRestartRecoveryClaim } from "./native-runtime/native-restart-recovery.js";
 
-type Recovery = { nativeLeaseOwner?: string; nativeRestartRecovery?: NativeRestartRecoveryClaim };
+type Recovery = { nativeLeaseOwner?: string; nativeRestartRecovery?: NativeRestartRecoveryClaim; legacyRestartRecovery?: unknown };
 type Suppression = { suppressed: boolean; reason: string | null };
 
 export function isRunnerReattachment(recovery?: NativeRestartRecoveryClaim) {
@@ -17,7 +17,7 @@ export async function suppressRunAdmission(db: Db, runId: string, recovery: Reco
   // Reattachment observes admitted work. The executor still verifies runner
   // ownership. A drain must not release that work's run or issue claim.
   if (suppression.suppressed && !(reattachingRunner && suppression.reason === "task_drain")) {
-    if (!recovery.nativeLeaseOwner && !recovery.nativeRestartRecovery) {
+    if (!recovery.nativeLeaseOwner && !recovery.nativeRestartRecovery && !recovery.legacyRestartRecovery) {
       try {
         await releaseRunClaimedJustBeforeSuppression(db, runId);
       } catch (err) {
