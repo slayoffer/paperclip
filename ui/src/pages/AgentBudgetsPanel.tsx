@@ -9,7 +9,8 @@ import { queryKeys } from "../lib/queryKeys";
 type BudgetAgent = Pick<AgentDetailRecord, "id" | "name" | "status" | "pauseReason" | "budgetMonthlyCents" | "spentMonthlyCents">;
 
 export function agentBudgetSummary(overview: BudgetOverview | undefined, agent: BudgetAgent, companyId: string): BudgetPolicySummary {
-  const matched = overview?.policies.find((policy) => policy.scopeType === "agent" && policy.scopeId === agent.id);
+  const matched = overview?.policies.find((policy) =>
+    policy.scopeType === "agent" && policy.scopeId === agent.id && policy.metric === "billed_cents");
   if (matched) return matched;
   const amount = agent.budgetMonthlyCents ?? 0;
   const observed = agent.spentMonthlyCents ?? 0;
@@ -65,7 +66,7 @@ export function AgentBudgetsPanel({ agent, companyId }: { agent: BudgetAgent; co
         scopeId: agent.id,
         metric: changes.metric ?? summary.metric,
         windowKind: changes.windowKind ?? summary.windowKind,
-        amount: changes.amount,
+        amount: changes.amount ?? (summary.policyId || changes.metric ? undefined : summary.amount),
         reservationCents: changes.reservationCents,
         unpricedUsagePolicy: changes.unpricedUsagePolicy,
       }),

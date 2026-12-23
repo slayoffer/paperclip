@@ -10,6 +10,7 @@ import {
   heartbeatRuns,
   issues,
   nativeRunFinalizations,
+  sandboxCreationOperations,
 } from "@paperclipai/db";
 import type { CompanyStatus, CompanyStopStatus, PauseReason } from "@paperclipai/shared";
 import { notFound, unprocessable } from "../errors.js";
@@ -70,7 +71,7 @@ export async function getCompanyStopStatus(db: Db, companyId: string): Promise<C
     throw notFound("Company not found");
   }
 
-  const [runCounts, browserSessionRow, controllerLeaseRow, activeLeaseRows, receiptRow] = await Promise.all([
+  const [runCounts, browserSessionRow, controllerLeaseRow, activeLeaseRows, receiptRow, activeCreationRow] = await Promise.all([
     db
       .select({
         queued: sql<number>`count(*) filter (where ${heartbeatRuns.status} = 'queued')::int`,
@@ -153,6 +154,14 @@ export async function getCompanyStopStatus(db: Db, companyId: string): Promise<C
         ),
       )
       .then((rows) => rows[0] ?? { value: 0 }),
+    db
+      .select({ value: count() })
+      .from(sandboxCreationOperations)
+      .where(and(
+        eq(sandboxCreationOperations.companyId, companyId),
+        sql`${sandboxCreationOperations.state} <> 'resolved'`,
+      ))
+      .then((rows) => rows[0] ?? { value: 0 }),
   ]);
 
   const queuedRuns = Number(runCounts.queued ?? 0);
@@ -168,6 +177,7 @@ export async function getCompanyStopStatus(db: Db, companyId: string): Promise<C
       lease.cleanupStatus === "failed",
   ).length;
   const terminationReceipts = Number(receiptRow.value ?? 0);
+  const activeSandboxCreations = Number(activeCreationRow.value ?? 0);
   const companyAgents = await db
     .select({ id: agents.id })
     .from(agents)
@@ -195,6 +205,7 @@ export async function getCompanyStopStatus(db: Db, companyId: string): Promise<C
     activeControllerLeases === 0 &&
     liveProviderSandboxes === 0 &&
     activeLeaseRows.length === 0 &&
+    activeSandboxCreations === 0 &&
     stopProofBlocker === null;
 
   return {

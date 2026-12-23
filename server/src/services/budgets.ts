@@ -618,6 +618,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
             and(
               eq(budgetIncidents.status, "dismissed"),
               eq(budgetIncidents.amountLimit, policy.amount),
+              eq(budgetIncidents.windowKind, policy.windowKind),
               isRolling
                 ? sql`${budgetIncidents.createdAt} >= ${start.toISOString()}::timestamptz`
                 : eq(budgetIncidents.windowStart, start),
@@ -631,9 +632,13 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
       if (existing.status === "open") {
         const [updated] = await db.update(budgetIncidents).set({
           windowKind: policy.windowKind,
-          // A rolling incident keeps its original start; the dismissal key
-          // includes it and a snoozed unchanged warning must not reappear.
-          windowStart: existing.windowKind === policy.windowKind ? existing.windowStart : start,
+          // A rolling incident keeps its original start while the window kind
+          // stays the same; the dismissal key includes it, so a snoozed
+          // unchanged warning must not reappear. A new calendar month starts
+          // its own incident window.
+          windowStart: existing.windowKind === policy.windowKind && rollingWindowDurationMs(policy.windowKind) !== null
+            ? existing.windowStart
+            : start,
           windowEnd: end,
           amountLimit: policy.amount,
           amountObserved: sql`${observed.totalExact}::numeric`,
@@ -954,6 +959,9 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
       // budget-owned scope hold with no reached hard stop is stale: the budget
       // worker releases it, admission does not wait for that.
       for (const { policy, observed } of scoped) {
+        // Attempted-run caps gate new starts only; continuing already admitted
+        // work (recovery, browser use, tool calls) is never stopped by them.
+        if (context?.admittedRecovery && policy.metric === "attempted_runs") continue;
         const title = scopeType === "company" ? "Company" : scopeType === "agent" ? "Agent" : "Project";
         if (hardStopReached(policy, observed)) return admission({ scopeType, scopeId, scopeName: scope.name, policyId: policy.id, cause,
           reason: unpricedUsageBlocks(policy, observed) ? `${title} cannot start work because recorded usage has no reliable price.`
