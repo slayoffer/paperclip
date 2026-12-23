@@ -129,7 +129,6 @@ export async function getCompanyStopStatus(db: Db, companyId: string): Promise<C
           or(
             eq(environmentLeases.cleanupStatus, "success"),
             sql`${environmentLeases.metadata}->'remoteExecutionTermination'->>'state' = 'destroyed'`,
-            company.stoppedAt ? gt(environmentLeases.releasedAt, company.stoppedAt) : undefined,
           ),
         ),
       )
@@ -226,8 +225,7 @@ export async function emergencyStopCompany(
       .update(companies)
       .set({
         status: existing.status === "archived" ? "archived" : "paused",
-        pauseReason: "emergency_stop",
-        pausedAt: now,
+        ...(existing.status === "archived" ? {} : { pauseReason: "emergency_stop", pausedAt: now }),
         stopReason: normalizedReason,
         stoppedAt: now,
         updatedAt: now,
@@ -334,18 +332,6 @@ export async function emergencyStopCompany(
 
     const cancelledBrowserSessions = [...providerBrowserSessions, ...localOnlyBrowserSessions];
 
-    await tx
-      .update(browserUseRuns)
-      .set({
-        status: "cancelled",
-      })
-      .where(
-        and(
-          eq(browserUseRuns.companyId, companyId),
-          notInArray(browserUseRuns.status, [...TERMINAL_BROWSER_RUN_STATUSES]),
-        ),
-      );
-
     // Collect active and retained environment leases (Daytona sandboxes) to terminate post-commit.
     const activeLeases = await tx
       .select({
@@ -428,7 +414,8 @@ export async function emergencyStopCompany(
       if (!current) continue;
       const termination = (current.metadata as { remoteExecutionTermination?: { state?: string } } | null)
         ?.remoteExecutionTermination;
-      if (current.cleanupStatus === "success" || termination?.state === "destroyed") continue;
+      if ((current.status !== "retained" && current.cleanupStatus === "success")
+          || termination?.state === "destroyed") continue;
       if (lease.providerLeaseId && !sharesRemoteWorkspaceInsteadOfSandbox({ provider: lease.provider, metadata: lease.metadata })) {
         await releaseLease(lease.id, "pending_cleanup", {
           failureReason: "company_emergency_stop",

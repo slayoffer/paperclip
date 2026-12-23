@@ -599,14 +599,15 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
       .where(
         and(
           eq(budgetIncidents.policyId, policy.id),
-          isRolling ? undefined : eq(budgetIncidents.windowStart, start),
           eq(budgetIncidents.thresholdType, thresholdType),
           or(
             eq(budgetIncidents.status, "open"),
             and(
               eq(budgetIncidents.status, "dismissed"),
               eq(budgetIncidents.amountLimit, policy.amount),
-              isRolling ? sql`${budgetIncidents.createdAt} >= ${start.toISOString()}::timestamptz` : undefined,
+              isRolling
+                ? sql`${budgetIncidents.createdAt} >= ${start.toISOString()}::timestamptz`
+                : eq(budgetIncidents.windowStart, start),
             ),
           ),
         ),
@@ -1385,7 +1386,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
         // the incident closes: a crash before here leaves the incident open,
         // and resolving it again keeps existing claims. The continuation
         // worker delivers each claim once its stop has settled.
-        const claimedRunIds = incident.thresholdType === "hard" && policy.metric !== "attempted_runs"
+        const claimedRunIds = incident.thresholdType === "hard"
           ? await markBudgetCancelledWorkForResume(db, {
               companyId, scopeType: policy.scopeType as BudgetScopeType, scopeId: policy.scopeId,
               policyId: policy.id, incidentId: incident.id, incidentOpenedAt: incident.createdAt,
