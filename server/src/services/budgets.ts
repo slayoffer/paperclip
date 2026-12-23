@@ -610,7 +610,17 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
       )
       .orderBy(desc(budgetIncidents.createdAt))
       .then((rows) => rows[0] ?? null);
-    if (existing) return { incident: existing, created: false };
+    if (existing) {
+      if (existing.status === "open") {
+        const [updated] = await db.update(budgetIncidents).set({
+          amountLimit: policy.amount,
+          amountObserved: sql`${observed.totalExact}::numeric`,
+          updatedAt: new Date(),
+        }).where(eq(budgetIncidents.id, existing.id)).returning();
+        if (updated) return { incident: updated, created: false };
+      }
+      return { incident: existing, created: false };
+    }
 
     const { total: amountObserved, totalExact: amountObservedExact } = observed;
     const scope = await resolveScopeRecord(db, policy.scopeType as BudgetScopeType, policy.scopeId);
@@ -761,10 +771,12 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
       const observed = observations[index];
       if (hardStopReached(policy, observed)) {
         await createIncidentIfNeeded(policy, "hard", observed);
-        await pauseAndCancelScopeForBudget(
-          policy,
-          policy.metric === "attempted_runs" ? false : !scope.budgetHeld,
-        );
+        if (policy.metric === "attempted_runs") {
+          // Pre-lease cap: new starts are gated by recordRunAttempt. Never
+          // pause the scope or cancel already-admitted work.
+          continue;
+        }
+        await pauseAndCancelScopeForBudget(policy, !scope.budgetHeld);
         if (unpricedUsageBlocks(policy, observed)) {
           return { scopeType, scopeId, scopeName: scope.name, cause, reason: `${title} cannot start work because recorded usage has no reliable price.` };
         }

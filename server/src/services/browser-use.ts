@@ -271,7 +271,7 @@ export function browserUseService(
     const blocked = await budgets.getInvocationBlock(
       binding.companyId,
       binding.agentId,
-      { issueId: issue.id, projectId: issue.projectId },
+      { issueId: issue.id, projectId: issue.projectId, runId: binding.runId, admittedRecovery: true },
     );
     if (blocked) throw forbidden(blocked.reason);
     return issue;
@@ -510,7 +510,8 @@ export function browserUseService(
         || JSON.stringify(current.grant.credentialSecretRefs) !== JSON.stringify(selected.grant.credentialSecretRefs)
         || !secret || secret.status !== "active" || secret.latestVersion !== selected.credentialSnapshot.latestVersion)
         return { reason: "Browser access or its credential changed before dispatch." };
-      const admission = await budgetServiceInTransaction(tx, publications).evaluateAdmission(binding.companyId, binding.agentId, { projectId: issue.projectId });
+      const admission = await budgetServiceInTransaction(tx, publications).evaluateAdmission(binding.companyId, binding.agentId,
+        { projectId: issue.projectId, runId: binding.runId, admittedRecovery: true });
       if (admission.block) return { reason: admission.block.reason };
       if (hold && centsToUnits(hold.amountCents) === 0n && admission.policies.length)
         return { reason: "Browser budget changed before dispatch; try again with a bounded cost cap." };

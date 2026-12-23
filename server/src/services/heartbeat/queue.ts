@@ -1920,16 +1920,42 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       }
     }
     if (attemptResult && !attemptResult.allowed && attemptResult.block) {
-      await cancelRunInternal(run.id, attemptResult.block.reason, {
-        resultJson: {
-          budgetAdmissionStop: {
-            scopeType: attemptResult.block.scopeType,
-            scopeId: attemptResult.block.scopeId,
-            reason: attemptResult.block.reason.slice(0, 512),
-          },
-        },
+      const budgetAdmissionStop = {
+        scopeType: attemptResult.block.scopeType,
+        scopeId: attemptResult.block.scopeId,
+        reason: attemptResult.block.reason.slice(0, 512),
+      };
+      const stamped = await db.transaction(async tx => {
+        const open = await tx.update(budgetIncidents).set({ updatedAt: new Date() }).where(and(
+          eq(budgetIncidents.companyId, claimed.companyId), eq(budgetIncidents.scopeType, budgetAdmissionStop.scopeType),
+          eq(budgetIncidents.scopeId, budgetAdmissionStop.scopeId), eq(budgetIncidents.status, "open")))
+          .returning({ id: budgetIncidents.id });
+        if (!open.length) return false;
+        await tx.update(heartbeatRuns).set({ resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb)
+          || jsonb_build_object('budgetAdmissionStop', jsonb_build_object('scopeType', ${budgetAdmissionStop.scopeType}::text,
+            'scopeId', ${budgetAdmissionStop.scopeId}::text, 'reason', ${budgetAdmissionStop.reason}::text))` })
+          .where(and(eq(heartbeatRuns.id, claimed.id), eq(heartbeatRuns.companyId, claimed.companyId),
+            eq(heartbeatRuns.status, claimed.status)));
+        return true;
       });
-      return null;
+      if (!stamped) {
+        const current = await budgets.getInvocationBlock(claimed.companyId, claimed.agentId, {
+          issueId, projectId: readNonEmptyString(context.projectId), runId: claimed.id, admittedRecovery: true });
+        if (!current) {
+          // The budget was raised while this run was claiming; proceed to start it.
+        } else {
+          await cancelRunInternal(claimed.id, current.reason, {
+            resultJson: { budgetAdmissionStop: { scopeType: current.scopeType, scopeId: current.scopeId,
+              reason: current.reason.slice(0, 512) } },
+          });
+          return null;
+        }
+      } else {
+        await cancelRunInternal(claimed.id, budgetAdmissionStop.reason, {
+          resultJson: { budgetAdmissionStop },
+        });
+        return null;
+      }
     }
 
     publishLiveEvent({

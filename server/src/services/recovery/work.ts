@@ -38,8 +38,19 @@ const resolvedDependencyPendingIntent = sql`exists (select 1 from ${agentWakeupR
   and w.status in ('pending_dependency_dispatch', 'dispatching_dependency')
   and w.payload->>'issueId' = ${issues.id}::text offset 0)`;
 
+const resolvedDependencyLegacyRecoveryHold = and(eq(issues.status, "todo"), sql`exists (
+  select 1 from ${issueRecoveryActions}
+  where ${issueRecoveryActions.companyId} = ${issues.companyId}
+    and ${issueRecoveryActions.sourceIssueId} = ${issues.id}
+    and ${issueRecoveryActions.kind} = 'active_run_watchdog'
+    and ${issueRecoveryActions.cause} = 'legacy_execution_requires_reconciliation'
+    and (${issueRecoveryActions.status} in ('active', 'escalated')
+      or (${issueRecoveryActions.status} = 'resolved'
+        and ${issueRecoveryActions.evidence}->'automaticRecovery'->>'replay' = 'blocked')))`);
+
 const resolvedDependencyQueueCandidate = or(
   and(resolvedDependencyCandidate, or(eq(issues.status, "blocked"), dependencyReleaseRetryCondition())),
+  resolvedDependencyLegacyRecoveryHold,
   resolvedDependencyPendingIntent,
 );
 
