@@ -362,13 +362,13 @@ describeEmbeddedPostgres("heartbeat SSH same-host in_place", () => {
       const realize = async (runId: string) => {
         const acquired = await runtime.acquireRunLease({
           companyId,
-          environment,
+          environment: environment as never,
           issueId: null,
           heartbeatRunId: runId,
           persistedExecutionWorkspace: null,
         });
         const realized = await runtime.realizeWorkspace({
-          environment,
+          environment: environment as never,
           lease: acquired.lease,
           workspace: {
             localPath: worktree,

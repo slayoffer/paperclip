@@ -121,7 +121,7 @@ describeDatabase("durable dependency release wakes", () => {
   it("preserves a card that appears before a deferred dispatch retries", async () => {
     await svc.update(blocker.id, { status: "done" });
     const [card] = await db.insert(issueThreadInteractions).values({ companyId, issueId: dependent.id,
-      kind: "request_confirmation", status: "pending", title: "Approve the operation", payload: { version: 1, prompt: "Approve the operation" },
+      kind: "request_confirmation", status: "pending", title: "Approve the operation", payload: { version: 1 as const, prompt: "Approve the operation" },
       continuationPolicy: "wake_assignee" }).returning();
     heartbeat.wakeup.mockClear();
     expect(await recover()).toMatchObject({ healed: 0, deferredOrFailed: 1 });

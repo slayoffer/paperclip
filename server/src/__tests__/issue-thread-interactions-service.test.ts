@@ -380,6 +380,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       .rejects.toMatchObject({ status: 403 });
     const answered = await interactionsSvc.answerQuestions(issue, created.id, input, { userId: "local-board" });
     expect(answered.status).toBe("answered");
+    if (answered.kind !== "ask_user_questions") throw new Error("expected answered questions");
     expect(answered.result?.answers.map((answer) => answer.otherText)).toEqual([
       "https://example.test/repo", "Selected files", "Local host",
     ]);

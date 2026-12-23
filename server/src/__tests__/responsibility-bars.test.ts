@@ -422,7 +422,7 @@ describeEmbeddedPostgres("responsibility bar templates and bar conversations", (
       const offered = await propose(seeded.company.id, seeded.ceo.id, issueId);
       const interactions = issueThreadInteractionService(db);
       await db.update(issues).set({ status: "done" }).where(eq(issues.id, issueId));
-      await interactions.expirePendingInteractionsForTerminalIssue({ id: issueId, companyId: seeded.company.id, status: "done" });
+      await interactions.expirePendingInteractionsForTerminalIssue({ id: issueId, companyId: seeded.company.id, status: "done" }, { via: null });
       expect((await interactions.listForIssue(issueId)).map((entry) => entry.status)).toEqual(["pending"]);
       // A done conversation with a proposal waiting is still the one to open.
       expect((await startConversation(seeded)).status).toBe(200);
@@ -436,7 +436,7 @@ describeEmbeddedPostgres("responsibility bar templates and bar conversations", (
       const nextIssueId = next.body.conversation.issueId as string;
       const waiting = await propose(seeded.company.id, seeded.ceo.id, nextIssueId);
       await db.update(issues).set({ status: "cancelled" }).where(eq(issues.id, nextIssueId));
-      await interactions.expirePendingInteractionsForTerminalIssue({ id: nextIssueId, companyId: seeded.company.id, status: "cancelled" });
+      await interactions.expirePendingInteractionsForTerminalIssue({ id: nextIssueId, companyId: seeded.company.id, status: "cancelled" }, { via: null });
       const [withdrawn] = await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.id, waiting.body.id));
       expect(withdrawn!.status).toBe("expired");
       expect((await propose(seeded.company.id, seeded.ceo.id, nextIssueId)).status).toBe(409);

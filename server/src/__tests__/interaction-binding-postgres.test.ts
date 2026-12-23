@@ -58,8 +58,8 @@ describe("binding recovery with PostgreSQL", () => {
     const [card] = await db.insert(issueThreadInteractions).values({ companyId, issueId: issue.id,
       kind: "request_confirmation", status: "pending", continuationPolicy,
       requestedResolverPolicy: "human_only", effectiveResolverPolicy: "human_only", resolverPolicyProvenance: "explicit",
-      effectiveResolverPolicySource: "governed_action", payload: { version: 1, prompt: "Bind the fixture reference?",
-        secretProposal: { version: 1, proposalId: proposal.id, configPath: proposal.configPath, targetAgentId: agent.id,
+      effectiveResolverPolicySource: "governed_action", payload: { version: 1 as const, prompt: "Bind the fixture reference?",
+        secretProposal: { version: 1 as const, proposalId: proposal.id, configPath: proposal.configPath, targetAgentId: agent.id,
           targetAgentName: agent.name, sourceSecretLabel: secret.name, justification: "Fixture",
           expiresAt: proposal.expiresAt.toISOString() } } }).returning();
     await db.update(companySecretProposals).set({ interactionId: card.id }).where(eq(companySecretProposals.id, proposal.id));

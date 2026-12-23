@@ -739,7 +739,7 @@ describe("openapi routes", () => {
   });
 
   it("tells agents that Agent Chat is always on instead of advertising a retired toggle", async () => {
-    const res = await request(createApp()).get("/api/openapi.json");
+    const res = await request(await createOpenApiTestApp()).get("/api/openapi.json");
     const experimental = res.body.paths["/api/instance/settings/experimental"];
     for (const operation of [experimental.get, experimental.patch]) {
       expect(operation.description).toContain("Agent Chat is always on");
@@ -749,7 +749,7 @@ describe("openapi routes", () => {
   });
 
   it("names the Experimental settings page where an instance admin turns a feature on", async () => {
-    const res = await request(createApp()).get("/api/openapi.json");
+    const res = await request(await createOpenApiTestApp()).get("/api/openapi.json");
     const experimental = res.body.paths["/api/instance/settings/experimental"];
     for (const operation of [experimental.get, experimental.patch]) {
       expect(operation.description).toContain("[Experimental settings](/<prefix>/company/settings/instance/experimental)");
@@ -768,7 +768,7 @@ describe("openapi routes", () => {
   });
 
   it("tells agents that archiving keeps a status card and where a person restores it", async () => {
-    const res = await request(createApp()).get("/api/openapi.json");
+    const res = await request(await createOpenApiTestApp()).get("/api/openapi.json");
     const patch = res.body.paths["/api/status-cards/{id}"].patch;
     expect(patch.description).toContain("it is not deleted");
     expect(patch.description).toContain("give them the returned href as a Markdown link");
@@ -776,7 +776,7 @@ describe("openapi routes", () => {
   });
 
   it("tells agents that creating or refreshing a status card only queues the summarizer, so they reply now with its link", async () => {
-    const res = await request(createApp()).get("/api/openapi.json");
+    const res = await request(await createOpenApiTestApp()).get("/api/openapi.json");
     const create = res.body.paths["/api/companies/{companyId}/status-cards"].post;
     expect(create.description).toContain("The response is returned before any summary exists");
     expect(create.description).toContain("reply now with the returned href as a Markdown link");

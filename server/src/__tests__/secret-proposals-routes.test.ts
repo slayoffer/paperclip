@@ -486,7 +486,7 @@ describeEmbeddedPostgres("secret proposal routes", () => {
       try { secret = await create(); } finally { release(); }
       await starting; await settle();
       expect(coordinator!.nextWakeAt()).toBe(secret.expiresAt.getTime());
-      await proposals.transition(fixture.companyId, secret.id, "withdrawn", { proposerAgentId: fixture.agentId });
+      await proposals.transition(fixture.companyId, secret.id, "withdrawn", { proposerAgentId: fixture.agentId, via: null });
       await quiet();
     });
 
@@ -494,7 +494,7 @@ describeEmbeddedPostgres("secret proposal routes", () => {
       const secret = await create();
       await start(); await settle();
       expect(coordinator!.nextWakeAt()).toBe(secret.expiresAt.getTime());
-      await proposals.transition(fixture.companyId, secret.id, "withdrawn", { proposerAgentId: fixture.agentId });
+      await proposals.transition(fixture.companyId, secret.id, "withdrawn", { proposerAgentId: fixture.agentId, via: null });
       await quiet();
       expect(await proposals.getById(fixture.companyId, secret.id)).toMatchObject({ valueCiphertext: null });
     });
@@ -516,7 +516,7 @@ describeEmbeddedPostgres("secret proposal routes", () => {
       await settle(2 * 60 * 60_000);
       expect(reads).not.toHaveBeenCalled(); reads.mockRestore();
       expect(await proposals.getById(fixture.companyId, secret.id)).toMatchObject({ status: "pending" });
-      await expect(proposals.approve(fixture.companyId, secret.id, { resolvedByUserId: "board-user" }))
+      await expect(proposals.approve(fixture.companyId, secret.id, { resolvedByUserId: "board-user", via: null }))
         .rejects.toThrow("Expired proposals cannot be approved");
       draining = false; await settle();
       expect(await proposals.getById(fixture.companyId, secret.id)).toMatchObject({ status: "expired", valueCiphertext: null });
@@ -526,7 +526,7 @@ describeEmbeddedPostgres("secret proposal routes", () => {
     it.each(["rejected", "execution_failed"])("reschedules when the interaction owner resolves a binding: %s", async mode => {
       const secret = await create();
       await start();
-      const approved = await proposals.approve(fixture.companyId, secret.id, { resolvedByUserId: "board-user" });
+      const approved = await proposals.approve(fixture.companyId, secret.id, { resolvedByUserId: "board-user", via: null });
       await quiet();
       const remaining = await proposals.createBinding(fixture, { secretId: approved.createdSecretId,
         configPath: "access.SECOND", justification: "Independent binding", bindingTargetPolicy: "self_and_reports" });
@@ -933,9 +933,9 @@ describeEmbeddedPostgres("secret proposal routes", () => {
       justification: "Publish the site",
       bindingTargetPolicy: "self_and_reports",
     });
-    if (outcome === "rejected") await proposals.transition(fixture.companyId, proposal.id, "rejected", { resolvedByUserId: "board-user" });
+    if (outcome === "rejected") await proposals.transition(fixture.companyId, proposal.id, "rejected", { resolvedByUserId: "board-user", via: null });
     if (outcome === "approved") {
-      await proposals.approve(fixture.companyId, proposal.id, { resolvedByUserId: "board-user" });
+      await proposals.approve(fixture.companyId, proposal.id, { resolvedByUserId: "board-user", via: null });
       await db.delete(companySecretBindings).where(eq(companySecretBindings.secretId, secret.id));
     }
 

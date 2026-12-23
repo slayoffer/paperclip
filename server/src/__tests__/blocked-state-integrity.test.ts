@@ -294,7 +294,7 @@ describeDatabase("blocked-state integrity", () => {
     const blocker = await issue("SYNA-1780");
     await link(blocker.id);
     await db.insert(issueThreadInteractions).values({ companyId, issueId: source.id, kind: "request_confirmation",
-      status: "pending", title: "Approve the operation", payload: {}, continuationPolicy: "wake_assignee" });
+      status: "pending", title: "Approve the operation", payload: { version: 1 as const, prompt: "Approve the operation" }, continuationPolicy: "wake_assignee" });
     await svc.update(source.id, { status: "blocked" });
     await svc.update(blocker.id, { status: "done" });
     expect(await svc.getById(source.id)).toMatchObject({ status: "blocked" });

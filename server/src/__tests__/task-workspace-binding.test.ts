@@ -235,7 +235,7 @@ const support = await getEmbeddedPostgresTestSupport();
           : source === "explicitly inherited" ? { inheritExecutionWorkspaceFromIssueId: parentId }
             : { workspaceSelection: { kind: "existing" as const, workspaceId: f.workspaceId }, workspaceSelectionSource: source }),
       });
-      if (source === "inherited") {
+      if (source === "explicitly inherited") {
         // A child never inherits the files its parent is bound to.
         expect(created).toMatchObject({ projectId: project.id, executionWorkspaceId: null });
         return;

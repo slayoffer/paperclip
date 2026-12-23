@@ -177,6 +177,7 @@ describeEmbeddedPostgres("routine suggestions", () => {
     // Closing paths that expire a done task's cards leave the offer alone.
     await issueThreadInteractionService(db).expirePendingInteractionsForTerminalIssue(
       { id: seeded.issue.id, companyId: seeded.company.id, status: "done" },
+      { via: null },
     );
     expect((await issueThreadInteractionService(db).listForIssue(seeded.issue.id))[0]!.status).toBe("pending");
 
@@ -602,6 +603,7 @@ describeEmbeddedPostgres("routine suggestions", () => {
     await db.update(issues).set({ status: "cancelled" }).where(eq(issues.id, seeded.issue.id));
     await issueThreadInteractionService(db).expirePendingInteractionsForTerminalIssue(
       { id: seeded.issue.id, companyId: seeded.company.id, status: "cancelled" },
+      { via: null },
     );
     const [row] = await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.id, offered.body.id));
     expect(row!.status).toBe("expired");
