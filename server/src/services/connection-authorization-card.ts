@@ -9,7 +9,7 @@ type CardInput = Pick<typeof issueThreadInteractions.$inferInsert,
   connectionId: string;
   addresseeUserId: string;
   continuationPolicy?: "wake_assignee";
-  payload: RequestConfirmationPayload & { target: NonNullable<RequestConfirmationPayload["target"]> };
+  payload: RequestConfirmationPayload;
 };
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -38,7 +38,8 @@ export async function requestConnectionAuthorizationCard(
     resolverPolicyProvenance: "explicit",
     effectiveResolverPolicySource: "requested",
   } as const;
-  const targetKey = "key" in card.payload.target ? card.payload.target.key : null;
+  const cardTarget = card.payload.target;
+  const targetKey = cardTarget && "key" in cardTarget ? cardTarget.key : null;
   let key = `${authorizationKeyPrefix}${connectionId}:${card.addresseeUserId}`;
   let previousContinuation = "none";
 

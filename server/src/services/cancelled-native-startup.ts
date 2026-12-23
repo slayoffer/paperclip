@@ -17,12 +17,12 @@ import { executionStartedEventPredicate, isPreDispatchResourceWait, noRetainedEx
 import { nativeSessionProviderEvidence } from "./native-runtime/native-session-resume.js";
 import type { NativeRestartRecoveryClaim } from "./native-runtime/native-restart-recovery.js";
 
-type Run = Pick<typeof heartbeatRuns.$inferSelect,
-  "id" | "companyId" | "status" | "startedAt" | "finishedAt" | "runtimeMode" |
-  "runtimeModeResolvedAt" | "errorCode" | "error" | "resultJson" | "runnerProfileJson" |
-  "contextSnapshot" | "processPid" | "processGroupId" | "processStartedAt" |
-  "sessionIdAfter" | "issueId" | "nativeIssueId" | "nativeSessionId" | "executionStage" |
-  "controllerBootId" | "controllerLeaseExpiresAt"> & { runnerInstanceId?: string | null };
+type Run = HeartbeatRunStopEvidence & {
+  issueId?: string | null;
+  error?: string | null;
+  runnerInstanceId?: string | null;
+  nativePhase?: string | null;
+};
 type Coordinator = typeof nativeRunFinalizations.$inferSelect;
 const EMPTY_LOG_SHA256 = createHash("sha256").digest("hex");
 
@@ -71,7 +71,7 @@ async function failedNativePreparation(db: Db, run: Run, coordinator: Coordinato
   return typeof issueId === "string" && leases.length > 0 && leases.every(lease => lease.issueId === issueId
     && lease.metadata?.pendingCleanupInFlight !== true && hasRemoteTerminationReceipt(lease))
     && await hasSettledFailedPreparationEvidence(db, run, historicalRetryAncestor)
-    && (!holdsPreparedFiles(run) || await hasVerifiedWorkspaceRepair(db, run));
+    && (!holdsPreparedFiles(run) || await hasVerifiedWorkspaceRepair(db, { ...run, issueId: run.issueId ?? null }));
 }
 
 function holdsPreparedFiles(run: Run) {
@@ -175,7 +175,7 @@ export async function isInterruptedNativePreparation(db: Db, run: Run): Promise<
     || lease.metadata?.pendingCleanupInFlight === true
     || lease.provider !== "local" && !hasRemoteTerminationReceipt(lease))) return false;
   if (hasRequiredWorkspaceRecovery(run.resultJson) || run.runnerProfileJson?.remoteWorkspace != null
-    || run.runnerProfileJson?.nativeWorkspaceSync != null) return hasVerifiedWorkspaceRepair(db, run);
+    || run.runnerProfileJson?.nativeWorkspaceSync != null) return hasVerifiedWorkspaceRepair(db, { ...run, issueId: run.issueId ?? null });
   return run.resultJson?.workspaceRestoreFailure == null;
 }
 
@@ -219,7 +219,7 @@ export async function settleBudgetStoppedNativeStartup(
 /** Candidate for explicit user Retry only, never automatic replay after Stop. */
 export async function canRetryStoppedRun(db: Db, run: Run): Promise<boolean> {
   if (run.errorCode === "native_session_cleanup_quarantined") return false;
-  if (["failed", "timed_out"].includes(run.status) || canContinueCancelledRun(run)) return true;
+  if (["failed", "timed_out"].includes(run.status) || canContinueCancelledRun({ ...run, error: run.error ?? null })) return true;
   if (run.status !== "cancelled" || !run.finishedAt || run.processPid || run.processGroupId ||
       run.processStartedAt || run.sessionIdAfter) return false;
   const [coordinator] = await db.select().from(nativeRunFinalizations).where(and(

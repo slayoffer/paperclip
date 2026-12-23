@@ -224,7 +224,7 @@ describe.skipIf(!support.supported)("heartbeat Stop during active workspace prep
       expect(entered.signal?.aborted).toBe(true);
       expect(Date.now() - stopStartedAt).toBeLessThan(5_000);
 
-      await waitForCondition("heartbeat executor to settle", () => heartbeat.getTaskDrainStatus().quiescent);
+      await waitForCondition("heartbeat executor to settle", async () => (await heartbeat.getTaskDrainStatus()).quiescent);
 
       // Persisted run stays cancelled (not overwritten by setup failure) and no worker ever started.
       const [finalRun] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run!.id));
@@ -352,7 +352,7 @@ describe.skipIf(!support.supported)("heartbeat Stop during active workspace prep
       await heartbeat.cancelRun(run!.id, "Cancelled during workspace boot", {
         resultJson: { cancelledByActorType: "user", cancelledByUserId: userId },
       });
-      await waitForCondition("heartbeat executor to settle", () => heartbeat.getTaskDrainStatus().quiescent);
+      await waitForCondition("heartbeat executor to settle", async () => (await heartbeat.getTaskDrainStatus()).quiescent);
 
       expect(preparationGate.instructionCleanupFailures).toBeGreaterThan(0);
 

@@ -4016,7 +4016,8 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
       selectedProjects.set(match.id, match);
     }
 
-    const selectedIssues = new Map<string, Awaited<ReturnType<typeof issuesSvc.getById>>>();
+    type PortableSelectedIssue = NonNullable<Awaited<ReturnType<typeof issuesSvc.getById>>> | Awaited<ReturnType<typeof issuesSvc.list>>[number];
+    const selectedIssues = new Map<string, PortableSelectedIssue>();
     const selectedRoutines = new Map<string, typeof allRoutines[number]>();
     const routineById = new Map(allRoutines.map((routine) => [routine.id, routine]));
     const builtInRoutineById = new Map(builtInRoutineRows.map((routine) => [routine.id, routine]));

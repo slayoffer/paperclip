@@ -170,6 +170,7 @@ export function routineSuggestionRoutes(
     const created = await svc.createFromTask(issue, req.body, {
       userId: boardUserId(req),
       runId: req.actor.runId ?? null,
+      via: resolutionViaFromActor(req.actor),
     });
     await log(req, {
       companyId: issue.companyId,

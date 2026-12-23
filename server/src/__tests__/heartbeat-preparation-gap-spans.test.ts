@@ -95,7 +95,7 @@ describe.skipIf(!support.supported)("heartbeat preparation gap spans", () => {
         payload: { issueId: issue!.id, commentId: message!.id },
         contextSnapshot: { issueId: issue!.id, taskKey: issue!.id, wakeCommentId: message!.id } });
       expect(run).not.toBeNull();
-      await waitForCondition("the run to settle", () => heartbeat.getTaskDrainStatus().quiescent);
+      await waitForCondition("the run to settle", async () => (await heartbeat.getTaskDrainStatus()).quiescent);
       expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, run!.id)))[0])
         .toMatchObject({ status: "succeeded" });
 

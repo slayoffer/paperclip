@@ -67,7 +67,7 @@ describe.skipIf(!support.supported)("heartbeat native Stop before budget admissi
       payload: { issueId: issue!.id, commentId: message!.id },
       contextSnapshot: { issueId: issue!.id, taskKey: issue!.id, wakeCommentId: message!.id } });
     expect(run).not.toBeNull();
-    await waitForCondition("the run to settle", () => heartbeat.getTaskDrainStatus().quiescent);
+    await waitForCondition("the run to settle", async () => (await heartbeat.getTaskDrainStatus()).quiescent);
     return { issueId: issue!.id, runId: run!.id };
   }
 

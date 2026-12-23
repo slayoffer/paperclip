@@ -10075,14 +10075,11 @@ export function issueService(db: Db) {
             eq(issueRelations.relatedIssueId, issueId),
           ),
         );
-      const workspaceIds = [
-        ...new Set(
-          blockerRows
-            .filter(
-              (row: { blockerStatus: string; executionWorkspaceId: string | null }) =>
-                blockerIsResolved(row.blockerStatus) && row.executionWorkspaceId,
-            )
-            .map((row: { executionWorkspaceId: string }) => row.executionWorkspaceId),
+      const workspaceIds: string[] = [
+        ...new Set<string>(
+          (blockerRows as Array<{ blockerStatus: string; executionWorkspaceId: string | null }>)
+            .filter((row) => blockerIsResolved(row.blockerStatus) && Boolean(row.executionWorkspaceId))
+            .map((row) => row.executionWorkspaceId!),
         ),
       ];
       for (const chunk of chunkList(workspaceIds, ISSUE_LIST_RELATED_QUERY_CHUNK_SIZE)) {

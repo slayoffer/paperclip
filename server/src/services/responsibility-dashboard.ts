@@ -656,7 +656,7 @@ export function responsibilityDashboardService(db: Db) {
     },
 
     /** "Not right": the card closes and the conversation continues. */
-    async decline(issueRef: { id: string; companyId: string }, interactionId: string, actor: { userId: string }) {
+    async decline(issueRef: { id: string; companyId: string }, interactionId: string, actor: { userId: string; via?: import("@paperclipai/shared").ResolutionVia | null }) {
       await assertEnabled();
       const issue = await loadConversationIssue(issueRef);
       const { interaction } = await interactions.resolveDashboardChangesProposal(issue, interactionId, "declined", { userId: actor.userId, via: actor.via ?? null });

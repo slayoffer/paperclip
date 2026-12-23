@@ -46,6 +46,8 @@ export const dispositionRepairIssueFields = {
   executionPolicy: issues.executionPolicy,
   executionState: issues.executionState,
   monitorNextCheckAt: issues.monitorNextCheckAt,
+  identifier: issues.identifier,
+  unblockDescriptor: issues.unblockDescriptor,
 };
 
 export type DispositionRepairSourceState = {

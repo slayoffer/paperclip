@@ -20247,7 +20247,7 @@ export function issueRoutes(
       let reopened = false;
       let reopenFromStatus: string | null = null;
       let interruptedRunId: string | null = null;
-      let currentIssue = issue;
+      let currentIssue: NonNullable<typeof issue> | NonNullable<Awaited<ReturnType<typeof svc.update>>> = issue;
       // Clear the reopen-pending flag if this comment leaves the issue terminal, so
       // the rebuilt worktree does not leak. A comment reopens the workspace but only
       // moves the issue out of the terminal state when it resumes the work. The

@@ -563,7 +563,7 @@ export function routineSuggestionService(
     async createFromTask(
       issueRef: { id: string; companyId: string },
       input: CreateRoutineFromTask,
-      actor: { userId: string; runId?: string | null },
+      actor: { userId: string; runId?: string | null; via?: import("@paperclipai/shared").ResolutionVia | null },
     ): Promise<RoutineFromTask> {
       await assertEnabled();
       const data = createRoutineFromTaskSchema.parse(input);

@@ -120,6 +120,7 @@ import {
   chatConversations,
   companies,
   budgetPolicies,
+  caseHandoffs,
   heartbeatRunWatchdogDecisions,
   heartbeatRuns,
   issueAttachments,
@@ -1038,6 +1039,7 @@ export function recoveryService(
   // work.ts calls reconcileStrandedAssignedIssues one issueId at a time.
   const strandedSucceededRecoveryTimes: number[] = [];
   const budgets = budgetService(db);
+  let resolvedDependencyWakeBackstopCandidateCursor: string | null = null;
 
   async function getAgent(agentId: string, database: DbOrTransaction = db) {
     return database

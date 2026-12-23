@@ -1339,7 +1339,7 @@ describeEmbeddedPostgres("heartbeat native recovery interrupted by graceful shut
           const [successor] = await f.db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, wake.runId));
           return !!successor?.finishedAt
             && ["succeeded", "interrupted", "failed", "cancelled", "timed_out"].includes(successor.status)
-            && services.every(service => service.getTaskDrainStatus().quiescent);
+            && (await Promise.all(services.map(service => service.getTaskDrainStatus()))).every(status => status.quiescent);
         });
         const [wake] = await f.db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.id, retried.body.requestId));
         expect(wake.runId).not.toBeNull();
@@ -1467,7 +1467,7 @@ describeEmbeddedPostgres("heartbeat native recovery interrupted by graceful shut
             eq(heartbeatRuns.retryOfRunId, admitted!.id)));
           return successors.length === 1 && !!successors[0].finishedAt
             && ["succeeded", "interrupted", "failed", "cancelled", "timed_out"].includes(successors[0].status)
-            && service.getTaskDrainStatus().quiescent;
+            && (await service.getTaskDrainStatus()).quiescent;
         });
         expect(failedPreparationRunId).toBe(admitted!.id);
         const [source] = await isolated.db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, admitted!.id));

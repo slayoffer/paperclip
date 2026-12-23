@@ -69,7 +69,7 @@ export async function drivePreparationFailure(input: {
       processGroupId: null, processStartedAt: null, legacyProcessSettlement: null });
     expect(claimed.controllerBootId).toEqual(expect.any(String)); expect(claimed.controllerLeaseExpiresAt).toBeInstanceOf(Date);
     expect(entered).not.toHaveBeenCalled(); expect(persisted).not.toHaveBeenCalled();
-    expect(heartbeat.getTaskDrainStatus().activeRuns).toBeGreaterThan(0);
+    expect((await heartbeat.getTaskDrainStatus()).activeRuns).toBeGreaterThan(0);
     control.releasePreparation.resolve();
     await vi.waitFor(() => { if (wakeError) throw wakeError; expect(control.phases.cleaning).toBe(true); }, { timeout: 15_000 });
     const failed = await run(claimed.id);

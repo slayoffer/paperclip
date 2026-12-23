@@ -178,8 +178,11 @@ export async function listIssueDependencyReadinessMap(
   dbOrTx: Pick<Db, "select">,
   companyId: string,
   issueIds: string[],
-  requestedBlockers?: { issueId: string; blockerIssueIds: string[] },
+  requestedBlockersOrLockSources?: boolean | { issueId: string; blockerIssueIds: string[] },
 ) {
+  const requestedBlockers = typeof requestedBlockersOrLockSources === "object"
+    ? requestedBlockersOrLockSources
+    : undefined;
   const uniqueIssueIds = [...new Set(issueIds.filter(Boolean))];
   if (uniqueIssueIds.length === 0) return new Map<string, IssueDependencyReadiness>();
 
