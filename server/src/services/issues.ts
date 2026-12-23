@@ -65,7 +65,7 @@ import { requestIssueConnectionContentDeletion } from "./tool-access/connections
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
 import { PgTransaction } from "drizzle-orm/pg-core";
 import { listWakeableBlockedDependents } from "./issue-wakeable-dependents.js";
-import { listIssueDependencyReadinessMap, readIssueDependencyReadiness, type IssueDependencyReadiness } from "./issue-dependency-readiness.js";
+import { listIssueDependencyReadinessMap, type IssueDependencyReadiness } from "./issue-dependency-readiness.js";
 export { listIssueDependencyReadinessMap } from "./issue-dependency-readiness.js";
 export type { IssueDependencyReadiness } from "./issue-dependency-readiness.js";
 import { executeIssuePostCommitActions, type IssuePostCommitAction } from "./issue-post-commit-actions.js";
@@ -10047,9 +10047,6 @@ export function issueService(db: Db) {
       const lockSources =
         !Array.isArray(optionsOrBlockerIssueIds) &&
         optionsOrBlockerIssueIds.lockSources === true;
-      if (!lockSources) {
-        return readIssueDependencyReadiness(dbOrTx, issueId, blockerIssueIds);
-      }
       const issue = await dbOrTx
         .select({ id: issues.id, companyId: issues.companyId })
         .from(issues)
@@ -10058,39 +10055,13 @@ export function issueService(db: Db) {
           (rows: Array<{ id: string; companyId: string }>) => rows[0] ?? null,
         );
       if (!issue) throw notFound("Issue not found");
-      // Lock blocker workspace sources so a concurrent finalize settles before
-      // this readiness read.
-      const blockerRows = await dbOrTx
-        .select({
-          blockerIssueId: issueRelations.issueId,
-          blockerStatus: issues.status,
-          executionWorkspaceId: issues.executionWorkspaceId,
-        })
-        .from(issueRelations)
-        .innerJoin(issues, eq(issueRelations.issueId, issues.id))
-        .where(
-          and(
-            eq(issueRelations.companyId, issue.companyId),
-            eq(issueRelations.type, "blocks"),
-            eq(issueRelations.relatedIssueId, issueId),
-          ),
-        );
-      const workspaceIds: string[] = [
-        ...new Set<string>(
-          (blockerRows as Array<{ blockerStatus: string; executionWorkspaceId: string | null }>)
-            .filter((row) => blockerIsResolved(row.blockerStatus) && Boolean(row.executionWorkspaceId))
-            .map((row) => row.executionWorkspaceId!),
-        ),
-      ];
-      for (const chunk of chunkList(workspaceIds, ISSUE_LIST_RELATED_QUERY_CHUNK_SIZE)) {
-        await dbOrTx.select({ id: executionWorkspaces.id }).from(executionWorkspaces)
-          .where(and(eq(executionWorkspaces.companyId, issue.companyId), inArray(executionWorkspaces.id, chunk)))
-          .for("update", { noWait: true });
-        await dbOrTx.select({ id: workspaceOperations.id }).from(workspaceOperations)
-          .where(and(eq(workspaceOperations.companyId, issue.companyId), inArray(workspaceOperations.executionWorkspaceId, chunk)))
-          .for("share", { noWait: true });
-      }
-      return readIssueDependencyReadiness(dbOrTx, issueId);
+      const readiness = await listIssueDependencyReadinessMap(
+        dbOrTx,
+        issue.companyId,
+        [issueId],
+        blockerIssueIds === undefined ? lockSources : { issueId, blockerIssueIds },
+      );
+      return readiness.get(issueId) ?? createIssueDependencyReadiness(issueId);
     },
 
     releaseDependencyWait: (companyId: string, issueId: string) => releaseReadyDependencyWait(db, companyId, issueId),

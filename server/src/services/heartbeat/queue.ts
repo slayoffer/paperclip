@@ -4763,13 +4763,11 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                   executionPolicy: enrichedContextSnapshot.executionPolicy,
                 },
               });
-              const lowTrustIssueEnvironmentId =
-                trustPreset.kind === "low_trust_review"
-                  ? (parseIssueExecutionWorkspaceSettings(
-                      issue.executionWorkspaceSettings,
-                      { includeEnvironmentId: true },
-                    )?.environmentId ?? null)
-                  : null;
+              const issueEnvironmentId =
+                parseIssueExecutionWorkspaceSettings(
+                  issue.executionWorkspaceSettings,
+                  { includeEnvironmentId: true },
+                )?.environmentId ?? null;
               const executionMode = parseObject(
                 settingsRow?.general,
               ).executionMode;
@@ -4783,7 +4781,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 environmentDriver = "sandbox";
               } else {
                 const selectedEnvironmentId =
-                  lowTrustIssueEnvironmentId ??
+                  issueEnvironmentId ??
                   agent.defaultEnvironmentId ??
                   settingsRow?.defaultEnvironmentId ??
                   null;
