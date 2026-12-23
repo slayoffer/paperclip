@@ -10,7 +10,8 @@ import {
   type RuntimeProgressSink,
 } from "./runtime-progress.js";
 import { type SshConnectionConfig, shellQuote } from "./ssh-config.js";
-import { createSshAuthArgs, runSshScript } from "./ssh-command.js";
+import { createSshAuthArgs } from "./ssh-auth.js";
+import { runSshScript } from "./ssh-command.js";
 import { isRelativePathOrDescendant } from "./exclude-patterns.js";
 
 export function tarExcludeArgs(exclude: string[] | undefined, literalExclude: string[] = []): string[] {
@@ -181,6 +182,7 @@ export async function streamLocalFileToSsh(input: {
   localFile: string;
   remoteScript: string;
   progress?: TransferProgress;
+  timeoutMs?: number;
 }): Promise<void> {
   const auth = await createSshAuthArgs(input.spec);
   const sshArgs = [
@@ -191,6 +193,7 @@ export async function streamLocalFileToSsh(input: {
     `sh -c ${shellQuote(input.remoteScript)}`,
   ];
 
+  let timer: ReturnType<typeof setTimeout> | undefined;
   await new Promise<void>((resolve, reject) => {
     const source = createReadStream(input.localFile);
     const ssh = spawn("ssh", sshArgs, {
@@ -200,6 +203,8 @@ export async function streamLocalFileToSsh(input: {
 
     let sshStderr = "";
     let settled = false;
+
+    if (input.timeoutMs) timer = setTimeout(() => fail(new Error("SSH archive upload timed out")), input.timeoutMs);
 
     const fail = (error: Error) => {
       if (settled) return;
@@ -231,7 +236,7 @@ export async function streamLocalFileToSsh(input: {
       }
       resolve();
     });
-  }).finally(auth.cleanup);
+  }).finally(async () => { clearTimeout(timer); await auth.cleanup(); });
 }
 
 export { streamSshToLocalFile } from "./ssh-download.js";

@@ -4,10 +4,11 @@ import { SshTransportError, sshConnectTimeoutSec, withSshTransportRetry } from "
 import { trackSshWriterCommand } from "./ssh-writer-termination.js";
 import { execFile, spawn } from "node:child_process";
 import { constants as fsConstants, promises as fs } from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import type { CommandManagedRuntimeRunner } from "./command-managed-runtime.js";
 import type { RunProcessResult } from "./server-utils.js";
+import { MAX_SANDBOX_SYNC_TIMEOUT_MS, type SandboxSyncOperation, type SandboxSyncResult } from "./sandbox-managed-runtime.js";
+import { createSshAuthArgs } from "./ssh-auth.js";
+import { streamLocalFileToSsh, streamSshToLocalFile } from "./ssh-transfer-progress.js";
 import {
   type SshConnectionConfig,
   type SshCommandResult,
@@ -16,10 +17,59 @@ import {
   isValidShellEnvKey,
 } from "./ssh-config.js";
 
+export { createSshAuthArgs } from "./ssh-auth.js";
+
+const SSH_STDIN_COMMAND = "IFS= read -r paperclip_ssh_command_b64 || exit 125; paperclip_ssh_command=$(printf '%s' \"$paperclip_ssh_command_b64\" | base64 -d) || exit 125; unset paperclip_ssh_command_b64; eval \"$paperclip_ssh_command\"";
+
+// Login-profile sourcing shared by runSshCommand and buildSshSpawnTarget.
+// `command .` removes the POSIX special-builtin behavior of `.`: under dash
+// (/bin/sh on Debian and Ubuntu), a bash-only line in a profile such as
+// `export -a` would otherwise exit the whole shell before `|| true` runs. With
+// `command .`, the profile stops at the failing line, the exports made before
+// it stay in effect, and the wrapper goes on to run the command.
+const LOGIN_PROFILE_SOURCE_LINES = [
+  'if [ -f /etc/profile ]; then command . /etc/profile >/dev/null 2>&1 || true; fi',
+  'if [ -f "$HOME/.profile" ]; then command . "$HOME/.profile" >/dev/null 2>&1 || true; fi',
+  'if [ -f "$HOME/.bash_profile" ]; then command . "$HOME/.bash_profile" >/dev/null 2>&1 || true; elif [ -f "$HOME/.bashrc" ]; then command . "$HOME/.bashrc" >/dev/null 2>&1 || true; fi',
+  'if [ -f "$HOME/.zprofile" ]; then command . "$HOME/.zprofile" >/dev/null 2>&1 || true; fi',
+];
+
+async function transferSshWorkspaceFiles(spec: SshRemoteExecutionSpec, direction: "in" | "out",
+  operations: SandboxSyncOperation[], minimumTimeoutMs = 300_000): Promise<SandboxSyncResult> {
+  if (!Number.isFinite(minimumTimeoutMs) || minimumTimeoutMs <= 0) throw new Error("Invalid SSH transfer timeout");
+  const timeoutMs = Math.min(MAX_SANDBOX_SYNC_TIMEOUT_MS, Math.max(300_000, minimumTimeoutMs));
+  for (const operation of operations) {
+    if (operation.postUploadCommands?.length || operation.files.some(file => file.kind !== "file")) {
+      throw new Error("SSH workspace transport supports archive files only");
+    }
+  }
+  const results: SandboxSyncResult["operations"] = [];
+  for (const operation of operations) {
+    let bytesTransferred = 0;
+    for (const file of operation.files) {
+      if (direction === "in") {
+        const source = await fs.lstat(file.sourcePath);
+        if (!source.isFile()) throw new Error("SSH archive source must be a regular file");
+        const temporary = `${file.targetPath}.upload-${randomUUID()}`;
+        await streamLocalFileToSsh({ spec, localFile: file.sourcePath, timeoutMs,
+          remoteScript: `umask 077; trap ${shellQuote(`rm -f ${shellQuote(temporary)}`)} EXIT; cat > ${shellQuote(temporary)} && mv -f ${shellQuote(temporary)} ${shellQuote(file.targetPath)}` });
+        bytesTransferred += source.size;
+      } else {
+        await streamSshToLocalFile({ spec, localFile: file.targetPath, timeoutMs, exclusive: true,
+          remoteScript: `test -f ${shellQuote(file.sourcePath)} && test ! -L ${shellQuote(file.sourcePath)} && cat ${shellQuote(file.sourcePath)}` });
+        bytesTransferred += (await fs.stat(file.targetPath)).size;
+      }
+    }
+    results.push({ operationId: operation.operationId, filesTransferred: operation.files.length, bytesTransferred });
+  }
+  return { operations: results };
+}
+
 export function createSshCommandManagedRuntimeRunner(input: {
   spec: SshRemoteExecutionSpec;
   defaultCwd?: string | null;
   maxBufferBytes?: number | null;
+  fileSync?: boolean;
 }): CommandManagedRuntimeRunner {
   const defaultCwd = input.defaultCwd?.trim() || input.spec.remoteCwd;
   const maxBufferBytes =
@@ -28,6 +78,10 @@ export function createSshCommandManagedRuntimeRunner(input: {
       : 1024 * 1024;
 
   return {
+    ...(input.fileSync ? {
+      syncIn: (operations, options) => transferSshWorkspaceFiles(input.spec, "in", operations, options?.minimumTimeoutMs),
+      syncOut: (operations, options) => transferSshWorkspaceFiles(input.spec, "out", operations, options?.minimumTimeoutMs),
+    } satisfies Pick<CommandManagedRuntimeRunner, "syncIn" | "syncOut"> : {}),
     execute: async (commandInput): Promise<RunProcessResult> => {
       const startedAt = new Date().toISOString();
       const command = commandInput.command.trim();
@@ -267,60 +321,6 @@ export async function resolveCommandPath(command: string): Promise<string | null
   }
 }
 
-async function withTempFile(
-  prefix: string,
-  contents: string,
-  mode: number,
-): Promise<{ path: string; cleanup: () => Promise<void> }> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
-  const filePath = path.join(dir, "payload");
-  const normalizedContents = contents.endsWith("\n") ? contents : `${contents}\n`;
-  await fs.writeFile(filePath, normalizedContents, { mode, encoding: "utf8" });
-  return {
-    path: filePath,
-    cleanup: async () => {
-      await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-    },
-  };
-}
-
-export async function createSshAuthArgs(
-  config: Pick<SshConnectionConfig, "privateKey" | "knownHosts" | "strictHostKeyChecking">,
-): Promise<{ args: string[]; cleanup: () => Promise<void> }> {
-  const tempFiles: Array<() => Promise<void>> = [];
-  const sshArgs = [
-    "-o",
-    "BatchMode=yes",
-    "-o",
-    `ConnectTimeout=${sshConnectTimeoutSec()}`,
-    "-o",
-    `StrictHostKeyChecking=${config.strictHostKeyChecking ? "yes" : "no"}`,
-  ];
-
-  if (config.strictHostKeyChecking) {
-    if (config.knownHosts) {
-      const knownHosts = await withTempFile("paperclip-ssh-known-hosts-", config.knownHosts, 0o600);
-      tempFiles.push(knownHosts.cleanup);
-      sshArgs.push("-o", `UserKnownHostsFile=${knownHosts.path}`);
-    }
-  } else {
-    sshArgs.push("-o", "UserKnownHostsFile=/dev/null");
-  }
-
-  if (config.privateKey) {
-    const privateKey = await withTempFile("paperclip-ssh-key-", config.privateKey, 0o600);
-    tempFiles.push(privateKey.cleanup);
-    sshArgs.push("-i", privateKey.path);
-  }
-
-  return {
-    args: sshArgs,
-    cleanup: async () => {
-      await Promise.all(tempFiles.map((cleanup) => cleanup()));
-    },
-  };
-}
-
 export async function runSshScript(
   config: SshConnectionConfig,
   script: string,
@@ -409,10 +409,7 @@ async function runSshCommandOnce(
     cleanup = async () => { try { await environment.cleanup(); } finally { await auth.cleanup(); } };
     // Read login profiles before applying explicit environment overrides.
     const remoteScript = [
-      'if [ -f /etc/profile ]; then . /etc/profile >/dev/null 2>&1 || true; fi',
-      'if [ -f "$HOME/.profile" ]; then . "$HOME/.profile" >/dev/null 2>&1 || true; fi',
-      'if [ -f "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile" >/dev/null 2>&1 || true; elif [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc" >/dev/null 2>&1 || true; fi',
-      'if [ -f "$HOME/.zprofile" ]; then . "$HOME/.zprofile" >/dev/null 2>&1 || true; fi',
+      ...LOGIN_PROFILE_SOURCE_LINES,
       environment.wrap(`exec sh -c ${shellQuote(remoteCommand)}`),
     ].join(" && ");
 
@@ -423,20 +420,15 @@ async function runSshCommandOnce(
       "-p",
       String(config.port),
       `${config.username}@${config.host}`,
-      `sh -c ${shellQuote(framedScript)}`,
+      `sh -c ${shellQuote(SSH_STDIN_COMMAND)}`,
     );
 
     try {
-      const result = options.stdin != null
-      ? await spawnText("ssh", sshArgs, {
-          stdin: options.stdin,
-          timeout: remaining(),
-          maxBuffer: options.maxBuffer ?? 1024 * 128,
-        })
-      : await execFileText("ssh", sshArgs, {
-          timeout: remaining(),
-          maxBuffer: options.maxBuffer ?? 1024 * 128,
-        });
+      const result = await spawnText("ssh", sshArgs, {
+        stdin: Buffer.from(framedScript).toString("base64") + "\n" + (options.stdin ?? ""),
+        timeout: remaining(),
+        maxBuffer: options.maxBuffer ?? 1024 * 128,
+      });
       result.stderr = result.stderr.replace(startMarker, "").replace(new RegExp(`\\x1e${marker}\\d+\\x1f`), "");
       return result;
     } catch (error) {
@@ -468,6 +460,7 @@ export async function buildSshSpawnTarget(input: {
 }): Promise<{
   command: string;
   args: string[];
+  stdinPrefix: string;
   cleanup: () => Promise<void>;
 }> {
   for (const key of Object.keys(input.env)) {
@@ -489,10 +482,7 @@ export async function buildSshSpawnTarget(input: {
     const remoteCommandParts = [shellQuote(input.command), ...input.args.map((arg) => shellQuote(arg))].join(" ");
     // Read login profiles before applying explicit environment overrides.
     const remoteScript = [
-      'if [ -f /etc/profile ]; then . /etc/profile >/dev/null 2>&1 || true; fi',
-      'if [ -f "$HOME/.profile" ]; then . "$HOME/.profile" >/dev/null 2>&1 || true; fi',
-      'if [ -f "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile" >/dev/null 2>&1 || true; elif [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc" >/dev/null 2>&1 || true; fi',
-      'if [ -f "$HOME/.zprofile" ]; then . "$HOME/.zprofile" >/dev/null 2>&1 || true; fi',
+      ...LOGIN_PROFILE_SOURCE_LINES,
       `cd ${shellQuote(input.spec.remoteCwd)}`,
       trackSshWriterCommand(
         environment.wrap(`exec ${remoteCommandParts}`),
@@ -505,12 +495,13 @@ export async function buildSshSpawnTarget(input: {
       "-p",
       String(input.spec.port),
       `${input.spec.username}@${input.spec.host}`,
-      `sh -c ${shellQuote(remoteScript)}`,
+      `sh -c ${shellQuote(SSH_STDIN_COMMAND)}`,
     );
 
     return {
       command: "ssh",
       args: sshArgs,
+      stdinPrefix: Buffer.from(remoteScript).toString("base64") + "\n",
       cleanup: async () => { try { await environment.cleanup(); } finally { await auth.cleanup(); } },
     };
   } catch (error) {

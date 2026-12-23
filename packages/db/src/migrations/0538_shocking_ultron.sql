@@ -1,2 +1,3 @@
+-- paperclip:migration-compat online_compatible: The fork's previous release already applied this migration, so it is a no-op there. On a fresh database it builds one IF NOT EXISTS index over the measured 55,500-row agent_wakeup_requests table with no backfill and no long-held lock.
 -- paperclip:migration-safety-ignore large-create-index-not-concurrently: The migration runner uses one transaction. This index scans the measured 55500-row table once, with no backfill. Homelab must allow the table write lock during deployment.
 CREATE INDEX IF NOT EXISTS "agent_wakeup_requests_company_idempotency_idx" ON "agent_wakeup_requests" USING btree ("company_id","idempotency_key");

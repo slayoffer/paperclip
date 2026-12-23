@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: Adds a NOT NULL gen_random_uuid column to issue_thread_interactions, which rewrites the table under an exclusive lock, and installs a BEFORE UPDATE trigger that changes writes. A maintenance deploy is accepted for this fork release.
 CREATE TABLE "interaction_resolution_outbox" (
 	"interaction_id" uuid PRIMARY KEY NOT NULL,
 	"company_id" uuid NOT NULL,

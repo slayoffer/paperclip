@@ -1,3 +1,4 @@
+-- paperclip:migration-compat requires_staging: Adds stored generated columns to heartbeat_runs, which rewrites the table under an exclusive lock, and builds a non-concurrent index. A maintenance deploy is accepted for this fork release.
 ALTER TABLE "heartbeat_runs"
   ADD COLUMN "context_task_identity" jsonb GENERATED ALWAYS AS (coalesce(nullif(context_snapshot -> 'issueId', 'null'::jsonb), nullif(context_snapshot -> 'taskId', 'null'::jsonb) )) STORED,
   ADD COLUMN "writes_revoked" boolean GENERATED ALWAYS AS (status = 'cancelled' or coalesce(jsonb_typeof(result_json -> 'executionCancellation') = 'object' and result_json -> 'executionCancellation' -> 'state' = '"requested"'::jsonb, false)) STORED,

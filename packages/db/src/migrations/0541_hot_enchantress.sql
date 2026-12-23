@@ -1,3 +1,4 @@
+-- paperclip:migration-compat online_compatible: Adds nullable resolved_via columns and CHECK constraints that the previous release's writes satisfy (it never sets resolved_via/resolved_via_key_id), plus a trigger that only preserves those new columns. Existing rows pass all three checks.
 ALTER TABLE "issue_thread_interactions" ADD COLUMN "resolved_via" text;--> statement-breakpoint
 ALTER TABLE "issue_thread_interactions" ADD COLUMN "resolved_via_key_id" uuid;--> statement-breakpoint
 ALTER TABLE "issue_thread_interactions" ADD CONSTRAINT "issue_thread_interactions_resolved_via_check" CHECK ("issue_thread_interactions"."resolved_via" IN ('user_session', 'board_api_key', 'agent_key', 'chat_channel', 'system'));--> statement-breakpoint
