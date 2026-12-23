@@ -1779,7 +1779,8 @@ export function environmentService(db: Db) {
         if (previous.creationOperationId && previous.status === "pending_cleanup" && options?.cleanupStatus === "success" && status !== "pending_cleanup") {
           await tx.update(sandboxCreationOperations).set({ state: "resolved", updatedAt: now })
             .where(and(eq(sandboxCreationOperations.id, previous.creationOperationId), eq(sandboxCreationOperations.companyId, previous.companyId),
-              eq(sandboxCreationOperations.leaseId, id), eq(sandboxCreationOperations.state, "cleanup_pending")));
+              eq(sandboxCreationOperations.leaseId, id),
+              sql`${sandboxCreationOperations.state} in ('cleanup_pending', 'attached')`));
         }
         const released = await tx.update(environmentLeases)
         .set({

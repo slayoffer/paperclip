@@ -164,6 +164,15 @@ export async function getCompanyStopStatus(db: Db, companyId: string): Promise<C
       .where(and(
         eq(sandboxCreationOperations.companyId, companyId),
         sql`${sandboxCreationOperations.state} <> 'resolved'`,
+        // An attached creation whose lease is proven stopped is no longer live.
+        sql`not (${sandboxCreationOperations.state} = 'attached' and exists (
+          select 1 from environment_leases creation_lease
+          where creation_lease.id = ${sandboxCreationOperations.leaseId}
+            and creation_lease.company_id = ${sandboxCreationOperations.companyId}
+            and creation_lease.status in ('released', 'expired', 'failed')
+            and (creation_lease.cleanup_status = 'success'
+              or creation_lease.metadata->'remoteExecutionTermination'->>'state' in ('stopped', 'destroyed'))
+        ))`,
       ))
       .then((rows) => rows[0] ?? { value: 0 }),
   ]);

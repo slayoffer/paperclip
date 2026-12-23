@@ -1208,6 +1208,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         const open = await tx.update(budgetIncidents).set({ updatedAt: new Date() }).where(and(
           eq(budgetIncidents.companyId, run.companyId), eq(budgetIncidents.scopeType, budgetBlock.scopeType),
           eq(budgetIncidents.scopeId, budgetBlock.scopeId), eq(budgetIncidents.status, "open"),
+          eq(budgetIncidents.thresholdType, "hard"),
           budgetAdmissionStop.policyId ? eq(budgetIncidents.policyId, budgetAdmissionStop.policyId) : undefined))
           .returning({ id: budgetIncidents.id });
         if (!open.length) return false;
@@ -1226,10 +1227,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           issueId, projectId: currentProjectId,
           runId: run.id, admittedRecovery: true });
         if (!current) return null;
-        if (!run.startedAt && !(await isBoardOwnedBudgetBlock(db, run.companyId, current))) return null;
-        await cancelRunInternal(run.id, current.reason, { resultJson: { budgetAdmissionStop: {
-          scopeType: current.scopeType, scopeId: current.scopeId, policyId: current.policyId ?? null,
-          reason: current.reason.slice(0, 512) } } });
+        // A hard stop with no open hard incident yet has no resume anchor;
+        // keep the queued run for the incident resolution instead of losing it.
         return null;
       }
       await cancelRunInternal(run.id, budgetBlock.reason, { resultJson: { budgetAdmissionStop } });
@@ -1957,6 +1956,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         const open = await tx.update(budgetIncidents).set({ updatedAt: new Date() }).where(and(
           eq(budgetIncidents.companyId, claimed.companyId), eq(budgetIncidents.scopeType, budgetAdmissionStop.scopeType),
           eq(budgetIncidents.scopeId, budgetAdmissionStop.scopeId), eq(budgetIncidents.status, "open"),
+          eq(budgetIncidents.thresholdType, "hard"),
           budgetAdmissionStop.policyId ? eq(budgetIncidents.policyId, budgetAdmissionStop.policyId) : undefined))
           .returning({ id: budgetIncidents.id });
         if (!open.length) return false;
@@ -1998,10 +1998,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             }
           }
         } else {
-          await cancelRunInternal(claimed.id, current.reason, {
-            resultJson: { budgetAdmissionStop: { scopeType: current.scopeType, scopeId: current.scopeId,
-              policyId: current.policyId ?? null, reason: current.reason.slice(0, 512) } },
-          });
+          // A hard stop without an open hard incident yet has no resume
+          // anchor. Release the claim and keep the queued work.
+          await releaseRunClaimedJustBeforeSuppression(claimed.id);
           return null;
         }
       } else {

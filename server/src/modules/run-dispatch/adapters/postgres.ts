@@ -894,9 +894,22 @@ export function createPostgresRunDispatchAdapter(
         eq(budgetIncidents.scopeType, budgetStop.scopeType),
         eq(budgetIncidents.scopeId, budgetStop.scopeId),
         eq(budgetIncidents.status, "open"),
+        eq(budgetIncidents.thresholdType, "hard"),
         budgetStop.policyId ? eq(budgetIncidents.policyId, budgetStop.policyId) : undefined,
       )).returning({ id: budgetIncidents.id });
-      if (open.length === 0) return { applied: false };
+      if (open.length === 0) {
+        // No open hard incident yet: defer the overdue retry instead of
+        // cancelling or leaving it at the head of the due queue.
+        await tx.update(heartbeatRuns).set({
+          scheduledRetryAt: new Date(input.now.getTime() + 60_000),
+          updatedAt: input.now,
+        }).where(and(
+          eq(heartbeatRuns.id, input.runId),
+          eq(heartbeatRuns.companyId, input.companyId),
+          eq(heartbeatRuns.status, "scheduled_retry"),
+        ));
+        return { applied: false };
+      }
     }
     await notifyExecutionRunWork(tx, { companyId: input.companyId, runId: input.runId });
     await notifyInstructionCollection(tx, { companyId: input.companyId, runId: input.runId });
