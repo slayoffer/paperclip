@@ -77,6 +77,7 @@ it.skipIf(!support.supported)("keeps ownership after SSH disconnect while its wr
     });
     cleanupTarget = target.cleanup;
     ssh = spawn(target.command, target.args, { stdio: ["pipe", "ignore", "ignore"] });
+    if (!ssh.stdin) throw new Error("ssh stdin is unavailable");
     ssh.stdin.end(target.stdinPrefix);
     const sshExit = once(ssh, "exit");
     await expect.poll(async () => {
