@@ -1,4 +1,4 @@
-import { and, count, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
+import { and, count, eq, gt, gte, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agentWakeupRequests,
@@ -124,6 +124,19 @@ export async function getCompanyStopStatus(db: Db, companyId: string): Promise<C
               or(isNotNull(environmentLeases.providerLeaseId), sql`coalesce(${environmentLeases.cleanupStatus}, '') <> 'success'`),
             ),
             eq(environmentLeases.cleanupStatus, "failed"),
+            // A provider lease released during this stop without a confirmed
+            // termination receipt is still unconfirmed (the SSH driver can
+            // release a lease when remote termination remains unproven).
+            and(
+              inArray(environmentLeases.status, ["released", "expired", "failed"]),
+              isNotNull(environmentLeases.providerLeaseId),
+              sql`${environmentLeases.provider} is distinct from 'local'`,
+              company.stoppedAt
+                ? gte(environmentLeases.releasedAt, company.stoppedAt)
+                : sql`false`,
+              sql`coalesce(${environmentLeases.cleanupStatus}, '') <> 'success'`,
+              sql`coalesce(${environmentLeases.metadata}->'remoteExecutionTermination'->>'state', '') not in ('stopped', 'destroyed')`,
+            ),
           ),
         ),
       ),

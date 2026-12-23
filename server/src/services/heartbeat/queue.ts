@@ -1433,9 +1433,13 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         statusVersion: issues.statusVersion,
         executionRunId: issues.executionRunId,
         checkoutRunId: issues.checkoutRunId,
+        projectId: issues.projectId,
       }).from(issues).where(and(
         eq(issues.id, issueId), eq(issues.companyId, run.companyId),
       )).for("update") : [];
+      // The issue lock re-reads the destination project for attempt accounting
+      // after a concurrent move could change it.
+      if (issueId && owner) currentProjectId = owner.projectId ?? null;
       const ownsIssue = owner?.assigneeAgentId === run.agentId &&
         (context.wakeReason !== "source_scoped_recovery_action" || ownerRecoveryResumeEnabled());
       const declined = (reason: string, predecessorRunId?: string) => {

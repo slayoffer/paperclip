@@ -17,6 +17,7 @@ export type BudgetBlockFacts = {
   reason: string;
   scopeType: string;
   scopeId: string;
+  policyId?: string | null;
 };
 
 export type PauseHoldFacts = {
@@ -285,6 +286,7 @@ export function decideScheduledRetryGate(
       details: {
         scopeType: facts.budgetBlock.scopeType,
         scopeId: facts.budgetBlock.scopeId,
+        ...(facts.budgetBlock.policyId ? { policyId: facts.budgetBlock.policyId } : {}),
       },
     };
   }

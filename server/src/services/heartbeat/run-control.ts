@@ -1243,6 +1243,13 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
   }
 
   async function cancelRunInternal(runId: string, reason = "Cancelled by control plane", options: CancelRunOptions = {}) {
+    if (options.expectedStatus) {
+      // A conditional Stop for a status that already changed settles nothing
+      // and records no new stop evidence.
+      const [current] = await db.select({ status: heartbeatRuns.status }).from(heartbeatRuns)
+        .where(eq(heartbeatRuns.id, runId)).limit(1);
+      if (current && current.status !== options.expectedStatus) return null;
+    }
     const request = { ...options, requestedAt: options.requestedAt ?? new Date().toISOString() };
     return withStopRequestEvidence({ db, run: { id: runId }, requestedAt: request.requestedAt,
       reason, metadata: request.resultJson }, () => cancelRunInternalImpl(runId, reason, request));

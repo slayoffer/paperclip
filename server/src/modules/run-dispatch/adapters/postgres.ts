@@ -14,7 +14,7 @@ import { notifyInstructionCollection } from "../../../services/instruction-colle
 import { notifyScheduledRetryCancellation } from "../../../services/scheduled-retry-cancellation-notifications.js";
 import { readClaimedNativeStopRecovery } from "../../../services/native-runtime/native-cancellation-request.js";
 import { hasConversationContinuationPolicy } from "../../../services/conversation-continuation.js";
-import { recordedUserStop, userStopBoundaryAt } from "../../../services/run-cancellation.js";
+import { recordedUserStop, requestedRunCancellation, userStopBoundaryAt } from "../../../services/run-cancellation.js";
 import { getExecutionBlocker } from "../../../services/execution-blocker.js";
 import { continueFreshInTransaction, recordFreshContinuationCheck } from "../../../services/fresh-continuation-fallback.js";
 import { validateReconstructedWorkspaceDispatch } from "../../../services/native-runtime/native-workspace-reconstruction.js";
@@ -408,7 +408,12 @@ export function createPostgresRunDispatchAdapter(
       projectId: readNonEmptyString(input.contextSnapshot.projectId),
     });
     facts.budgetBlock = budgetBlock
-      ? { reason: budgetBlock.reason, scopeType: budgetBlock.scopeType, scopeId: budgetBlock.scopeId }
+      ? {
+          reason: budgetBlock.reason,
+          scopeType: budgetBlock.scopeType,
+          scopeId: budgetBlock.scopeId,
+          policyId: budgetBlock.policyId ?? null,
+        }
       : null;
     if (facts.budgetBlock) return { agentFound: true, facts };
 
@@ -864,6 +869,24 @@ export function createPostgresRunDispatchAdapter(
     const pauseSuppression = pauseHoldId ? pauseSuppressionResult({
       holdId: pauseHoldId, rootIssueId: readNonEmptyString(input.details.rootIssueId),
     }) : null;
+    // A budget-blocked retry is recorded with the same admission stop stamp
+    // and cancellation reason that the budget resume worker matches.
+    const budgetScopeType = readNonEmptyString(input.details.scopeType);
+    const budgetScopeId = readNonEmptyString(input.details.scopeId);
+    const budgetStop = input.errorCode === "budget_blocked" && budgetScopeType && budgetScopeId
+      ? {
+          scopeType: budgetScopeType,
+          scopeId: budgetScopeId,
+          policyId: readNonEmptyString(input.details.policyId),
+          reason: input.reason.slice(0, 512),
+        }
+      : null;
+    const budgetResultJson = budgetStop
+      ? {
+          budgetAdmissionStop: budgetStop,
+          cancellation: requestedRunCancellation({}, budgetStop.reason, input.now.toISOString()),
+        }
+      : {};
     const [row] = await tx
       .update(heartbeatRuns)
       .set({
@@ -877,6 +900,7 @@ export function createPostgresRunDispatchAdapter(
         resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) || ${JSON.stringify({
           ...preDispatchRefusalMarker({ code: input.errorCode, gate: "scheduled_retry", at: input.now }),
           ...(pauseSuppression ?? {}),
+          ...budgetResultJson,
         })}::jsonb`,
         updatedAt: input.now,
       })

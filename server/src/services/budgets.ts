@@ -576,9 +576,15 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
       hardStopEnabled: policy.hardStopEnabled,
       notifyEnabled: policy.notifyEnabled,
       isActive: policy.isActive,
-      status: hardStopReached(policy, observed) ? "hard_stop" : policy.isActive
-        ? budgetStatusFromObserved(observedAmountExact, amount, policy.warnPercent)
-        : "ok",
+      status: hardStopReached(policy, observed)
+        ? "hard_stop"
+        : policy.isActive
+          ? (() => {
+              const status = budgetStatusFromObserved(observedAmountExact, amount, policy.warnPercent);
+              // A notification-only policy has no hard stop; at its limit it warns.
+              return status === "hard_stop" ? "warning" : status;
+            })()
+          : "ok",
       paused: scope.paused,
       pauseReason: scope.pauseReason,
       windowStart: start,
