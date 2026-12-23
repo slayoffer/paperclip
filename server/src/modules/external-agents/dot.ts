@@ -103,7 +103,7 @@ function createBroker(db: Db) {
         || !coordinator || coordinator.controllerGeneration !== a.controllerGeneration || !coordinator.leaseExpiresAt || coordinator.leaseExpiresAt <= new Date()
         || ["terminal_failure", "turn_stopping", "turn_stopped"].includes(run.nativePhase ?? "")
         || !company || company.status !== "active" || !agent || ["paused", "terminated", "pending_approval"].includes(agent.status)
-        || await budgetServiceInTransaction(queryDb).getInvocationBlock(a.companyId, a.agentId, { issueId: run.nativeIssueId, runId: run.id, admittedRecovery: true })) {
+        || await budgetServiceInTransaction(queryDb).getInvocationBlock(a.companyId, a.agentId, { issueId: run.nativeIssueId, projectId: issue?.projectId ?? null, runId: run.id, admittedRecovery: true })) {
       throw fail("The run no longer owns this task or its execution authority.");
     }
     return { binding, assignment: a, issue };

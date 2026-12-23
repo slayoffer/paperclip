@@ -624,7 +624,24 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
           amountObserved: sql`${observed.totalExact}::numeric`,
           updatedAt: new Date(),
         }).where(eq(budgetIncidents.id, existing.id)).returning();
-        if (updated) return { incident: updated, created: false };
+        if (updated) {
+          if (existing.approvalId) {
+            const scopeRecord = await resolveScopeRecord(db, policy.scopeType as BudgetScopeType, policy.scopeId);
+            await db.update(approvals).set({
+              payload: buildApprovalPayload({
+                policy,
+                scopeName: normalizeScopeName(policy.scopeType as BudgetScopeType, scopeRecord.name),
+                thresholdType,
+                amountObserved: observed.total,
+                amountObservedExact: observed.totalExact,
+                windowStart: start,
+                windowEnd: end,
+              }),
+              updatedAt: new Date(),
+            }).where(and(eq(approvals.id, existing.approvalId), eq(approvals.status, "pending")));
+          }
+          return { incident: updated, created: false };
+        }
       }
       return { incident: existing, created: false };
     }
@@ -1232,6 +1249,8 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
       if (input.heartbeatRunId) {
         const [updated] = await db.update(budgetRunAttempts).set({
           outcome: input.outcome ?? "admitted",
+          agentId: input.agentId,
+          projectId: input.projectId ?? null,
           triggerKind: input.triggerKind,
           attemptedAt: attemptTime,
         }).where(and(

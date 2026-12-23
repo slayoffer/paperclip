@@ -20,7 +20,8 @@ import { notifyDeferredExecutionEligibility } from "./deferred-execution-notific
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
 import { environmentService } from "./environments.js";
 import { sharesRemoteWorkspaceInsteadOfSandbox } from "./environment-run-lease-settlement.js";
-import { isWorkspaceLease } from "./remote-execution-termination.js";
+import { isWorkspaceLease, remoteTerminationReceipt } from "./remote-execution-termination.js";
+import { probeLeaseRemoteLiveness } from "./remote-liveness-probe.js";
 import { confirmSshInPlaceTermination, stopSshInPlaceWritersForRestart } from "./ssh-in-place-termination.js";
 import { readSshInPlaceWriterTracking } from "./ssh-in-place-writer-tracking.js";
 import { notifyExternalObjectRefresh } from "./external-object-refresh-notifications.js";
@@ -40,7 +41,11 @@ export interface EmergencyStopDependencies {
   releaseLease?: (
     leaseId: string,
     status: "released" | "pending_cleanup",
-    options?: { failureReason?: string; cleanupStatus?: "success" | "failed" | "pending" | "not_needed" },
+    options?: {
+      failureReason?: string;
+      cleanupStatus?: "success" | "failed" | "pending" | "not_needed";
+      remoteExecutionTermination?: Record<string, unknown>;
+    },
   ) => Promise<unknown>;
 }
 
@@ -427,9 +432,21 @@ export async function emergencyStopCompany(
         // termination like any other SSH lease; only an untracked one runs nothing.
         const writerTracking = readSshInPlaceWriterTracking(current);
         if (isWorkspaceLease({ metadata: current.metadata }) && !writerTracking) {
+          // No tracked writer record: only the pinned remote liveness probe can prove
+          // that no remote command of this workspace is still alive.
+          const probe = await probeLeaseRemoteLiveness(db, current);
+          const receipt = probe.result === "stopped"
+            ? remoteTerminationReceipt(current, { providerLeaseId: current.providerLeaseId, state: "stopped" })
+            : undefined;
+          if (!receipt) {
+            logger.warn({ companyId, leaseId: lease.id, runId: current.heartbeatRunId, probe: probe.result },
+              "Emergency STOP untracked SSH workspace lease stop is not confirmed; keeping it unconfirmed");
+            continue;
+          }
           await releaseLease(lease.id, "released", {
             failureReason: "company_emergency_stop",
             cleanupStatus: "success",
+            remoteExecutionTermination: receipt,
           });
         } else {
           if (current.heartbeatRunId) {

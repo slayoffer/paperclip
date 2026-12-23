@@ -1,6 +1,7 @@
 import { boundRunIssueId } from "./run-task-binding.js";
 import { agentWakeupRequests, budgetRunAttempts, heartbeatRuns, issues, type Db } from "@paperclipai/db";
 import { and, eq, ne } from "drizzle-orm";
+import { queueBudgetEvaluation } from "./budget-evaluation-work.js";
 import { logger } from "../middleware/logger.js";
 import type { NativeRestartRecoveryClaim } from "./native-runtime/native-restart-recovery.js";
 
@@ -52,14 +53,22 @@ export async function releaseRunClaimedJustBeforeSuppression(db: Db, runId: stri
       .then((rows) => rows[0] ?? null);
     if (!released) return;
 
-    await tx
+    const [releasedAttempt] = await tx
       .update(budgetRunAttempts)
       .set({ outcome: "blocked" })
       .where(and(
         eq(budgetRunAttempts.companyId, released.companyId),
         eq(budgetRunAttempts.heartbeatRunId, released.id),
         eq(budgetRunAttempts.outcome, "admitted"),
-      ));
+      ))
+      .returning({ projectId: budgetRunAttempts.projectId, agentId: budgetRunAttempts.agentId });
+    if (releasedAttempt) {
+      await queueBudgetEvaluation(tx as unknown as Db, {
+        companyId: released.companyId,
+        agentId: releasedAttempt.agentId,
+        projectId: releasedAttempt.projectId,
+      });
+    }
 
     if (released.wakeupRequestId) {
       await tx
