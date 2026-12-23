@@ -32,7 +32,7 @@ import type { WorkspaceWorkers } from "../plugin-workspaces.js";
 import { listExpiredNativeRunnerAuthorities } from "../native-runtime/native-runner-checkpoint.js";
 import { createHeartbeatAgentStatus } from "./agent-status.js";
 import { stopSshInPlaceWritersForRestart } from "../ssh-in-place-termination.js";
-import { suspendLegacyRunForRestart, claimLegacyRestartRecovery, restartSuspendedLegacyRuns, type LegacyRestartCheckpoint } from "../legacy-restart-recovery.js";
+import { suspendLegacyRunForRestart, claimLegacyRestartRecovery, restartSuspendedLegacyRuns, readLegacyRestartCheckpoint, type LegacyRestartCheckpoint } from "../legacy-restart-recovery.js";
 import { preserveWorkspaceRestoreRecoveryMetadataSql } from "../legacy-workspace-restore-recovery.js";
 import { preserveCancelledNativeWorkspaces, preserveOrphanedNativeWorkspace } from "../native-runtime/native-failed-workspace-recovery.js";
 import { nativeWorkspaceExportPendingForLease, pendingNativeWorkspaceFinalizationCondition } from "../native-runtime/native-workspace-finalization-state.js";
@@ -2825,8 +2825,16 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
       // released while its child may still work.
       const legacyProcessProof = !nativeRun && (checksPersistedChildLiveness || run.processPid != null || run.processGroupId != null)
         ? await proveRunProcessGone(run, "legacy_run_process") : null;
+      // An SSH run records its child as remote from this PID space. When the
+      // shutdown already proved the remote provider stopped and the workspace
+      // settled, that receipt replaces a local process proof for the restart.
+      const restartCheckpoint = run.runtimeMode === "legacy" ? readLegacyRestartCheckpoint(run) : null;
+      const remoteStoppedLegacyRestart = run.processHostHash === "remote" &&
+        Boolean(restartCheckpoint?.sessionParams.remoteExecution && restartCheckpoint.providerStopped && restartCheckpoint.workspaceSettled);
+      const effectiveLegacyProcessProof = remoteStoppedLegacyRestart && legacyProcessProof?.verdict === "unprovable"
+        ? { verdict: "gone" as const, reason: "provider_stopped" as const } : legacyProcessProof;
       // Apply staleness threshold to avoid false positives
-      if (staleThresholdMs > 0 && !priorBootSetupExpired && !legacyControllerGone && legacyProcessProof?.verdict !== "gone") {
+      if (staleThresholdMs > 0 && !priorBootSetupExpired && !legacyControllerGone && effectiveLegacyProcessProof?.verdict !== "gone") {
         const refTime = run.updatedAt ? new Date(run.updatedAt).getTime() : 0;
         if (now.getTime() - refTime < staleThresholdMs) {
           scope.onDeferredDeadline?.(refTime + staleThresholdMs);
@@ -2836,14 +2844,14 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
 
       const processPidAlive = nativeRun
         ? checksPersistedChildLiveness && !!run.processPid && isProcessAlive(run.processPid)
-        : !!legacyProcessProof && legacyProcessProof.verdict !== "gone";
+        : !!effectiveLegacyProcessProof && effectiveLegacyProcessProof.verdict !== "gone";
       const processGroupAlive =
         nativeRun &&
         checksPersistedChildLiveness &&
         !!run.processGroupId &&
         isProcessGroupAlive(run.processGroupId);
       if (
-        (nativeRun ? processPidAlive || processGroupAlive : legacyProcessProof?.verdict === "alive") &&
+        (nativeRun ? processPidAlive || processGroupAlive : effectiveLegacyProcessProof?.verdict === "alive") &&
         readHotRestartAdoptionMetadata(parseObject(run.resultJson))
       ) {
         scope.onDeferredDeadline?.(Date.now() + 30_000);
