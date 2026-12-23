@@ -38,6 +38,7 @@ import {
   agentWakeupRequests,
   agents,
   chatActions,
+  companies,
   heartbeatRuns,
   issueComments,
   issueRecoveryActions,
@@ -1372,6 +1373,11 @@ export function createPostgresIssueWakeAdmission(db: Db) {
           return lockedIssue;
         };
         await lockIssue();
+        // Lock the company row so an Emergency STOP either commits before this
+        // admission (no run is inserted) or cancels the run this transaction adds.
+        const [lockedCompany] = await tx.select({ status: companies.status }).from(companies)
+          .where(eq(companies.id, companyId)).for("share");
+        if (!lockedCompany || lockedCompany.status !== "active") return { kind: "skipped" as const };
         const deferBlockedWake = createWakeRecoveryDeferral<ActivityPublication>(issueId, Boolean(durableChatRequest), {
           updateWait({ requestId, agentId, condition, publications }) {
             return writeDeferredExecutionWait(tx as unknown as Db, {

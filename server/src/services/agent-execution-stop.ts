@@ -65,7 +65,11 @@ export async function agentExecutionsHaveStopped(
 }
 
 /** Test seam for the c3 liveness probe; production uses the SSH probe the lease's environment resolves. */
-export type StopProofOptions = { probeRemote?: (lease: { id: string; environmentId: string | null; companyId: string; metadata: Record<string, unknown> | null }) => Promise<SshRemoteLivenessProbe> };
+export type StopProofOptions = {
+  probeRemote?: (lease: { id: string; environmentId: string | null; companyId: string; metadata: Record<string, unknown> | null }) => Promise<SshRemoteLivenessProbe>;
+  /** Caller already holds proof for this lease (for example a recorded cleanup receipt). */
+  leaseProven?: (lease: typeof environmentLeases.$inferSelect) => boolean;
+};
 
 /** A check never runs more than this many liveness probes (each is one SSH round trip with a
  * 10 s timeout); over budget the cure is a refusal, never a pass. */
@@ -122,6 +126,7 @@ export async function agentExecutionStopBlocker(
       // Execution leases keep the receipt requirement.
       if (run.status === "cancelled") {
         for (const lease of runLeases) {
+          if (options.leaseProven?.(lease)) continue;
           if (hasRemoteTerminationReceipt(lease)) continue;
           // The SSH driver releases without a cleanup status, so a workspace lease's bound receipt
           // is its stop proof on its own (the resource requirement is the release itself).

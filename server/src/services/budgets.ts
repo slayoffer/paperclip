@@ -94,9 +94,10 @@ export function classifyRunAttemptTrigger(input: {
   invocationSource?: string | null;
   triggerDetail?: string | null;
   contextSnapshot?: Record<string, unknown> | null;
+  retryOfRunId?: string | null;
   isRetry?: boolean;
 }): BudgetRunAttemptTrigger {
-  if (input.isRetry) return "retried";
+  if (input.isRetry || input.retryOfRunId) return "retried";
   const detail = (input.triggerDetail ?? "").toLowerCase();
   const source = (input.invocationSource ?? "").toLowerCase();
   if (detail.includes("retry") || source.includes("retry")) return "retried";
@@ -988,8 +989,9 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
 
       if (input.reservationCents !== undefined && compareCents(input.reservationCents, 0) < 0) throw unprocessable("Reservation cannot be negative");
       const metric = input.metric ?? "billed_cents";
-      const windowKind = input.windowKind ?? (input.scopeType === "project" ? "lifetime" : "calendar_month_utc");
-      if (metric !== "attempted_runs" && rollingWindowDurationMs(windowKind) !== null) {
+      const defaultWindowKind = input.scopeType === "project" ? "lifetime" : "calendar_month_utc";
+      const lookupWindowKind = input.windowKind ?? defaultWindowKind;
+      if (metric !== "attempted_runs" && rollingWindowDurationMs(lookupWindowKind) !== null) {
         throw unprocessable("Rolling time windows are only supported for attempted_runs policies");
       }
       const existing = await db
@@ -1004,11 +1006,14 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
             // Attempted-run caps have one canonical policy per scope so switching
             // rolling windows updates the existing policy in place instead of
             // creating duplicate active caps.
-            metric === "attempted_runs" ? undefined : eq(budgetPolicies.windowKind, windowKind),
+            metric === "attempted_runs" ? undefined : eq(budgetPolicies.windowKind, lookupWindowKind),
           ),
         )
         .orderBy(desc(budgetPolicies.updatedAt))
-        .then((rows) => rows.find((r) => r.windowKind === windowKind) ?? rows[0] ?? null);
+        .then((rows) => rows.find((r) => r.windowKind === lookupWindowKind) ?? rows[0] ?? null);
+      // Omitting the window on an existing attempted-run cap keeps its current window.
+      const windowKind = input.windowKind
+        ?? (metric === "attempted_runs" && existing ? existing.windowKind as BudgetWindowKind : defaultWindowKind);
 
       if (!existing && input.amount === undefined) throw unprocessable("Amount is required for a new budget policy");
       const amount = Math.max(0, Math.floor(input.amount ?? existing!.amount));

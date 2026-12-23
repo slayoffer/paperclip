@@ -1922,6 +1922,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         invocationSource: run.invocationSource,
         triggerDetail: run.triggerDetail,
         contextSnapshot: context,
+        retryOfRunId: run.retryOfRunId,
         isRetry: run.status === "scheduled_retry" || Boolean(context.retryOfRunId),
       }),
     };
@@ -5624,7 +5625,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         .select({ status: companies.status })
         .from(companies)
         .where(eq(companies.id, agent.companyId))
-        .for("update");
+        .for("share");
       if (!lockedCompany || lockedCompany.status !== "active") return { kind: "skipped" as const };
       await tx.execute(
         sql`select id from agents where id = ${agentId} and company_id = ${agent.companyId} for update`,

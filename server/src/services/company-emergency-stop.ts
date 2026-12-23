@@ -1,6 +1,7 @@
 import { and, count, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
+  agents,
   agentWakeupRequests,
   browserUseRuns,
   browserUseSessions,
@@ -14,6 +15,7 @@ import type { CompanyStatus, CompanyStopStatus, PauseReason } from "@paperclipai
 import { notFound, unprocessable } from "../errors.js";
 import { logger } from "../middleware/logger.js";
 import { fenceActiveCompanyAgentStopsInTransaction } from "./agent-lifecycle.js";
+import { agentExecutionStopBlocker } from "./agent-execution-stop.js";
 import { logActivity } from "./activity-log.js";
 import type { CompanyActivityActor } from "./companies.js";
 import { notifyChatInboundWakeNotices } from "./chat-inbound-wake-notice-notifications.js";
@@ -125,15 +127,6 @@ export async function getCompanyStopStatus(db: Db, companyId: string): Promise<C
               or(isNotNull(environmentLeases.providerLeaseId), sql`coalesce(${environmentLeases.cleanupStatus}, '') <> 'success'`),
             ),
             eq(environmentLeases.cleanupStatus, "failed"),
-            // A provider lease released during this stop without a confirmed
-            // termination receipt is still unconfirmed (the SSH driver can
-            // release a lease when remote termination remains unproven).
-            and(
-              inArray(environmentLeases.status, ["released", "expired", "failed"]),
-              sql`${environmentLeases.provider} is distinct from 'local'`,
-              sql`coalesce(${environmentLeases.cleanupStatus}, '') <> 'success'`,
-              sql`coalesce(${environmentLeases.metadata}->'remoteExecutionTermination'->>'state', '') not in ('stopped', 'destroyed')`,
-            ),
           ),
         ),
       ),
@@ -166,6 +159,22 @@ export async function getCompanyStopStatus(db: Db, companyId: string): Promise<C
       lease.cleanupStatus === "failed",
   ).length;
   const terminationReceipts = Number(receiptRow.value ?? 0);
+  const companyAgents = await db
+    .select({ id: agents.id })
+    .from(agents)
+    .where(eq(agents.companyId, companyId));
+  // Local process ownership and failed termination acknowledgements must also
+  // pass; a terminal run row alone does not prove that execution ended.
+  const stopProofBlocker = companyAgents.length > 0
+    ? await agentExecutionStopBlocker(db, companyAgents.map((agent) => agent.id), {
+        leaseProven: (lease) => {
+          const state = (lease.metadata as { remoteExecutionTermination?: { state?: unknown } } | null)
+            ?.remoteExecutionTermination?.state;
+          return Boolean(lease.releasedAt && lease.status !== "active" && lease.status !== "pending_cleanup" &&
+            (lease.cleanupStatus === "success" || state === "stopped" || state === "destroyed"));
+        },
+      })
+    : null;
   const admissionBlocked = company.status !== "active";
   const emergencyStopped = company.status === "paused" && company.pauseReason === "emergency_stop";
   const verifiedStopped =
@@ -176,7 +185,8 @@ export async function getCompanyStopStatus(db: Db, companyId: string): Promise<C
     activeBrowserSessions === 0 &&
     activeControllerLeases === 0 &&
     liveProviderSandboxes === 0 &&
-    activeLeaseRows.length === 0;
+    activeLeaseRows.length === 0 &&
+    stopProofBlocker === null;
 
   return {
     companyId,
