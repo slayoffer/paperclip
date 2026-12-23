@@ -60,6 +60,8 @@ type ScopeRecord = {
 };
 
 export type InvocationBlockCause = "company_paused" | "budget_exhausted";
+type InvocationBlock = { scopeType: BudgetScopeType; scopeId: string; scopeName: string;
+  policyId?: string | null; cause: InvocationBlockCause; reason: string };
 
 type PolicyRow = typeof budgetPolicies.$inferSelect;
 type IncidentRow = typeof budgetIncidents.$inferSelect;
@@ -283,10 +285,10 @@ async function readAdmissionScopes(db: Db, companyId: string, agentId: string | 
 function scopePauseBlock(scopeType: BudgetScopeType, scopeId: string, scope: ScopeRecord, hasPolicies: boolean) {
   const cause: InvocationBlockCause = scopeType === "company" && scope.paused ? "company_paused" : "budget_exhausted";
   if (scopeType !== "agent" && scope.paused && scope.pauseReason !== "budget") {
-    return { scopeType, scopeId, scopeName: scope.name, cause, reason: `${scopeType === "company" ? "Company" : "Project"} is paused and cannot start new work.` };
+    return { scopeType, scopeId, scopeName: scope.name, policyId: null, cause, reason: `${scopeType === "company" ? "Company" : "Project"} is paused and cannot start new work.` };
   }
   if (scope.paused && scope.pauseReason === "budget" && !hasPolicies) {
-    return { scopeType, scopeId, scopeName: scope.name, cause, reason: "Budget pause requires a policy or an explicit operator resume." };
+    return { scopeType, scopeId, scopeName: scope.name, policyId: null, cause, reason: "Budget pause requires a policy or an explicit operator resume." };
   }
   return null;
 }
@@ -778,9 +780,9 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
         }
         await pauseAndCancelScopeForBudget(policy, !scope.budgetHeld);
         if (unpricedUsageBlocks(policy, observed)) {
-          return { scopeType, scopeId, scopeName: scope.name, cause, reason: `${title} cannot start work because recorded usage has no reliable price.` };
+          return { scopeType, scopeId, scopeName: scope.name, policyId: policy.id, cause, reason: `${title} cannot start work because recorded usage has no reliable price.` };
         }
-        return { scopeType, scopeId, scopeName: scope.name, cause, reason: scopeType === "project"
+        return { scopeType, scopeId, scopeName: scope.name, policyId: policy.id, cause, reason: scopeType === "project"
           ? "Project cannot start work because its budget hard-stop is still exceeded."
           : `${title} is paused because its budget hard-stop was reached.` };
       }
@@ -900,7 +902,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
     const { scopes, records, policies } = await readAdmissionScopes(db, companyId, agentId, context);
     const observations = await computeObservedSpends(db, policies, now, 128, { excludeRunId: context?.runId ?? null });
     const reservationIndexes = policies.map((policy, i) => policy.isActive && policy.hardStopEnabled && policy.metric === "billed_cents" && policy.amount > 0 ? i : -1).filter(i => i >= 0);
-    const admission = (block: Awaited<ReturnType<typeof reconcileScope>>) => ({ block,
+    const admission = (block: InvocationBlock | null) => ({ block,
       policies: reservationIndexes.map(i => policies[i]), observations: reservationIndexes.map(i => observations[i]) });
     for (const [index, { scopeType, scopeId }] of scopes.entries()) {
       const scope = records[index];
@@ -916,7 +918,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
       // worker releases it, admission does not wait for that.
       for (const { policy, observed } of scoped) {
         const title = scopeType === "company" ? "Company" : scopeType === "agent" ? "Agent" : "Project";
-        if (hardStopReached(policy, observed)) return admission({ scopeType, scopeId, scopeName: scope.name, cause,
+        if (hardStopReached(policy, observed)) return admission({ scopeType, scopeId, scopeName: scope.name, policyId: policy.id, cause,
           reason: unpricedUsageBlocks(policy, observed) ? `${title} cannot start work because recorded usage has no reliable price.`
             : scopeType === "project" ? "Project cannot start work because its budget hard-stop is still exceeded."
               : `${title} is paused because its budget hard-stop was reached.` });
@@ -1068,7 +1070,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
           if (hardStopReached(row, observed)) {
             await resolveOpenSoftIncidents(row.id, row.companyId);
             await createIncidentIfNeeded(row, "hard", observed);
-            await pauseAndCancelScopeForBudget(row, row.metric !== "attempted_runs");
+            if (row.metric !== "attempted_runs") await pauseAndCancelScopeForBudget(row);
           }
         }
       } else {
@@ -1174,7 +1176,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
         for (const [index, policy] of runCapPolicies.entries()) {
           const observed = beforeObservations[index];
           if (hardStopReached(policy, observed)) {
-            await applyThresholdTransitions(policy, observed, false);
+            await applyThresholdTransitions(policy, observed, false, false);
             if (input.heartbeatRunId) {
               await db.insert(budgetRunAttempts).values({
                 companyId,
@@ -1212,6 +1214,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
                 scopeType: policy.scopeType as BudgetScopeType,
                 scopeId: policy.scopeId,
                 scopeName: scope.name,
+                policyId: policy.id,
                 cause: (policy.scopeType === "company" ? "company_paused" : "budget_exhausted") as InvocationBlockCause,
                 reason: `${title} reached its attempted-run cap (${observed.total}/${policy.amount} in ${policy.windowKind}).`,
               },
@@ -1220,15 +1223,31 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
         }
       }
 
-      const [inserted] = await db.insert(budgetRunAttempts).values({
-        companyId,
-        agentId: input.agentId,
-        projectId: input.projectId ?? null,
-        heartbeatRunId: input.heartbeatRunId ?? null,
-        triggerKind: input.triggerKind,
-        outcome: input.outcome ?? "admitted",
-        attemptedAt: attemptTime,
-      }).onConflictDoNothing().returning({ id: budgetRunAttempts.id });
+      let inserted: { id: string } | undefined;
+      if (input.heartbeatRunId) {
+        const [updated] = await db.update(budgetRunAttempts).set({
+          outcome: input.outcome ?? "admitted",
+          triggerKind: input.triggerKind,
+          attemptedAt: attemptTime,
+        }).where(and(
+          eq(budgetRunAttempts.companyId, companyId),
+          eq(budgetRunAttempts.heartbeatRunId, input.heartbeatRunId),
+          eq(budgetRunAttempts.outcome, "blocked"),
+        )).returning({ id: budgetRunAttempts.id });
+        inserted = updated;
+      }
+      if (!inserted) {
+        const [row] = await db.insert(budgetRunAttempts).values({
+          companyId,
+          agentId: input.agentId,
+          projectId: input.projectId ?? null,
+          heartbeatRunId: input.heartbeatRunId ?? null,
+          triggerKind: input.triggerKind,
+          outcome: input.outcome ?? "admitted",
+          attemptedAt: attemptTime,
+        }).onConflictDoNothing().returning({ id: budgetRunAttempts.id });
+        inserted = row;
+      }
 
       if (inserted && runCapPolicies.length > 0) {
         const afterObservations = await computeObservedSpends(db, runCapPolicies, attemptTime);
@@ -1355,10 +1374,13 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
         // the incident closes: a crash before here leaves the incident open,
         // and resolving it again keeps existing claims. The continuation
         // worker delivers each claim once its stop has settled.
-        const claimedRunIds = await markBudgetCancelledWorkForResume(db, {
-          companyId, scopeType: policy.scopeType as BudgetScopeType, scopeId: policy.scopeId,
-          incidentId: incident.id, incidentOpenedAt: incident.createdAt, actorUserId, actorSource,
-        });
+        const claimedRunIds = incident.thresholdType === "hard" && policy.metric !== "attempted_runs"
+          ? await markBudgetCancelledWorkForResume(db, {
+              companyId, scopeType: policy.scopeType as BudgetScopeType, scopeId: policy.scopeId,
+              policyId: policy.id, incidentId: incident.id, incidentOpenedAt: incident.createdAt,
+              actorUserId, actorSource,
+            })
+          : [];
         if (claimedRunIds.length > 0) await recordActivity({
           companyId,
           actorType: "user",

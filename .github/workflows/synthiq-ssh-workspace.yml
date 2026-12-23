@@ -133,7 +133,10 @@ jobs:
       - name: Test Stop and shutdown safety
         run: >-
           corepack pnpm exec vitest run --no-file-parallelism --maxWorkers=1 --testTimeout=90000 --hookTimeout=90000
-          server/src/__tests__/heartbeat-process-recovery.test.ts
+          server/src/__tests__/heartbeat-process-recovery-part-1.test.ts
+          server/src/__tests__/heartbeat-process-recovery-part-2.test.ts
+          server/src/__tests__/heartbeat-process-recovery-part-3.test.ts
+          server/src/__tests__/heartbeat-process-recovery-part-4.test.ts
           --testNamePattern 'cancel|shutdown|Stop'
 
   repository-verification-shards:

@@ -251,7 +251,7 @@ describe.skipIf(!support.supported)("resuming after a budget hard stop", () => {
     await db.update(heartbeatRuns).set({ resultJson: { stopReason: "cancelled",
       cancellation: { reason: cancellationReason, source: "control_plane", expected: true, initiator: { type: "system" } },
       startupCancellation: { requestedAt: new Date(Date.now() - 30_000).toISOString(), errorCode: "cancelled" },
-      budgetAdmissionStop: { scopeType: "company", scopeId: scope.company.id, reason } } }).where(eq(heartbeatRuns.id, task.run.id));
+      budgetAdmissionStop: { scopeType: "company", scopeId: scope.company.id, policyId: scope.policy.id, reason } } }).where(eq(heartbeatRuns.id, task.run.id));
     return { scope, task, reason };
   }
 
@@ -282,11 +282,11 @@ describe.skipIf(!support.supported)("resuming after a budget hard stop", () => {
       const scope = await seedScope(label);
       const task = await seedTask(scope, { budgetStop: false, runStatus: "queued" });
       await db.update(heartbeatRuns).set({ resultJson: {
-        budgetAdmissionStop: { scopeType: "company", scopeId: scope.company.id, reason } } }).where(eq(heartbeatRuns.id, task.run.id));
+        budgetAdmissionStop: { scopeType: "company", scopeId: scope.company.id, policyId: scope.policy.id, reason } } }).where(eq(heartbeatRuns.id, task.run.id));
       await resume(scope);
       expect(await claimOf(task.run.id)).toMatchObject({ state: "pending" });
       await db.update(heartbeatRuns).set({ status: "cancelled", resultJson: {
-        budgetAdmissionStop: { scopeType: "company", scopeId: scope.company.id, reason },
+        budgetAdmissionStop: { scopeType: "company", scopeId: scope.company.id, policyId: scope.policy.id, reason },
         cancellation: { reason: cancelledFor, source: "control_plane", expected: true, initiator: { type: "system" } } } })
         .where(eq(heartbeatRuns.id, task.run.id));
       await deliverBudgetResumeContinuations(db);

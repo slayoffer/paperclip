@@ -72,6 +72,9 @@ jobs:
       - name: Test retained cleanup during drain
         run: >-
           corepack pnpm exec vitest run --project @paperclipai/server
-          server/src/__tests__/heartbeat-process-recovery.test.ts
+          server/src/__tests__/heartbeat-process-recovery-part-1.test.ts
+          server/src/__tests__/heartbeat-process-recovery-part-2.test.ts
+          server/src/__tests__/heartbeat-process-recovery-part-3.test.ts
+          server/src/__tests__/heartbeat-process-recovery-part-4.test.ts
           -t 'joins startup and reap retained cleanup'
           --maxWorkers=1

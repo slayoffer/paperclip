@@ -69,6 +69,7 @@ const runIssueId = sql<string | null>`coalesce(${heartbeatRuns.issueId}::text, $
  */
 export async function markBudgetCancelledWorkForResume(db: Db, input: {
   companyId: string; scopeType: "company" | "agent" | "project"; scopeId: string;
+  policyId?: string | null;
   incidentId: string; incidentOpenedAt: Date; actorUserId: string; actorSource?: string | null;
 }): Promise<string[]> {
   return db.transaction(async tx => {
@@ -99,21 +100,32 @@ export async function markBudgetCancelledWorkForResume(db: Db, input: {
         and ${input.scopeType === "agent"
           ? sql`a.id = ${input.scopeId} and (${pauseCause}->'holds') ? 'budget'`
           : sql`(${pauseCause}->'holds') ? 'company_paused' and ${pauseCause}->>'companyPauseReason' = 'budget'`})`;
+    const policyFilter = input.policyId
+      ? sql`${heartbeatRuns.resultJson}->'startupCancellation'->'budgetEnforcement'->>'policyId' = ${input.policyId}`
+      : undefined;
+    const enforcementStop = policyFilter
+      ? and(budgetCancellationScopePredicate(input), policyFilter)!
+      : budgetCancellationScopePredicate(input);
     // A queued run that admission cancelled for this budget's board-owned block.
     // Admission saves the stamp before it cancels; the recorded cancellation
     // must carry the stamp's reason, so a stamped run that later ran, or was
     // cancelled for another reason, never matches.
+    const admissionPolicyFilter = input.policyId
+      ? sql`${heartbeatRuns.resultJson}->'budgetAdmissionStop'->>'policyId' = ${input.policyId}`
+      : undefined;
     const admissionStop = and(
       sql`${heartbeatRuns.resultJson}->'budgetAdmissionStop'->>'scopeType' = ${input.scopeType}`,
       sql`${heartbeatRuns.resultJson}->'budgetAdmissionStop'->>'scopeId' = ${input.scopeId}`,
+      admissionPolicyFilter,
       sql`${heartbeatRuns.resultJson}->'cancellation'->>'reason' = ${heartbeatRuns.resultJson}->'budgetAdmissionStop'->>'reason'`)!;
-    const stoppedByThisScope = or(budgetCancellationScopePredicate(input), lifecycleStop, admissionStop)!;
+    const stoppedByThisScope = or(enforcementStop, lifecycleStop, admissionStop)!;
     // A queued run admission stamped for this budget but has not cancelled
     // yet. Delivery waits for its Stop, and abandons the claim if the run was
     // cancelled for another reason.
     const pendingAdmissionStop = and(
       sql`${heartbeatRuns.resultJson}->'budgetAdmissionStop'->>'scopeType' = ${input.scopeType}`,
-      sql`${heartbeatRuns.resultJson}->'budgetAdmissionStop'->>'scopeId' = ${input.scopeId}`)!;
+      sql`${heartbeatRuns.resultJson}->'budgetAdmissionStop'->>'scopeId' = ${input.scopeId}`,
+      admissionPolicyFilter)!;
     // A person's Stop stays stopped, even if budget enforcement also fenced
     // the run while that Stop was being delivered.
     const stoppedByPerson = sql`(coalesce(${heartbeatRuns.resultJson}->'cancellation'->'initiator'->>'type', '') = 'user'

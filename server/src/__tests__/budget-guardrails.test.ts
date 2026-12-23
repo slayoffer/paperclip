@@ -232,7 +232,8 @@ describeEmbeddedPostgres("budget guardrails: attempted-run cap, emergency stop, 
       const summary = overview.policies.find((p) => p.metric === "attempted_runs")!;
       expect(summary.observedAmount).toBe(3);
       expect(summary.status).toBe("hard_stop");
-      expect(summary.paused).toBe(true);
+      // Attempted-run caps gate new starts pre-lease; they do not pause the scope.
+      expect(summary.paused).toBe(false);
       expect(summary.attemptBreakdown).toEqual({
         manual: 1,
         scheduled: 1,

@@ -1191,6 +1191,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       // so a crash between them cannot lose it; the resume matches it only
       // against a recorded cancellation with this same reason.
       const budgetAdmissionStop = { scopeType: budgetBlock.scopeType, scopeId: budgetBlock.scopeId,
+        policyId: budgetBlock.policyId ?? null,
         reason: budgetBlock.reason.slice(0, 512) };
       const stamped = await db.transaction(async tx => {
         // The same commit touches the scope's open incident. A Raise budget
@@ -1204,7 +1205,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         if (!open.length) return false;
         await tx.update(heartbeatRuns).set({ resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb)
           || jsonb_build_object('budgetAdmissionStop', jsonb_build_object('scopeType', ${budgetAdmissionStop.scopeType}::text,
-            'scopeId', ${budgetAdmissionStop.scopeId}::text, 'reason', ${budgetAdmissionStop.reason}::text))` })
+            'scopeId', ${budgetAdmissionStop.scopeId}::text, 'policyId', ${budgetAdmissionStop.policyId}::text,
+            'reason', ${budgetAdmissionStop.reason}::text))` })
           .where(and(eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.status, run.status)));
         return true;
       });
@@ -1212,10 +1214,13 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         // No open incident: a resume may have just closed it and raised the
         // budget. Read the block again; resumed work stays queued.
         const current = await budgets.getInvocationBlock(run.companyId, run.agentId, {
-          issueId: readNonEmptyString(context.issueId), projectId: readNonEmptyString(context.projectId) });
+          issueId: readNonEmptyString(context.issueId), projectId: readNonEmptyString(context.projectId),
+          runId: run.id, admittedRecovery: true });
         if (!current) return null;
         if (!run.startedAt && !(await isBoardOwnedBudgetBlock(db, run.companyId, current))) return null;
-        await cancelRunInternal(run.id, current.reason);
+        await cancelRunInternal(run.id, current.reason, { resultJson: { budgetAdmissionStop: {
+          scopeType: current.scopeType, scopeId: current.scopeId, policyId: current.policyId ?? null,
+          reason: current.reason.slice(0, 512) } } });
         return null;
       }
       await cancelRunInternal(run.id, budgetBlock.reason, { resultJson: { budgetAdmissionStop } });
@@ -1897,19 +1902,20 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         });
     if (!claimed) return null;
 
+    const attemptInput = {
+      agentId: run.agentId,
+      projectId: readNonEmptyString(context.projectId),
+      heartbeatRunId: run.id,
+      triggerKind: classifyRunAttemptTrigger({
+        invocationSource: run.invocationSource,
+        triggerDetail: run.triggerDetail,
+        isRetry: run.status === "scheduled_retry" || Boolean(context.retryOfRunId),
+      }),
+    };
     let attemptResult: Awaited<ReturnType<NonNullable<typeof budgets.recordRunAttempt>>> | null = null;
     if (budgets.recordRunAttempt) {
       try {
-        attemptResult = await budgets.recordRunAttempt(run.companyId, {
-          agentId: run.agentId,
-          projectId: readNonEmptyString(context.projectId),
-          heartbeatRunId: run.id,
-          triggerKind: classifyRunAttemptTrigger({
-            invocationSource: run.invocationSource,
-            triggerDetail: run.triggerDetail,
-            isRetry: run.status === "scheduled_retry" || Boolean(context.retryOfRunId),
-          }),
-        });
+        attemptResult = await budgets.recordRunAttempt(run.companyId, attemptInput);
       } catch (error) {
         logger.warn({ err: error, runId: claimed.id, agentId: claimed.agentId, companyId: claimed.companyId },
           "claimQueuedRun: budget attempt accounting failed after claim; cancelling run");
@@ -1923,6 +1929,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       const budgetAdmissionStop = {
         scopeType: attemptResult.block.scopeType,
         scopeId: attemptResult.block.scopeId,
+        policyId: attemptResult.block.policyId ?? null,
         reason: attemptResult.block.reason.slice(0, 512),
       };
       const stamped = await db.transaction(async tx => {
@@ -1933,7 +1940,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         if (!open.length) return false;
         await tx.update(heartbeatRuns).set({ resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb)
           || jsonb_build_object('budgetAdmissionStop', jsonb_build_object('scopeType', ${budgetAdmissionStop.scopeType}::text,
-            'scopeId', ${budgetAdmissionStop.scopeId}::text, 'reason', ${budgetAdmissionStop.reason}::text))` })
+            'scopeId', ${budgetAdmissionStop.scopeId}::text, 'policyId', ${budgetAdmissionStop.policyId}::text,
+            'reason', ${budgetAdmissionStop.reason}::text))` })
           .where(and(eq(heartbeatRuns.id, claimed.id), eq(heartbeatRuns.companyId, claimed.companyId),
             eq(heartbeatRuns.status, claimed.status)));
         return true;
@@ -1942,11 +1950,34 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         const current = await budgets.getInvocationBlock(claimed.companyId, claimed.agentId, {
           issueId, projectId: readNonEmptyString(context.projectId), runId: claimed.id, admittedRecovery: true });
         if (!current) {
-          // The budget was raised while this run was claiming; proceed to start it.
+          // The budget was raised while this run was claiming; record the
+          // admitted attempt and proceed to start it.
+          if (budgets.recordRunAttempt) {
+            let retried: Awaited<ReturnType<NonNullable<typeof budgets.recordRunAttempt>>>;
+            try {
+              retried = await budgets.recordRunAttempt(claimed.companyId, attemptInput);
+            } catch (error) {
+              logger.warn({ err: error, runId: claimed.id, agentId: claimed.agentId, companyId: claimed.companyId },
+                "claimQueuedRun: budget attempt accounting failed after claim; cancelling run");
+              await cancelRunInternal(claimed.id, "Cancelled because budget admission accounting failed")
+                .catch((cancelError) => logger.warn({ err: cancelError, runId: claimed.id },
+                  "claimQueuedRun: could not cancel run after budget accounting failure"));
+              return null;
+            }
+            if (!retried.allowed && retried.block) {
+              await cancelRunInternal(claimed.id, retried.block.reason, {
+                resultJson: { budgetAdmissionStop: {
+                  scopeType: retried.block.scopeType, scopeId: retried.block.scopeId,
+                  policyId: retried.block.policyId ?? null, reason: retried.block.reason.slice(0, 512),
+                } },
+              });
+              return null;
+            }
+          }
         } else {
           await cancelRunInternal(claimed.id, current.reason, {
             resultJson: { budgetAdmissionStop: { scopeType: current.scopeType, scopeId: current.scopeId,
-              reason: current.reason.slice(0, 512) } },
+              policyId: current.policyId ?? null, reason: current.reason.slice(0, 512) } },
           });
           return null;
         }
