@@ -1,6 +1,7 @@
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { environmentLeases, type Db } from "@paperclipai/db";
 import { withoutCleanupVerification } from "./cleanup-verification-proof.js";
+import { retiredReusableLeasePredecessors } from "./environment-lease-handoff.js";
 
 type Lease = typeof environmentLeases.$inferSelect;
 
@@ -170,16 +171,67 @@ export function remoteLeaseCleanupScope(lease: Pick<LeaseIdentity, "provider" | 
     ? JSON.stringify([lease.provider, lease.providerLeaseId]) : undefined;
 }
 
-export async function stoppedRemoteCleanupScopes(db: Db, companyId: string, runId: string) {
+export async function resolveRemoteTerminationLease(db: Db, lease: Lease): Promise<Lease> {
+  if (hasRemoteTerminationReceipt(lease) || lease.status !== "expired" ||
+      lease.leasePolicy !== "reuse_by_environment" || !lease.provider || !lease.providerLeaseId) return lease;
+  const history = await db.select().from(environmentLeases).where(and(
+    eq(environmentLeases.provider, lease.provider), eq(environmentLeases.providerLeaseId, lease.providerLeaseId),
+  ));
+  const current = history.find(row => row.id === lease.id);
+  if (!current || current.companyId !== lease.companyId || current.heartbeatRunId !== lease.heartbeatRunId) return lease;
+  const tips = history.filter(row => !Object.hasOwn(row.metadata ?? {}, "reusableLeaseSuccessor"));
+  if (tips.length !== 1) return current;
+  const tip = tips[0]!;
+  const receipt = tip.metadata?.remoteExecutionTermination as Record<string, unknown> | undefined;
+  if (!hasRemoteTerminationReceipt(tip) || receipt?.state !== "destroyed") return current;
+  const predecessors = retiredReusableLeasePredecessors(tip, history.filter(row => row.id !== tip.id));
+  if (!predecessors?.some(row => row.id === current.id)) return current;
+  const termination = remoteTerminationReceipt(current, { providerLeaseId: current.providerLeaseId, state: "destroyed" });
+  if (!termination) return current;
+  return { ...current, metadata: { ...current.metadata, remoteExecutionTermination: {
+    ...termination, confirmedAt: receipt.confirmedAt,
+  } } };
+}
+
+async function runRemoteLeases(db: Db, companyId: string, runId: string) {
   const leases = await db.select().from(environmentLeases).where(and(
     eq(environmentLeases.companyId, companyId), eq(environmentLeases.heartbeatRunId, runId),
   ));
-  if (leases.length === 0 || !leases.every(hasRemoteTerminationReceipt)) return null;
+  return Promise.all(leases.map(lease => resolveRemoteTerminationLease(db, lease)));
+}
+
+/** Cleanup scopes of a run whose every lease has stopped execution, or null. */
+export async function stoppedRemoteCleanupScopes(db: Db, companyId: string, runId: string) {
+  const leases = await runRemoteLeases(db, companyId, runId);
+  if (leases.length === 0 || !leases.every(remoteLeaseExecutionStopped)) return null;
   return [...new Set(leases.map(lease => remoteLeaseCleanupScope(lease)!))];
 }
 
+/** Every lease of the run has stopped execution. Its resources can still be held. */
 export async function remoteExecutionHasStopped(db: Db, companyId: string, runId: string) {
   return await stoppedRemoteCleanupScopes(db, companyId, runId) !== null;
 }
 
 /** Every lease of the run was released with its termination receipt. */
+export async function remoteExecutionHasReleased(db: Db, companyId: string, runId: string) {
+  const leases = await runRemoteLeases(db, companyId, runId);
+  return leases.length > 0 && leases.every(hasRemoteTerminationReceipt);
+}
+
+export async function terminatedRemoteCleanupScope(db: Db, companyId: string, remoteCleanupScope: string) {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(remoteCleanupScope);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 2 || typeof parsed[0] !== "string" || typeof parsed[1] !== "string"
+    || parsed[0] === "local") return null;
+  const [provider, providerLeaseId] = parsed as [string, string];
+  const leases = await db.select().from(environmentLeases).where(and(eq(environmentLeases.companyId, companyId),
+    eq(environmentLeases.provider, provider), eq(environmentLeases.providerLeaseId, providerLeaseId)))
+    .orderBy(desc(environmentLeases.createdAt), desc(environmentLeases.id));
+  if (leases.length === 0 || leases.some(lease => !lease.releasedAt)) return null;
+  const newest = await resolveRemoteTerminationLease(db, leases[0]!);
+  return hasRemoteTerminationReceipt(newest) ? newest : null;
+}

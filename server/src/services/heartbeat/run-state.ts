@@ -1,6 +1,10 @@
 import { sessionCompactionReason, buildSessionCompactionHandoff } from "../session-compaction-decision.js";
 import { ownerSessionsEnabled, ownerSessionInputLimit, readOwnerSessionInputTokens, ownerSessionKeyForIssueReset } from "../owner-sessions.js";
 import { resolveCumulativeSessionUsage } from "../session-usage.js";
+import { notifyExternalConversationSettlement } from "../external-conversation-settlement-notifications.js";
+import { preservedAccountRuntimeState } from "../agent-provider-rate-limits.js";
+import { readRuntimeAccountingTotals } from "../runtime-accounting-totals.js";
+import { conversationEventCondition, conversationEventColumns } from "./conversation-events.js";
 import { deriveTaskKey } from "./run-preparation.js";
 import { boundRunIssueId } from "../run-task-binding.js";
 import { retryIdempotentDatabaseOperation } from "../../database-retry.js";
@@ -13,6 +17,7 @@ import {
   eq,
   getTableColumns,
   gt,
+  isNull,
   or,
   sql,
 } from "drizzle-orm";
@@ -28,6 +33,7 @@ import {
   agentTaskSessions,
   heartbeatRunEvents,
   heartbeatRuns,
+  workspaceRestoreFailureCodesSql,
   issues,
 } from "@paperclipai/db";
 import { notFound } from "../../errors.js";
@@ -56,9 +62,15 @@ import {
 import { isUuidLike } from "@paperclipai/shared";
 import { HEARTBEAT_RUN_LIST_DEFAULT_LIMIT, HEARTBEAT_RUN_LIST_MAX_LIMIT } from "@paperclipai/shared";
 import { isUnsafeSessionWorkspaceCwd } from "../session-workspace-cwd.js";
+import { RUN_CONTENT_DELETED_MARKER } from "../tool-access/connections/run-session-reset.js";
+import { presentStorageFailureMessage } from "../../storage/storage-unavailable.js";
 
 export const EXECUTION_REVIEW_PARTICIPANT_RECOVERY_WAKE_REASON =
   "execution_review_participant_recovery";
+
+// Task keys of plugin agent sessions: `plugin:<pluginKey>:session:<uuid>`
+// (see `agentSessions.create` in plugin-host-services.ts).
+const PLUGIN_SESSION_TASK_KEY = /^plugin:.+:session:/;
 
 const heartbeatRunProcessGroupIdColumn =
   heartbeatRuns.processGroupId ?? sql<number | null>`NULL`.as("processGroupId");
@@ -73,14 +85,14 @@ const heartbeatRunListColumns = {
   invocationSource: heartbeatRuns.invocationSource,
   triggerDetail: heartbeatRuns.triggerDetail,
   status: heartbeatRuns.status,
-  inputTokens: sql<number | null>`(${heartbeatRuns.usageJson} ->> 'inputTokens')::numeric`.as("inputTokens"),
-  cachedInputTokens: sql<number | null>`(${heartbeatRuns.usageJson} ->> 'cachedInputTokens')::numeric`.as("cachedInputTokens"),
-  outputTokens: sql<number | null>`(${heartbeatRuns.usageJson} ->> 'outputTokens')::numeric`.as("outputTokens"),
-  totalTokens: sql<number | null>`(${heartbeatRuns.usageJson} ->> 'totalTokens')::numeric`.as("totalTokens"),
+  inputTokens: sql<number | null>`(run_usage."inputTokens")::numeric`.as("inputTokens"),
+  cachedInputTokens: sql<number | null>`(run_usage."cachedInputTokens")::numeric`.as("cachedInputTokens"),
+  outputTokens: sql<number | null>`(run_usage."outputTokens")::numeric`.as("outputTokens"),
+  totalTokens: sql<number | null>`(run_usage."totalTokens")::numeric`.as("totalTokens"),
   costUsd: sql<number | null>`coalesce(
-    (${heartbeatRuns.resultJson} ->> 'costUsd')::numeric,
-    (${heartbeatRuns.resultJson} ->> 'cost_usd')::numeric,
-    (${heartbeatRuns.resultJson} ->> 'total_cost_usd')::numeric
+    (run_cost."costUsd")::numeric,
+    (run_cost."cost_usd")::numeric,
+    (run_cost."total_cost_usd")::numeric
   )`.as("costUsd"),
   startedAt: heartbeatRuns.startedAt,
   finishedAt: heartbeatRuns.finishedAt,
@@ -138,9 +150,19 @@ const heartbeatRunSummaryListColumns = {
 const heartbeatRunListContextRecord = sql`lateral jsonb_to_record(
   case when jsonb_typeof(${heartbeatRuns.contextSnapshot}) = 'object'
     then ${heartbeatRuns.contextSnapshot} else '{}'::jsonb end
-) as run_context("issueId" text, "taskId" text, "taskKey" text,
+) as run_context("issueId" text, "taskId" text, "taskKey" text, "source" text,
   "commentId" text, "wakeCommentId" text, "wakeReason" text,
   "wakeSource" text, "wakeTriggerDetail" text)`;
+
+const heartbeatRunListUsageRecord = sql`lateral jsonb_to_record(
+  case when jsonb_typeof(${heartbeatRuns.usageJson}) = 'object'
+    then ${heartbeatRuns.usageJson} else '{}'::jsonb end
+) as run_usage("inputTokens" text, "cachedInputTokens" text, "outputTokens" text, "totalTokens" text)`;
+
+const heartbeatRunListCostRecord = sql`lateral jsonb_to_record(
+  case when jsonb_typeof(${heartbeatRuns.resultJson}) = 'object'
+    then ${heartbeatRuns.resultJson} else '{}'::jsonb end
+) as run_cost("costUsd" text, "cost_usd" text, "total_cost_usd" text)`;
 
 const heartbeatRunListContextColumns = {
   contextIssueId: sql<string | null>`coalesce(
@@ -154,6 +176,7 @@ const heartbeatRunListContextColumns = {
   contextWakeReason: sql<string | null>`run_context."wakeReason"`.as("contextWakeReason"),
   contextWakeSource: sql<string | null>`run_context."wakeSource"`.as("contextWakeSource"),
   contextWakeTriggerDetail: sql<string | null>`run_context."wakeTriggerDetail"`.as("contextWakeTriggerDetail"),
+  contextTriggeredByRoutine: sql<boolean | null>`run_context."source" = 'routine.dispatch'`.as("contextTriggeredByRoutine"),
 } as const;
 
 const heartbeatRunListResultColumns = {
@@ -242,7 +265,7 @@ const heartbeatRunSafeResultJsonColumn = sql<Record<string, unknown> | null>`
         'workspaceRestoreRecovery', case when ${heartbeatRuns.resultJson} #>> '{workspaceRestoreRecovery,schema}' = 'paperclip.workspace-restore-recovery.v1'
           then jsonb_build_object('schema', 'paperclip.workspace-restore-recovery.v1') end,
         'workspaceRestoreFailure', case when ${heartbeatRuns.resultJson} ->> 'workspaceRestoreFailure'
-          in ('restore_permission_denied', 'restore_lock_timeout', 'restore_unsafe_archive', 'restore_failed')
+          in (${workspaceRestoreFailureCodesSql})
           then ${heartbeatRuns.resultJson} -> 'workspaceRestoreFailure' end,
         'cancellation', case when jsonb_typeof(${heartbeatRuns.resultJson} -> 'cancellation') = 'object'
           then jsonb_strip_nulls(jsonb_build_object(
@@ -321,10 +344,14 @@ const heartbeatRunExecutionEvidenceColumn = sql<Record<string, unknown> | null>`
     'timeoutSource', ${heartbeatRuns.resultJson} -> 'timeoutSource',
     'workspaceRestoreFailure', ${heartbeatRuns.resultJson} -> 'workspaceRestoreFailure',
     'workspaceRestoreRecovery', ${heartbeatRuns.resultJson} -> 'workspaceRestoreRecovery',
+    'executionRecovery', jsonb_build_object(
+      'kind', ${heartbeatRuns.resultJson} #> '{executionRecovery,kind}',
+      'providerWorkStarted', ${heartbeatRuns.resultJson} #> '{executionRecovery,providerWorkStarted}'),
     'executionCancellation', ${heartbeatRuns.resultJson} -> 'executionCancellation',
     'nativeCancellation', ${heartbeatRuns.resultJson} -> 'nativeCancellation',
     'cancelledByActorType', ${heartbeatRuns.resultJson} -> 'cancelledByActorType',
     'cancelledByUserId', ${heartbeatRuns.resultJson} -> 'cancelledByUserId',
+    'reassignmentStopRequested', ${heartbeatRuns.resultJson} -> 'reassignmentStopRequested',
     'conversationContinuation', ${heartbeatRuns.resultJson} -> 'conversationContinuation',
     'cancellation', ${heartbeatRuns.resultJson} -> 'cancellation',
     'acpToolInventoryComplete', ${heartbeatRuns.resultJson} -> 'acpToolInventoryComplete',
@@ -347,13 +374,35 @@ const heartbeatRunSqlAsciiSafeColumns = {
   stderrExcerpt: sql<string | null>`NULL`.as("stderrExcerpt"),
 } as const;
 
-const heartbeatRunLogAccessColumns = {
+const heartbeatRunReadAccessColumns = {
   id: heartbeatRuns.id,
   companyId: heartbeatRuns.companyId,
   scopeKind: heartbeatRuns.scopeKind,
   issueId: heartbeatRuns.issueId,
+} as const;
+
+const heartbeatRunLogAccessColumns = {
+  ...heartbeatRunReadAccessColumns,
   logStore: heartbeatRuns.logStore,
   logRef: heartbeatRuns.logRef,
+  runtimeMode: heartbeatRuns.runtimeMode,
+  status: heartbeatRuns.status,
+  logBytes: heartbeatRuns.logBytes,
+} as const;
+
+const heartbeatRunIssueControlColumns = {
+  id: heartbeatRuns.id, companyId: heartbeatRuns.companyId, agentId: heartbeatRuns.agentId,
+  status: heartbeatRuns.status, runtimeMode: heartbeatRuns.runtimeMode,
+  runtimeModeResolvedAt: heartbeatRuns.runtimeModeResolvedAt,
+  startedAt: heartbeatRuns.startedAt, createdAt: heartbeatRuns.createdAt,
+  contextSnapshot: sql<Record<string, unknown> | null>`case when jsonb_typeof(${heartbeatRuns.contextSnapshot}) = 'object'
+    then jsonb_build_object('issueId', ${heartbeatRuns.contextSnapshot}->'issueId')
+      || case when ${heartbeatRuns.contextSnapshot} ? 'firstTurnQueuedInput'
+        then jsonb_build_object('firstTurnQueuedInput', ${heartbeatRuns.contextSnapshot}->'firstTurnQueuedInput') else '{}'::jsonb end
+    else null end`,
+  runnerProfileJson: sql<Record<string, unknown> | null>`case when jsonb_typeof(${heartbeatRuns.runnerProfileJson}) = 'object'
+    then jsonb_build_object('adapterDispatch', jsonb_build_object('adapterType', ${heartbeatRuns.runnerProfileJson}->'adapterDispatch'->'adapterType'))
+    else null end`,
 } as const;
 
 const heartbeatRunIssueSummaryColumns = {
@@ -1118,6 +1167,78 @@ export function createHeartbeatRunState(db: Db) {
       .then((rows) => rows[0] ?? null);
   }
 
+  async function getRunExecutionWait(companyId: string, runId: string) {
+    const safeForLegacyEncoding = await hasUnsafeTextProjectionDatabase();
+    return db.select({
+      ...heartbeatRunIssueControlColumns,
+      finishedAt: heartbeatRuns.finishedAt,
+      errorCode: heartbeatRuns.errorCode,
+      error: safeForLegacyEncoding ? heartbeatRunSqlAsciiSafeColumns.error : heartbeatRuns.error,
+      issueId: heartbeatRuns.issueId,
+      nativeIssueId: heartbeatRuns.nativeIssueId,
+      nativeSessionId: heartbeatRuns.nativeSessionId,
+      processPid: heartbeatRuns.processPid,
+      processGroupId: heartbeatRunProcessGroupIdColumn,
+      processStartedAt: heartbeatRuns.processStartedAt,
+      sessionIdAfter: heartbeatRuns.sessionIdAfter,
+      executionStage: heartbeatRuns.executionStage,
+      controllerBootId: heartbeatRuns.controllerBootId,
+      controllerLeaseExpiresAt: heartbeatRuns.controllerLeaseExpiresAt,
+      resultJson: heartbeatRunExecutionEvidenceColumn,
+      contextSnapshot: sql<Record<string, unknown> | null>`case when jsonb_typeof(${heartbeatRuns.contextSnapshot}) = 'object'
+        then (select coalesce(jsonb_object_agg(key, value), '{}'::jsonb)
+          from jsonb_each(${heartbeatRuns.contextSnapshot})
+          where key = any(array['issueId', 'connectionIntentResolution', 'source', 'interactionKind',
+            'interactionStatus', 'mutation', 'interactionId'])) else null end`,
+    }).from(heartbeatRuns).where(and(
+      eq(heartbeatRuns.companyId, companyId), eq(heartbeatRuns.id, runId),
+    )).then(rows => rows[0] ?? null);
+  }
+
+  async function getRunCleanupState(runId: string) {
+    return db.select({
+      id: heartbeatRuns.id, companyId: heartbeatRuns.companyId, agentId: heartbeatRuns.agentId,
+      runtimeMode: heartbeatRuns.runtimeMode, status: heartbeatRuns.status,
+      errorCode: heartbeatRuns.errorCode, nativePhase: heartbeatRuns.nativePhase,
+    }).from(heartbeatRuns).where(eq(heartbeatRuns.id, runId)).then(rows => rows[0] ?? null);
+  }
+
+  async function getRunWorkspaceSettlement(runId: string) {
+    const safeForLegacyEncoding = await hasUnsafeTextProjectionDatabase();
+    return db.select({
+      id: heartbeatRuns.id, status: heartbeatRuns.status,
+      error: safeForLegacyEncoding ? heartbeatRunSqlAsciiSafeColumns.error : heartbeatRuns.error,
+      runnerProfileJson: sql<Record<string, unknown> | null>`case when ${heartbeatRuns.runnerProfileJson} is null then null
+        else jsonb_build_object('nativeWorkspaceSync', ${heartbeatRuns.runnerProfileJson}->'nativeWorkspaceSync',
+          'nativeResourceDisposition', ${heartbeatRuns.runnerProfileJson}->'nativeResourceDisposition') end`,
+      resultJson: sql<Record<string, unknown> | null>`case when ${heartbeatRuns.resultJson} is null then null
+        else jsonb_build_object('workspaceExportRetry', ${heartbeatRuns.resultJson}->'workspaceExportRetry') end`,
+      contextSnapshot: sql<Record<string, unknown> | null>`case when ${heartbeatRuns.contextSnapshot} is null then null
+        else jsonb_build_object('timerClaimWasFirstHeartbeat', ${heartbeatRuns.contextSnapshot}->'timerClaimWasFirstHeartbeat') end`,
+    }).from(heartbeatRuns).where(eq(heartbeatRuns.id, runId)).then(rows => rows[0] ?? null);
+  }
+
+  async function getRunStatus(runId: string) {
+    return db
+      .select({
+        id: heartbeatRuns.id,
+        companyId: heartbeatRuns.companyId,
+        agentId: heartbeatRuns.agentId,
+        status: heartbeatRuns.status,
+      })
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, runId))
+      .then((rows) => rows[0] ?? null);
+  }
+
+  async function getRunReadAccess(runId: string) {
+    return db
+      .select(heartbeatRunReadAccessColumns)
+      .from(heartbeatRuns)
+      .where(eq(heartbeatRuns.id, runId))
+      .then((rows) => rows[0] ?? null);
+  }
+
   async function getRunLogAccess(runId: string) {
     return db
       .select(heartbeatRunLogAccessColumns)
@@ -1126,8 +1247,15 @@ export function createHeartbeatRunState(db: Db) {
       .then((rows) => rows[0] ?? null);
   }
 
-  async function getRuntimeState(agentId: string, client: Pick<Db, "select"> = db) {
-    return client
+  async function getRunWorkspaceAccess(runId: string) {
+    return db.select({
+      ...heartbeatRunReadAccessColumns,
+      executionWorkspaceId: sql<unknown>`${heartbeatRuns.contextSnapshot}->'executionWorkspaceId'`,
+    }).from(heartbeatRuns).where(eq(heartbeatRuns.id, runId)).then(rows => rows[0] ?? null);
+  }
+
+  async function getRuntimeState(agentId: string, reader: Pick<Db, "select"> = db) {
+    return reader
       .select()
       .from(agentRuntimeState)
       .where(eq(agentRuntimeState.agentId, agentId))
@@ -1164,9 +1292,9 @@ export function createHeartbeatRunState(db: Db) {
     agentId: string,
     adapterType: string,
     taskKey: string,
-    client: Pick<Db, "select"> = db,
+    reader: Pick<Db, "select"> = db,
   ) {
-    return client
+    return reader
       .select()
       .from(agentTaskSessions)
       .where(
@@ -1375,7 +1503,7 @@ export function createHeartbeatRunState(db: Db) {
   async function resolveSessionBeforeForWakeup(
     agent: typeof agents.$inferSelect,
     taskKey: string | null,
-    client: Pick<Db, "select"> = db,
+    reader: Pick<Db, "select"> = db,
   ) {
     if (taskKey) {
       const codec = getAdapterSessionCodec(agent.adapterType);
@@ -1384,7 +1512,7 @@ export function createHeartbeatRunState(db: Db) {
         agent.id,
         agent.adapterType,
         taskKey,
-        client,
+        reader,
       );
       const parsedParams = normalizeSessionParams(
         codec.deserialize(existingTaskSession?.sessionParamsJson ?? null),
@@ -1396,7 +1524,7 @@ export function createHeartbeatRunState(db: Db) {
       );
     }
 
-    const runtimeForRun = await getRuntimeState(agent.id, client);
+    const runtimeForRun = await getRuntimeState(agent.id, reader);
     return runtimeForRun?.sessionId ?? null;
   }
 
@@ -1471,6 +1599,7 @@ export function createHeartbeatRunState(db: Db) {
       )
       .then((rows) => rows[0] ?? null);
     if (!resumeRun) return null;
+    if (parseObject(resumeRun.resultJson)[RUN_CONTENT_DELETED_MARKER]) return null;
 
     const resumeContext = parseObject(resumeRun.contextSnapshot);
     const resumeIssueId = boundRunIssueId(resumeRun);
@@ -1529,6 +1658,10 @@ export function createHeartbeatRunState(db: Db) {
         if (run?.status === "cancelled" || run?.contextSnapshot?.conversationSessionGeneration !== issue.conversationSessionGeneration) return null;
       }
     const existing = await tx.select().from(agentTaskSessions).where(and(eq(agentTaskSessions.companyId, input.companyId), eq(agentTaskSessions.agentId, input.agentId), eq(agentTaskSessions.adapterType, input.adapterType), eq(agentTaskSessions.taskKey, input.taskKey))).then((rows) => rows[0] ?? null);
+    // Only `agentSessions.create` opens a plugin session row, and
+    // `agentSessions.close` deletes it. A run that finalizes after the plugin
+    // closed its session must not re-create the row.
+    if (!existing && PLUGIN_SESSION_TASK_KEY.test(input.taskKey)) return null;
     if (existing) {
       return tx
         .update(agentTaskSessions)
@@ -1613,6 +1746,9 @@ export function createHeartbeatRunState(db: Db) {
           if (run?.status === "cancelled" || run?.contextSnapshot?.conversationSessionGeneration !== issue.conversationSessionGeneration) return 0;
         }
       }
+      const goals = await tx.select({ id: agentTaskSessions.id }).from(agentTaskSessions)
+        .where(and(...conditions, sql`${agentTaskSessions.goalStatus} is not null`, sql`${agentTaskSessions.goalStatus} <> 'complete'`)).limit(1);
+      if (goals.length) await notifyExternalConversationSettlement(tx, { companyId });
       return tx.delete(agentTaskSessions).where(and(...conditions)).returning().then((rows) => rows.length);
     });
   }
@@ -1647,6 +1783,9 @@ export function createHeartbeatRunState(db: Db) {
     getAgent,
     resolveSessionBeforeForWakeup,
     getRun,
+    getRunCleanupState,
+    getRunExecutionWait,
+    getRunWorkspaceSettlement,
     ensureRuntimeState,
     getTaskSession,
     getLatestAgentConfigRevision,
@@ -1656,52 +1795,119 @@ export function createHeartbeatRunState(db: Db) {
     clearTaskSessions,
     resolveExplicitResumeSessionOverride,
     hasResolvablePriorSessionWorkspaceForWake,
+    getRunStatus,
+    getRunReadAccess,
     getRunLogAccess,
+    getRunWorkspaceAccess,
 
     listRuns: async (
       companyId: string,
       agentId?: string,
       limit?: number,
-      options: { summary?: boolean } = {},
+      options: { summary?: boolean; offset?: number; latestFailuresOnly?: boolean } = {},
     ) => {
       const safeForLegacyEncoding = await hasUnsafeTextProjectionDatabase();
       const summary = options.summary === true;
-      const rows = await retryIdempotentDatabaseOperation(async () => {
-        const query = db
-          .select(
-            summary
-              ? {
-                  ...heartbeatRunSummaryListColumns,
-                  ...heartbeatRunListContextColumns,
-                }
-              : safeForLegacyEncoding
-                ? {
-                    ...heartbeatRunListColumns,
-                    error: sql<string | null>`NULL`.as("error"),
-                    ...heartbeatRunListContextColumns,
-                  }
-                : {
-                    ...heartbeatRunListColumns,
-                    ...heartbeatRunListContextColumns,
-                    ...heartbeatRunListResultColumns,
-                  },
+      const latestFailuresOnly = options.latestFailuresOnly === true;
+      const offset =
+        typeof options.offset === "number" &&
+        Number.isFinite(options.offset) &&
+        options.offset > 0
+          ? Math.floor(options.offset)
+          : 0;
+      const boundedLimit = Number.isFinite(limit)
+        ? Math.max(1, Math.min(HEARTBEAT_RUN_LIST_MAX_LIMIT, Math.trunc(limit!)))
+        : HEARTBEAT_RUN_LIST_DEFAULT_LIMIT;
+      const scopeWhere = agentId
+        ? and(
+            eq(heartbeatRuns.companyId, companyId),
+            eq(heartbeatRuns.agentId, agentId),
           )
+        : eq(heartbeatRuns.companyId, companyId);
+      const selectColumns = summary
+        ? {
+            ...heartbeatRunSummaryListColumns,
+            ...heartbeatRunListContextColumns,
+          }
+        : safeForLegacyEncoding
+          ? {
+              ...heartbeatRunListColumns,
+              error: sql<string | null>`NULL`.as("error"),
+              ...heartbeatRunListContextColumns,
+            }
+          : {
+              ...heartbeatRunListColumns,
+              ...heartbeatRunListContextColumns,
+              ...heartbeatRunListResultColumns,
+            };
+      const rows = await retryIdempotentDatabaseOperation(async () => {
+        if (latestFailuresOnly) {
+          // Window the latest `boundedLimit` runs using a deterministic total order
+          // (`created_at DESC, id DESC`) over narrow scalar columns so TOASTed JSONB
+          // blobs are detoasted only for the winning failed/timed-out runs.
+          const boundedQuery = db
+            .select({
+              id: heartbeatRuns.id,
+              agentId: heartbeatRuns.agentId,
+              status: heartbeatRuns.status,
+              createdAt: heartbeatRuns.createdAt,
+            })
+            .from(heartbeatRuns)
+            .where(scopeWhere)
+            .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id))
+            .limit(boundedLimit);
+          const bounded = (offset ? boundedQuery.offset(offset) : boundedQuery).as("bounded_runs");
+          const rankedRuns = db
+            .select({
+              id: bounded.id,
+              status: bounded.status,
+              agentRank: sql<number>`row_number() over (partition by ${bounded.agentId} order by ${bounded.createdAt} desc, ${bounded.id} desc)`.as("agent_rank"),
+            })
+            .from(bounded)
+            .as("ranked_runs");
+          const latestFailures = db.$with("latest_failures").as(
+            db
+              .select({
+                id: rankedRuns.id,
+              })
+              .from(rankedRuns)
+              .where(
+                and(
+                  sql`${rankedRuns.agentRank} = 1`,
+                  sql`${rankedRuns.status} in ('failed', 'timed_out')`,
+                ),
+              ),
+          );
+          return await db
+            .with(latestFailures)
+            .select(selectColumns)
+            .from(latestFailures)
+            .innerJoin(
+              heartbeatRuns,
+              and(
+                eq(heartbeatRuns.companyId, companyId),
+                eq(heartbeatRuns.id, latestFailures.id),
+              ),
+            )
+            .leftJoin(heartbeatRunListContextRecord, sql`true`)
+            .leftJoin(heartbeatRunListUsageRecord, sql`true`)
+            .leftJoin(heartbeatRunListCostRecord, sql`true`)
+            .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id));
+        }
+
+        const query = db
+          .select(selectColumns)
           .from(heartbeatRuns)
           .leftJoin(heartbeatRunListContextRecord, sql`true`)
-          .where(
-            agentId
-              ? and(
-                  eq(heartbeatRuns.companyId, companyId),
-                  eq(heartbeatRuns.agentId, agentId),
-                )
-              : eq(heartbeatRuns.companyId, companyId),
-          )
-          .orderBy(desc(heartbeatRuns.createdAt));
+          .leftJoin(heartbeatRunListUsageRecord, sql`true`)
+          .leftJoin(heartbeatRunListCostRecord, sql`true`)
+          .where(scopeWhere)
+          // The id tiebreak keeps page boundaries stable when runs share a
+          // createdAt timestamp, so offset paging cannot repeat or skip rows.
+          .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id));
 
-        const boundedLimit = Number.isFinite(limit)
-          ? Math.max(1, Math.min(HEARTBEAT_RUN_LIST_MAX_LIMIT, Math.trunc(limit!)))
-          : HEARTBEAT_RUN_LIST_DEFAULT_LIMIT;
-        return await query.limit(boundedLimit);
+        const limited = query.limit(boundedLimit);
+        return offset ? await limited.offset(offset) : await limited;
       });
       return rows.map((row) => {
         const {
@@ -1713,6 +1919,7 @@ export function createHeartbeatRunState(db: Db) {
           contextWakeReason,
           contextWakeSource,
           contextWakeTriggerDetail,
+          contextTriggeredByRoutine,
           resultSummary,
           resultResult,
           resultMessage,
@@ -1733,6 +1940,9 @@ export function createHeartbeatRunState(db: Db) {
 
         return {
           ...rest,
+          ...(contextTriggeredByRoutine ? { triggeredByRoutine: true as const } : {}),
+          // Saved runs from earlier releases may promise a storage retry no wait owns.
+          ...("error" in rest ? { error: presentStorageFailureMessage(rest) ?? null } : {}),
           contextSnapshot: summarizeHeartbeatRunContextSnapshot({
             issueId: contextIssueId,
             taskId: contextTaskId,
@@ -1778,6 +1988,7 @@ export function createHeartbeatRunState(db: Db) {
         .then((rows) => rows[0] ?? null);
       return {
         ...ensured,
+        ...await readRuntimeAccountingTotals(db, agent.companyId, agentId),
         sessionDisplayId:
           latestTaskSession?.sessionDisplayId ?? ensured.sessionId,
         sessionParamsJson: latestTaskSession?.sessionParamsJson ?? null,
@@ -1809,7 +2020,7 @@ export function createHeartbeatRunState(db: Db) {
     ) => {
       const agent = await getAgent(agentId);
       if (!agent) throw notFound("Agent not found");
-      await ensureRuntimeState(agent);
+      const runtimeBefore = await ensureRuntimeState(agent);
       const taskKey = readNonEmptyString(opts?.taskKey);
       const clearedTaskSessions = await clearTaskSessions(
         agent.companyId,
@@ -1833,7 +2044,8 @@ export function createHeartbeatRunState(db: Db) {
         updatedAt: new Date(),
       };
       if (!taskKey) {
-        runtimePatch.stateJson = {};
+        // Provider rate limits describe the account, not the session.
+        runtimePatch.stateJson = preservedAccountRuntimeState(runtimeBefore.stateJson);
       }
 
       const updated = await db
@@ -1852,14 +2064,15 @@ export function createHeartbeatRunState(db: Db) {
       };
     },
 
-    listEvents: (runId: string, afterSeq = 0, limit = 200) =>
+    listEvents: (runId: string, afterSeq = 0, limit = 200, conversationOnly = false) =>
       db
-        .select()
+        .select(conversationOnly ? conversationEventColumns(runId) : getTableColumns(heartbeatRunEvents))
         .from(heartbeatRunEvents)
         .where(
           and(
             eq(heartbeatRunEvents.runId, runId),
             gt(heartbeatRunEvents.seq, afterSeq),
+            conversationOnly ? conversationEventCondition(runId) : undefined,
           ),
         )
         .orderBy(asc(heartbeatRunEvents.seq))
@@ -1893,6 +2106,19 @@ export function createHeartbeatRunState(db: Db) {
       return run ?? null;
     },
 
+    getRunIssueControl: async (runId: string) => {
+      const [run] = await db.select(heartbeatRunIssueControlColumns).from(heartbeatRuns)
+        .where(eq(heartbeatRuns.id, runId)).limit(1);
+      return run ?? null;
+    },
+
+    getActiveRunIssueControlForAgent: async (agentId: string) => {
+      const [run] = await db.select(heartbeatRunIssueControlColumns).from(heartbeatRuns)
+        .where(and(eq(heartbeatRuns.agentId, agentId), eq(heartbeatRuns.status, "running")))
+        .orderBy(desc(heartbeatRuns.startedAt)).limit(1);
+      return run ?? null;
+    },
+
     getActiveRunForAgent: async (agentId: string) => {
       const [run] = await db
         .select()
@@ -1905,6 +2131,18 @@ export function createHeartbeatRunState(db: Db) {
         )
         .orderBy(desc(heartbeatRuns.startedAt))
         .limit(1);
+      return run ?? null;
+    },
+
+    getQueuedAssignmentRunForIssue: async (input: { companyId: string; agentId: string; issueId: string }) => {
+      const [run] = await db.select().from(heartbeatRuns).where(and(
+        eq(heartbeatRuns.companyId, input.companyId),
+        eq(heartbeatRuns.agentId, input.agentId),
+        eq(heartbeatRuns.status, "queued"),
+        isNull(heartbeatRuns.startedAt),
+        sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${input.issueId}`,
+        sql`${heartbeatRuns.contextSnapshot}->>'wakeReason' = 'issue_assigned'`,
+      )).orderBy(asc(heartbeatRuns.createdAt)).limit(1);
       return run ?? null;
     },
 

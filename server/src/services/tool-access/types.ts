@@ -1,6 +1,9 @@
+import type { ConnectionManagementContext } from "../connection-management.js";
 import type { Db } from "@paperclipai/db";
 
 export type ActorInfo = {
+  managementContext?: ConnectionManagementContext;
+  responsibleUserId?: string | null;
   /** Server-selected grant. The caller must check its audience before health testing. */
   credentialGrantId?: string;
   actorType?: "agent" | "user" | "system" | "plugin";
@@ -15,6 +18,7 @@ export type ActorInfo = {
     | "mcp_oauth"
     | "cloud_tenant";
 };
+
 
 export type DbTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
 

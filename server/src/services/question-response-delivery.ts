@@ -1,4 +1,5 @@
 import { releaseQuestionResponseForRetry } from "./question-response-retry.js";
+import { notifyChatRunMilestones } from "./chat-run-milestone-notifications.js";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
@@ -33,10 +34,25 @@ export {
   formatQuestionResponseSteeringMessage,
   type QuestionResponseDeliveryEnvelope,
 } from "./question-response-delivery-envelope.js";
+import { DELIVERY_QUEUES } from "./delivery-work-notifications.js";
+import type { createDeliveryWorkCoordinator } from "./delivery-work-coordinator.js";
 
 const DELIVERY_CLAIM_STALE_MS = 30_000;
 const DELIVERY_CLAIM_REFRESH_MS = 10_000;
 const MAX_DELIVERY_ATTEMPTS = 5;
+
+/** A non-owning controller can release a claim just after the owner observes
+ * it. Retry that durable obligation promptly during handoff. hasPending keeps
+ * the worker quiet once all answers settle; retained history is not work. */
+export function registerQuestionResponseDeliveryWork(
+  coordinator: ReturnType<typeof createDeliveryWorkCoordinator>,
+  service: Pick<ReturnType<typeof questionResponseDeliveryService>, "sweepPending" | "hasPending">,
+  retryMs = 1_000,
+) {
+  return coordinator.register(DELIVERY_QUEUES.question, {
+    retryMs, run: () => service.sweepPending(), hasPending: () => service.hasPending(),
+  });
+}
 const QUESTION_RESPONSE_WAKE_IDEMPOTENCY_CONSTRAINT =
   "agent_wakeup_requests_question_response_delivery_idempotency_uq";
 
@@ -180,6 +196,9 @@ export function questionResponseDeliveryService(
         current.lastAttemptAt.getTime() > claimAt.getTime() - claimStaleMs
       )
         return null;
+      if (current.status !== "delivering") {
+        await notifyChatRunMilestones(tx, { companyId: current.companyId, issueId: current.issueId });
+      }
       return tx
         .update(issueQuestionResponseDeliveries)
         .set({
@@ -230,6 +249,7 @@ export function questionResponseDeliveryService(
   }): Promise<QuestionResponseDeliveryOutcome> {
     const at = now();
     const updated = await db.transaction(async (tx) => {
+      await notifyChatRunMilestones(tx, { companyId: input.delivery.companyId, issueId: input.delivery.issueId });
       const row = await tx
         .update(issueQuestionResponseDeliveries)
         .set({
@@ -308,8 +328,19 @@ export function questionResponseDeliveryService(
     };
   }
 
-  function releaseForRetry(delivery: DeliveryRow, errorCode: string, options = { bounded: true }) {
-    return releaseQuestionResponseForRetry(db, delivery, errorCode, options, now(), MAX_DELIVERY_ATTEMPTS);
+  async function releaseForRetry(
+    delivery: DeliveryRow,
+    errorCode: string,
+    options: { bounded: boolean } = { bounded: true },
+  ) {
+    const exhausted = await releaseQuestionResponseForRetry(
+      db, delivery, errorCode, options, now(), MAX_DELIVERY_ATTEMPTS,
+    );
+    if (!exhausted) {
+      await notifyChatRunMilestones(db, { companyId: delivery.companyId, issueId: delivery.issueId });
+    }
+    return exhausted;
+  }
   }
 
   async function withClaimLease<T>(
@@ -862,6 +893,7 @@ export function questionResponseDeliveryService(
                   interactionId: interaction.id,
                   interactionKind: interaction.kind,
                   interactionStatus: interaction.status,
+                  mutation: "interaction",
                   sourceCommentId: continuationSourceCommentId,
                   sourceRunId: interaction.sourceRunId,
                   externalChatContinuation: externalChatBoundary,
