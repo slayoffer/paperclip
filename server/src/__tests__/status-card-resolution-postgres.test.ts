@@ -5,7 +5,7 @@ import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { agents, companies, createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS,
   issues, issueThreadInteractions, statusCards } from "@paperclipai/db";
-import { defaultStatusCardRefreshPolicy } from "@paperclipai/shared";
+import { companySearchQuerySchema, defaultStatusCardRefreshPolicy } from "@paperclipai/shared";
 import { statusCardRoutes } from "../routes/status-cards.js";
 import { errorHandler } from "../middleware/index.js";
 import { withBuiltInAgentMarker } from "../lib/built-in-agent-metadata.js";
@@ -37,7 +37,7 @@ describe("status-card cancellation attribution", () => {
     const card = await service.create(companyId, { interestPrompt: "Launch tasks", titlePinned: false,
       refreshPolicy: defaultStatusCardRefreshPolicy }, actor);
     await db.update(statusCards).set({ state: "active", queries: [
-      { scope: "issues", status: ["blocked"], updatedWithin: "7d", sort: "updated", limit: 20, offset: 0 },
+      companySearchQuerySchema.parse({ scope: "issues", status: ["blocked"], updatedWithin: "7d", sort: "updated", limit: 20, offset: 0 }),
     ] }).where(eq(statusCards.id, card.id));
     async function pending(issueId: string) {
       const [row] = await db.insert(issueThreadInteractions).values({ companyId, issueId,

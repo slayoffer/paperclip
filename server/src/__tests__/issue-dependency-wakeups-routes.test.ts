@@ -67,7 +67,6 @@ vi.mock("../services/index.js", () => ({
     getActiveRunForAgent: vi.fn(async () => null),
     reportRunActivity: vi.fn(async () => undefined),
     getRun: vi.fn(async () => null),
-    getActiveRunForAgent: vi.fn(async () => null),
     cancelRun: vi.fn(async () => null),
   }),
   getIssueContinuationSummaryDocument: vi.fn(async () => null),

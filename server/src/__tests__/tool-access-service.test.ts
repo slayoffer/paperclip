@@ -11160,7 +11160,7 @@ describeEmbeddedPostgres("tool access service", () => {
       state: state.state,
       code: "user-authorization-code",
       redirectUri: "https://paperclip.example/api/tools/oauth/callback",
-      actor: { actorType: "user", actorId: "user-for-run", via: { resolvedVia: "user_session", resolvedViaKeyId: null } },
+      actor: { actorType: "user", actorId: "user-for-run" },
     });
 
     const [grant] = await db

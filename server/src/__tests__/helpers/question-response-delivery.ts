@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { agents, companies, createDb, goals, heartbeatRuns, issueComments, issues } from "@paperclipai/db";
+import type { AskUserQuestionsInteraction } from "@paperclipai/shared";
 import { issueThreadInteractionService } from "../../services/issue-thread-interactions.js";
 
 export async function seedQuestionResponseDelivery(
@@ -206,6 +207,6 @@ export async function seedQuestionResponseDelivery(
     sourceRunId,
     sourceCommentId,
     successorRunId,
-    interaction: answered,
+    interaction: answered as AskUserQuestionsInteraction,
   };
 }

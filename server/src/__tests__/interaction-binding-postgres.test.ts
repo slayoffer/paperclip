@@ -87,7 +87,7 @@ describe("binding recovery with PostgreSQL", () => {
     };
     const app = express(); app.use(express.json());
     app.use((req, _res, next) => {
-      req.actor = structuredClone(actor); next();
+      req.actor = structuredClone(actor) as Express.Request["actor"]; next();
     });
     app.use("/api", issueRoutes(db, {} as never, {})); app.use(errorHandler);
     const server = app.listen(0, "127.0.0.1");

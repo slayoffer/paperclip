@@ -38,7 +38,7 @@ const OUTPUT_DIRECTORY = path.join("node_modules", ".cache", "paperclip-typechec
 // One program over this tree peaks at 3.9 GiB on one thread. Three peak at 2.5 GiB.
 const TEST_TREE_SHARDS = 3;
 
-export const isTestFile = (file) => /\.test\.tsx?$/.test(file) || file.split("/").includes("__tests__");
+export const isTestFile = (file) => /\.test\.tsx?$/.test(file) || /\.test-(?:fixture|support|worker)\.tsx?$/.test(file) || file.split("/").includes("__tests__");
 // tsconfig.json excludes this tree, so the test-tree layers check it.
 const isTestTreeFile = (file) => file.startsWith("src/__tests__/");
 // Test layers emit nothing, so other projects cannot read them as declarations.
