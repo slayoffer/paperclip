@@ -11,7 +11,7 @@ import { encodeRelayedOAuthCodeVerifier } from "./relay-state.js";
 import { connectionMethodForConnection } from "../connection-methods.js";
 import { GOOGLE_SIGN_IN_CLOUD_ONLY_MESSAGE, googleWorkspaceDraftRequestedScopes, googleWorkspaceSelectedScopes, type GoogleWorkspaceServiceSelection, isGoogleWorkspaceScopeGrant, isGoogleWorkspaceUnifiedSlug } from "@paperclipai/shared";
 import { paperclipGoogleSignInAvailable } from "../../google-sign-in-availability.js";
-import { and, eq, lt } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { companies, agents, connectionGrants, interactionResolutionOutbox, issueThreadInteractions, toolConnectionInstalls, toolConnections, toolOauthStates } from "@paperclipai/db";
 import type { ConnectionGrantKind, ToolOAuthStartResult } from "@paperclipai/shared";
@@ -746,22 +746,26 @@ export function createOAuthAuthorizationStart(db: Db, dependencies: Dependencies
         const [existingInteraction] = await tx
           .select()
           .from(issueThreadInteractions)
-          .where(
-            and(
-              eq(issueThreadInteractions.companyId, companyId),
-              eq(issueThreadInteractions.issueId, issueId),
-              eq(issueThreadInteractions.idempotencyKey, idempotencyKey),
-            ),
-          )
-          .limit(1);
+          .where(and(
+            eq(issueThreadInteractions.companyId, companyId),
+            eq(issueThreadInteractions.issueId, issueId),
+            eq(issueThreadInteractions.idempotencyKey, idempotencyKey),
+          ))
+          .limit(1)
+          .for("update");
         const existingHasAnswer = existingInteraction ? (
           existingInteraction.resolutionRequest !== null ||
+          existingInteraction.resolvedAt !== null ||
+          existingInteraction.result !== null ||
+          existingInteraction.resolvedByUserId !== null ||
+          existingInteraction.resolvedByAgentId !== null ||
           (await tx.select({ interactionId: interactionResolutionOutbox.interactionId })
             .from(interactionResolutionOutbox)
             .where(eq(interactionResolutionOutbox.interactionId, existingInteraction.id))
             .limit(1)).length > 0
         ) : false;
         const canReopen = Boolean(existingInteraction && !existingHasAnswer &&
+          existingInteraction.resolvedAt === null &&
           (existingInteraction.status === "pending" || existingInteraction.status === "accepted"));
         const [interaction] = canReopen
           ? await tx
@@ -776,9 +780,21 @@ export function createOAuthAuthorizationStart(db: Db, dependencies: Dependencies
                 payload,
                 result: null,
                 resolvedAt: null,
+                resolvedByUserId: null,
+                resolvedByAgentId: null,
+                resolvedByRunId: null,
+                resolvedVia: null,
+                resolvedViaKeyId: null,
                 updatedAt: new Date(),
               })
-              .where(eq(issueThreadInteractions.id, existingInteraction!.id))
+              .where(and(
+                eq(issueThreadInteractions.id, existingInteraction!.id),
+                eq(issueThreadInteractions.companyId, companyId),
+                eq(issueThreadInteractions.issueId, issueId),
+                eq(issueThreadInteractions.idempotencyKey, idempotencyKey),
+                isNull(issueThreadInteractions.resolvedAt),
+                inArray(issueThreadInteractions.status, ["pending", "accepted"]),
+              ))
               .returning()
           : [await requestConnectionAuthorizationCard(tx, {
               companyId,

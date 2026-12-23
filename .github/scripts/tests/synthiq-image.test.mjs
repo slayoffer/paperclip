@@ -284,9 +284,13 @@ test("publication has its own complete retry budget and no build command", () =>
 
 test("provider pack permissions change before the final image copy", () => {
   const dockerfile = readFileSync(new URL("../../../Dockerfile", import.meta.url), "utf8");
-  const pack = dockerfile.split("FROM build AS runner-provider-pack")[1].split("FROM base AS production")[0];
+  const pack = dockerfile.split("FROM base AS runner-provider-pack")[1].split("FROM base AS production")[0];
   const production = dockerfile.split("FROM base AS production")[1].split("FROM build AS cloud-plugins")[0];
-  assert.match(pack, /build-provider-pack\.mjs.*[\s\S]*chmod -R a\+rX \/provider-pack/);
+  const buildProviderPackIndex = dockerfile.indexOf("build-provider-pack.mjs");
+  const permissionsIndex = dockerfile.indexOf("chmod -R a+rX /provider-pack", buildProviderPackIndex);
+  const productionIndex = dockerfile.indexOf("FROM base AS production");
+  assert.ok(buildProviderPackIndex >= 0 && permissionsIndex > buildProviderPackIndex && permissionsIndex < productionIndex);
+  assert.match(pack, /chmod -R a\+rX \/provider-pack/);
   assert.doesNotMatch(production, /chmod -R.*provider-pack/);
   assert.match(production, /gosu 65534:65534 node/);
 });

@@ -241,4 +241,23 @@ describeEmbeddedPostgres("applyPendingMigrations", () => {
     },
     20_000,
   );
+
+  it("recognizes a legacy fork migration hash after the renumbering", async () => {
+    const connectionString = await createTempDatabase();
+    const currentHash = await migrationHash("0534_simple_sleeper.sql");
+    const legacyHash = "8cacbe6e521d03570fa18a9e94946d83175ac3203196f200f59860a9bf79acd2";
+    const sql = postgres(connectionString, { max: 1, onnotice: () => {} });
+    try {
+      const updated = await sql.unsafe(
+        `UPDATE "drizzle"."__drizzle_migrations" SET hash = '${legacyHash}' WHERE hash = '${currentHash}' RETURNING id`,
+      );
+      expect(updated).toHaveLength(1);
+    } finally {
+      await sql.end();
+    }
+
+    await expect(inspectMigrations(connectionString)).resolves.toMatchObject({
+      status: "upToDate",
+    });
+  }, 20_000);
 });

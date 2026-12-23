@@ -53,6 +53,7 @@ function gitCacheExpirationRemovedWorkspace(workspace: Parameters<typeof readGit
 
 export async function resolveSshAuthenticationBeforeRouting(input: {
   agentDefaultEnvironmentId: string | null;
+  taskEnvironmentId?: string | null;
   lowTrustIssueEnvironmentId: string | null;
   environmentsSvc: Pick<ReturnType<typeof environmentService>, "getById">;
   instanceSettings: { get(): Promise<{
@@ -62,7 +63,7 @@ export async function resolveSshAuthenticationBeforeRouting(input: {
 }): Promise<"host" | "managed" | null> {
   const settings = await input.instanceSettings.get();
   if (isExecutionForcedToKubernetes({ executionMode: settings.general.executionMode })) return null;
-  const id = input.lowTrustIssueEnvironmentId ?? input.agentDefaultEnvironmentId ?? settings.defaultEnvironmentId;
+  const id = input.taskEnvironmentId ?? input.lowTrustIssueEnvironmentId ?? input.agentDefaultEnvironmentId ?? settings.defaultEnvironmentId;
   if (!id) return null;
   const environment = await input.environmentsSvc.getById(id);
   return environment?.driver === "ssh" ? environment.config.useHostAuth === false ? "managed" : "host" : null;

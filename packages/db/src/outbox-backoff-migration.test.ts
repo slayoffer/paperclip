@@ -12,7 +12,7 @@ afterEach(async () => { while (cleanups.length) await cleanups.pop()?.(); });
     cleanups.push(database.cleanup);
     const sql = postgres(database.connectionString, { max: 1, onnotice: () => {} });
     cleanups.push(async () => sql.end());
-    const migration = await readFile(new URL("./migrations/0382_last_meteorite.sql", import.meta.url), "utf8");
+    const migration = await readFile(new URL("./migrations/0540_last_meteorite.sql", import.meta.url), "utf8");
     const statements = migration.split("--> statement-breakpoint").map((s) => s.trim()).filter(Boolean);
     // Simulate the pre-migration shape and a saved row before applying the additions.
     await sql`CREATE TEMP TABLE interaction_resolution_outbox (interaction_id text)`;

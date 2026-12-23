@@ -56,6 +56,19 @@ describe("SSH authentication before account routing", () => {
     if (value.expectedId) expect(getById).toHaveBeenCalledExactlyOnceWith(value.expectedId);
     else expect(getById).not.toHaveBeenCalled();
   });
+
+  it("uses a task environment before the agent default environment", async () => {
+    const get = vi.fn(async () => ({ defaultEnvironmentId: "instance", general: { executionMode: "any" as const } }));
+    const getById = vi.fn(async (id: string) => ({ id, driver: "ssh", config: { useHostAuth: id !== "task-managed" } } as unknown as Environment));
+    expect(await resolveSshAuthenticationBeforeRouting({
+      agentDefaultEnvironmentId: "agent-host",
+      taskEnvironmentId: "task-managed",
+      lowTrustIssueEnvironmentId: null,
+      instanceSettings: { get },
+      environmentsSvc: { getById },
+    })).toBe("managed");
+    expect(getById).toHaveBeenCalledExactlyOnceWith("task-managed");
+  });
 });
 
 describe("Runner home mode during recovery preparation", () => {
@@ -606,7 +619,8 @@ describePostgres("heartbeat execution configuration through adapter dispatch", (
     const workspaceId = run.id;
     const [workspace] = await db.insert(executionWorkspaces).values({ id: workspaceId, companyId: f.companyId,
       projectId: issue.projectId, sourceIssueId: issue.id, name: "Shared task workspace", mode: "shared_workspace",
-      strategyType: "project_primary", providerType: "adapter_managed", cwd: `/workspaces/${workspaceId}` }).returning();
+      strategyType: "project_primary", providerType: "adapter_managed", cwd: `/workspaces/${workspaceId}`,
+      metadata: { config: { environmentId: environment.id } } }).returning();
     const issueSettings = { mode: "shared_workspace" as const };
     const sourceConfig = (current: Record<string, unknown>) => buildExecutionWorkspaceAdapterConfig({ agentConfig: current,
       projectPolicy: null, issueSettings, mode: "shared_workspace", legacyUseProjectWorkspace: null });

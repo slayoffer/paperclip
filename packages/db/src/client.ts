@@ -19,6 +19,21 @@ const PROJECT_ENVIRONMENT_OVERLAP = {
   repairSha256: "50ce0eb2567570b098bea1de92fe6a220d139e4ba83438195fbbad1be51e31a1",
 } as const;
 
+// The fork line renumbered its 0375..0383 migrations to 0533..0541 after the
+// v2026.1221.0 merge. Existing fork databases recorded the old file hashes;
+// keep each old hash mapped to its renamed migration so those rows stay applied.
+const RENAMED_MIGRATION_LEGACY_HASHES: Record<string, readonly string[]> = {
+  "0533_exotic_magus.sql": ["8034a34be544d3bb5f85d2d3838c740974fab42624e7c53892d83cca38929e27"],
+  "0534_simple_sleeper.sql": ["8cacbe6e521d03570fa18a9e94946d83175ac3203196f200f59860a9bf79acd2"],
+  "0535_strange_romulus.sql": ["d38ef04c1dbc7abb5891e4316d87e43c02b7c26fccff2b897007213b250ac8a8"],
+  "0536_wide_sersi.sql": ["bc64445b9c74c501d80512ab1085b2b45d6c4f86c645b0b4cbeeac2a3acd0307"],
+  "0537_panoramic_blink.sql": ["c0bddbea7380491eb5a2ed21af120f177ff83f154c9e56ae52b7a9189069a6df"],
+  "0538_shocking_ultron.sql": ["c0c2ecae6d30c3422da8bc8db6fcf1c59014468d33d5d6648f862e26f1490365"],
+  "0539_curly_squirrel_girl.sql": ["8423acdcfee58c2eca3b48142a82a7a8fd7985453b6e34e0795c58b9a5379a5e"],
+  "0540_last_meteorite.sql": ["35f72df76ce8ff47c0abef040cb4436bd5ea25e167be100707c98afbbf6409ef"],
+  "0541_hot_enchantress.sql": ["7e1d0898a05d3e33244c0cb4105b77b96c19a450a5a0741b4d37aeb5945fbc12"],
+};
+
 function createUtilitySql(url: string) {
   return postgres(url, { max: 1, onnotice: () => {} });
 }
@@ -1128,6 +1143,9 @@ async function mapHashesToMigrationFiles(migrationFiles: string[]): Promise<Map<
       const content = await readMigrationFileContent(migrationFile);
       const hash = createHash("sha256").update(content).digest("hex");
       mapped.set(hash, migrationFile);
+      for (const legacyHash of RENAMED_MIGRATION_LEGACY_HASHES[migrationFile] ?? []) {
+        mapped.set(legacyHash, migrationFile);
+      }
       if (migrationFile === "0355_agent_tool_definition_hooks.sql") {
         mapped.set("7ac76adac0220da522c78e51da20490aeb0f90512b4370a05af9f8dd0f75eda6", migrationFile);
       }

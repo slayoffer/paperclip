@@ -11269,6 +11269,15 @@ describeEmbeddedPostgres("tool access service", () => {
       .where(eq(toolOauthStates.state, retryState));
     const [pending] = await db.select().from(issueThreadInteractions)
       .where(eq(issueThreadInteractions.id, retryBinding.interactionId!));
+    expect(retryBinding.interactionId).not.toBe(interaction.id);
+    const [completedAuthorization] = await db.select().from(issueThreadInteractions)
+      .where(eq(issueThreadInteractions.id, interaction.id));
+    expect(completedAuthorization).toMatchObject({
+      status: "accepted",
+      result: { version: 1, outcome: "accepted" },
+      resolvedByUserId: "user-for-run",
+    });
+    expect(completedAuthorization!.resolvedAt).not.toBeNull();
     const reopenedStates: string[] = [];
     await assertAuthorizationResolutionHistory(db, pending!, async () => {
       const restarted = await startAuthorization();

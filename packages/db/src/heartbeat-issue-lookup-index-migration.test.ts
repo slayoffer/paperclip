@@ -44,7 +44,7 @@ describePostgres("heartbeat issue lookup indexes", () => {
         (${companyId}, ${agentId}, 'failed', null, jsonb_build_object('issueId', ${issueId}::text)),
         (${companyId}, ${agentId}, 'failed', null, jsonb_build_object('taskId', ${issueId}::text)),
         (${companyId}, ${agentId}, 'failed', ${issueId}, null)`;
-    const migration = await readFile(new URL("./migrations/0381_curly_squirrel_girl.sql", import.meta.url), "utf8");
+    const migration = await readFile(new URL("./migrations/0539_curly_squirrel_girl.sql", import.meta.url), "utf8");
     const statements = migration.split("--> statement-breakpoint").map(value => value.trim()).filter(Boolean);
     // Repeat the real transactional migration to prove restore idempotency.
     for (let attempt = 0; attempt < 2; attempt += 1) {

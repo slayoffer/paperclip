@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { listProjectRepositoryStagingPaths, PROJECT_REPOSITORIES_DIR, resetLocalGitIndexToHead } from "./git-workspace-sync.js";
+import { listProjectRepositoryStagingPaths, PROJECT_REPOSITORIES_DIR } from "./git-workspace-sync.js";
 import type { DirectorySnapshot } from "./workspace-restore-merge.js";
 import { captureDirectorySnapshot, disposeDirectorySnapshot, mergeDirectoryWithBaseline, selectDirectorySnapshot } from "./workspace-restore-merge.js";
 import { scheduleSshWorkspaceOperation, timeWorkspaceStep } from "./workspace-operation-schedule.js";
@@ -260,7 +260,6 @@ async function restoreWorkspaceRootFromSsh(input: {
     const importedRef = restoreGitHistory
       ? `refs/paperclip/ssh-sync/imported/${randomUUID()}`
       : null;
-    let localStagedPatchPath: string | null = null;
     try {
       const importedHead = restoreGitHistory
         ? await exportGitWorkspaceFromSsh({
@@ -272,14 +271,6 @@ async function restoreWorkspaceRootFromSsh(input: {
           onProgress: input.onProgress,
         })
         : null;
-      const localStagedPatch = importedHead
-        ? await runLocalGit(input.localDir, ["diff", "--cached", "--binary", "--no-color"], {
-          timeout: 60_000,
-          maxBuffer: 64 * 1024 * 1024,
-        }).then(result => result.stdout, () => "")
-        : "";
-      localStagedPatchPath = path.join(os.tmpdir(), `paperclip-ssh-staged-${randomUUID()}.patch`);
-      if (localStagedPatch.trim()) await fs.writeFile(localStagedPatchPath, localStagedPatch);
       await syncDirectoryFromSsh({
         spec: input.spec,
         remoteDir,
@@ -304,20 +295,6 @@ async function restoreWorkspaceRootFromSsh(input: {
             });
           }
           : undefined,
-        // integrateImportedGitHead moves the branch with update-ref, which leaves the index
-        // on the old tip. Reset it to HEAD as the sandbox restore does (#8595), then
-        // reapply any local staged changes captured before the restore.
-        afterApply: importedHead
-          ? async () => {
-            await resetLocalGitIndexToHead({ localDir: input.localDir });
-            if (localStagedPatch.trim()) {
-              await runLocalGit(input.localDir, ["apply", "--cached", "--binary", "--whitespace=nowarn", localStagedPatchPath!], {
-                timeout: 60_000,
-                maxBuffer: 1024 * 1024,
-              });
-            }
-          }
-          : undefined,
       });
     } finally {
       if (importedRef) {
@@ -327,7 +304,6 @@ async function restoreWorkspaceRootFromSsh(input: {
         }).catch(() => undefined);
       }
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
-      if (localStagedPatchPath) await fs.rm(localStagedPatchPath, { force: true }).catch(() => undefined);
       if (filteredBaseline || !suppliedBaseline) await disposeDirectorySnapshot(baseline);
     }
     return;
