@@ -18,10 +18,10 @@ test("generated Capability inventory has full source coverage", async () => {
     readRows("eval-traceability.yaml"),
   ]);
 
-  assert.equal(capabilities.length, 167);
+  assert.equal(capabilities.length, 163);
   assert.equal(capabilities.filter(row => row.sourceAnchor.startsWith("skills/paperclip/references/issue-documents.md#")).length, 3);
   assert.equal(tools.length, 42);
-  assert.equal(evals.length, 106);
+  assert.equal(evals.length, 103);
   assert.equal(new Set(evals.map((row) => row.group)).size, 16);
   for (const row of [...capabilities, ...tools, ...evals]) {
     assert.match(row.sourceAnchor, /\S/);
