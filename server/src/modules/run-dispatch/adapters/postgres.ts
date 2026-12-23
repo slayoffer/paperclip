@@ -872,16 +872,6 @@ export function createPostgresRunDispatchAdapter(
         eq(issueTreeHolds.status, "active"))).for("share");
       if (!active) return { applied: false };
     }
-    await notifyExecutionRunWork(tx, { companyId: input.companyId, runId: input.runId });
-    await notifyInstructionCollection(tx, { companyId: input.companyId, runId: input.runId });
-    await notifyExternalAgentSettlement(tx, { companyId: input.companyId, runId: input.runId });
-    await notifyCancelledWorkspacePreservation(tx, { companyId: input.companyId, runId: input.runId });
-    await notifyScheduledRetryCancellation(tx, { companyId: input.companyId, runId: input.runId });
-    await notifyUnsafeWorkspaceExportRecovery(tx, { companyId: input.companyId, issueId: input.issueId ?? undefined });
-    await notifyChatRunMilestones(tx, { companyId: input.companyId, issueId: input.issueId ?? undefined, runId: input.runId });
-    const pauseSuppression = pauseHoldId ? pauseSuppressionResult({
-      holdId: pauseHoldId, rootIssueId: readNonEmptyString(input.details.rootIssueId),
-    }) : null;
     // A budget-blocked retry is recorded with the same admission stop stamp
     // and cancellation reason that the budget resume worker matches.
     const budgetScopeType = readNonEmptyString(input.details.scopeType);
@@ -897,14 +887,27 @@ export function createPostgresRunDispatchAdapter(
     if (budgetStop) {
       // Touch the scope's open incident in the same commit so a concurrent
       // Raise budget and resume conflicts and retries against the stamped run.
-      await tx.update(budgetIncidents).set({ updatedAt: input.now }).where(and(
+      // Without an open incident the budget block may be a charge whose incident
+      // is not recorded yet: leave the retry parked for its next due check.
+      const open = await tx.update(budgetIncidents).set({ updatedAt: input.now }).where(and(
         eq(budgetIncidents.companyId, input.companyId),
         eq(budgetIncidents.scopeType, budgetStop.scopeType),
         eq(budgetIncidents.scopeId, budgetStop.scopeId),
         eq(budgetIncidents.status, "open"),
         budgetStop.policyId ? eq(budgetIncidents.policyId, budgetStop.policyId) : undefined,
-      ));
+      )).returning({ id: budgetIncidents.id });
+      if (open.length === 0) return { applied: false };
     }
+    await notifyExecutionRunWork(tx, { companyId: input.companyId, runId: input.runId });
+    await notifyInstructionCollection(tx, { companyId: input.companyId, runId: input.runId });
+    await notifyExternalAgentSettlement(tx, { companyId: input.companyId, runId: input.runId });
+    await notifyCancelledWorkspacePreservation(tx, { companyId: input.companyId, runId: input.runId });
+    await notifyScheduledRetryCancellation(tx, { companyId: input.companyId, runId: input.runId });
+    await notifyUnsafeWorkspaceExportRecovery(tx, { companyId: input.companyId, issueId: input.issueId ?? undefined });
+    await notifyChatRunMilestones(tx, { companyId: input.companyId, issueId: input.issueId ?? undefined, runId: input.runId });
+    const pauseSuppression = pauseHoldId ? pauseSuppressionResult({
+      holdId: pauseHoldId, rootIssueId: readNonEmptyString(input.details.rootIssueId),
+    }) : null;
     const budgetResultJson = budgetStop
       ? {
           budgetAdmissionStop: budgetStop,

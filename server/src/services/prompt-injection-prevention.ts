@@ -200,7 +200,7 @@ export function promptInjectionPreventionService(db: Db, options: {
     // every streamed run-event append, losing an otherwise valid tool result.
     const admission = await withOperationAccountingTransaction(db, context.companyId, async (tx, publications) => {
       const [company] = await tx.select({ status: companies.status }).from(companies)
-        .where(eq(companies.id, context.companyId)).for("share");
+        .where(eq(companies.id, context.companyId)).for("no key update");
       if (!company || company.status !== "active") return { reason: "budget_blocked" as const };
       if (selected.projectId) {
         const [project] = await tx.select({ id: projects.id }).from(projects).where(and(

@@ -183,7 +183,7 @@ export function CompanyEmergencyStopCard({
               </CardDescription>
             </div>
 
-            {!isStopped && !isOtherNonActive && !confirming && onEmergencyStop && (
+            {!isStopped && !confirming && onEmergencyStop && (
               <Button variant="destructive" size="sm" onClick={() => setConfirming(true)} disabled={isStopping}>
                 <OctagonX className="mr-1.5 h-4 w-4" />
                 Emergency STOP

@@ -695,6 +695,11 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
         .then((rows) => rows[0] ?? null)
       : null;
 
+    if (policy.metric === "attempted_runs") {
+      // Preparation can fail before a reservation, leaving no later accounting
+      // signal; wake the worker so the expired rolling cap can settle itself.
+      await notifyDeliveryWork(db, DELIVERY_QUEUES.budgetEnforcement, policy.companyId);
+    }
     const incident = await db
       .insert(budgetIncidents)
       .values({

@@ -237,7 +237,7 @@ export function decisionModelService(db: Db, options: { provider?: typeof runDec
       // Admission readers share these control fences. A manual pause either
       // precedes this admission or sees its committed invocation when it wins.
       const [company] = await tx.select({ status: companies.status }).from(companies)
-        .where(eq(companies.id, context.companyId)).for("share");
+        .where(eq(companies.id, context.companyId)).for("no key update");
       if (!company || company.status !== "active") return { reason: "budget_blocked" as const };
       if (selected.projectId) {
         const [project] = await tx.select({ id: projects.id }).from(projects).where(and(
@@ -285,7 +285,7 @@ export function decisionModelService(db: Db, options: { provider?: typeof runDec
         projectId: current.projectId, amountCents: unitsToCents(amount), providerStartedAt: invocation.startedAt });
       await queueBudgetEvaluation(tx, { companyId: context.companyId, agentId: current.agentId, projectId: current.projectId });
       return { invocation };
-    });
+    }, { isolationLevel: "read committed" });
     if (admission.reason) return { status: "unavailable", reason: admission.reason };
     const invocation = admission.invocation!;
     let outcome: DecisionProviderOutcome;

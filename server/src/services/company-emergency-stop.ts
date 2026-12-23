@@ -7,9 +7,13 @@ import {
   browserUseSessions,
   companies,
   environmentLeases,
+  decisionInvocations,
+  fastResponseRequests,
   heartbeatRuns,
   issues,
   nativeRunFinalizations,
+  promptInjectionInvocations,
+  responsibilitySummaryInvocations,
   sandboxCreationOperations,
 } from "@paperclipai/db";
 import type { CompanyStatus, CompanyStopStatus, PauseReason } from "@paperclipai/shared";
@@ -178,6 +182,18 @@ export async function getCompanyStopStatus(db: Db, companyId: string): Promise<C
   ).length;
   const terminationReceipts = Number(receiptRow.value ?? 0);
   const activeSandboxCreations = Number(activeCreationRow.value ?? 0);
+  const paidInvocationRows = await Promise.all([
+    db.select({ value: count() }).from(decisionInvocations).where(and(
+      eq(decisionInvocations.companyId, companyId), eq(decisionInvocations.status, "running"))),
+    db.select({ value: count() }).from(promptInjectionInvocations).where(and(
+      eq(promptInjectionInvocations.companyId, companyId), eq(promptInjectionInvocations.status, "running"))),
+    db.select({ value: count() }).from(responsibilitySummaryInvocations).where(and(
+      eq(responsibilitySummaryInvocations.companyId, companyId), eq(responsibilitySummaryInvocations.status, "running"))),
+    db.select({ value: count() }).from(fastResponseRequests).where(and(
+      eq(fastResponseRequests.companyId, companyId), eq(fastResponseRequests.status, "running"))),
+  ]);
+  const activePaidInvocations = paidInvocationRows.reduce(
+    (sum, rows) => sum + Number(rows[0]?.value ?? 0), 0);
   const companyAgents = await db
     .select({ id: agents.id })
     .from(agents)
@@ -206,6 +222,7 @@ export async function getCompanyStopStatus(db: Db, companyId: string): Promise<C
     liveProviderSandboxes === 0 &&
     activeLeaseRows.length === 0 &&
     activeSandboxCreations === 0 &&
+    activePaidInvocations === 0 &&
     stopProofBlocker === null;
 
   return {

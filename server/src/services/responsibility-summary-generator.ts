@@ -204,7 +204,7 @@ export function responsibilitySummaryModelGenerator(db: Db, options: { provider?
       const metadata = aiConnectionMetadataSchema.parse(selected.connection.connection.config.ai);
 
       const admission = await withOperationAccountingTransaction(db, companyId, async (tx): Promise<{ invocation: Invocation } | Unavailable> => {
-        const [company] = await tx.select({ status: companies.status }).from(companies).where(eq(companies.id, companyId)).for("share");
+        const [company] = await tx.select({ status: companies.status }).from(companies).where(eq(companies.id, companyId)).for("no key update");
         if (!company || company.status !== "active") return { status: "unavailable", reason: "budget_blocked" };
         let current: Awaited<ReturnType<typeof resolve>>;
         try {
@@ -262,7 +262,7 @@ export function responsibilitySummaryModelGenerator(db: Db, options: { provider?
         });
         await queueBudgetEvaluation(tx, { companyId, agentId: null, projectId: null });
         return { invocation: invocation! };
-      });
+      }, { isolationLevel: "read committed" });
       if ("status" in admission) return admission;
       const { invocation } = admission;
 

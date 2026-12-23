@@ -368,20 +368,12 @@ describe("company decision service", () => {
     await db.update(heartbeatRuns).set({ responsibleUserId: null }).where(eq(heartbeatRuns.id, runId));
     expect(await f.service.availability(context)).toMatchObject({ available: false, reason: "responsible_user_missing" });
   });
-  it("admits concurrent work without a company writer mutex and records both obligations", async () => {
+  it("serializes concurrent admissions and records both obligations when capacity allows", async () => {
     const f = await fixture();
     await db.insert(budgetPolicies).values({ companyId: f.companyId, scopeType: "company", scopeId: f.companyId,
       windowKind: "calendar_month_utc", amount: 2, reservationCents: "1", notifyEnabled: false });
-    let unlock!: () => void, locked!: (pid: number) => void, finishProviders!: () => void;
-    const lockGate = new Promise<void>(resolve => { unlock = resolve; });
-    const acquired = new Promise<number>(resolve => { locked = resolve; });
+    let finishProviders!: () => void;
     const providerGate = new Promise<void>(resolve => { finishProviders = resolve; });
-    const holding = db.transaction(async tx => {
-      await tx.select().from(companyDecisionModels).where(eq(companyDecisionModels.companyId, f.companyId)).for("no key update");
-      const [row] = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
-      locked(row.pid); await lockGate;
-    });
-    const pid = await acquired;
     let providersEntered = 0, bothEntered!: () => void;
     const bothProvidersEntered = new Promise<void>(resolve => { bothEntered = resolve; });
     f.provider.mockImplementation(async () => {
@@ -390,68 +382,33 @@ describe("company decision service", () => {
     });
     const first = f.service.decide(f.context, DECISION_TEST_REQUEST), second = f.service.decide(f.context, DECISION_TEST_REQUEST);
     try {
-      await vi.waitFor(async () => {
-        const [row] = await db.execute<{ count: number }>(sql`select count(*)::int as count from pg_stat_activity where ${pid} = any(pg_blocking_pids(pid))`);
-        expect(row.count).toBe(2);
-      }, { timeout: 3000 });
-      unlock(); await holding;
       await bothProvidersEntered;
       expect(f.provider).toHaveBeenCalledTimes(2);
       const holds = await db.select().from(budgetReservations).where(eq(budgetReservations.companyId, f.companyId));
       expect(holds).toHaveLength(2);
       expect(holds.every(row => row.state === "held" && row.amountCents === "1.0000000")).toBe(true);
       expect(await f.service.decide(f.context, DECISION_TEST_REQUEST)).toMatchObject({ status: "unavailable", reason: "budget_blocked" });
-    } finally { unlock(); finishProviders(); await holding; await Promise.allSettled([first, second]); }
+    } finally { finishProviders(); await Promise.allSettled([first, second]); }
     expect((await first).status).toBe("succeeded"); expect((await second).status).toBe("succeeded");
     expect(await db.select().from(costEvents).where(eq(costEvents.companyId, f.companyId))).toHaveLength(2);
   });
-  it("keeps an admission's budget observation when another decision reads the same credential mid-admission", async () => {
+  it("serializes concurrent paid admissions so the remaining budget admits only one", async () => {
     const f = await fixture();
     await db.insert(budgetPolicies).values({ companyId: f.companyId, scopeType: "company", scopeId: f.companyId,
       windowKind: "calendar_month_utc", amount: 1, reservationCents: "1", notifyEnabled: false });
-    let unlock!: () => void, locked!: (pid: number) => void, finishProviders!: () => void;
-    const lockGate = new Promise<void>(resolve => { unlock = resolve; });
-    const acquired = new Promise<number>(resolve => { locked = resolve; });
-    const providerGate = new Promise<void>(resolve => { finishProviders = resolve; });
-    const holding = db.transaction(async tx => {
-      await tx.select().from(companyDecisionModels).where(eq(companyDecisionModels.companyId, f.companyId)).for("no key update");
-      const [row] = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
-      locked(row.pid); await lockGate;
-    });
-    const pid = await acquired;
-    const waitingAdmissions = (count: number) => vi.waitFor(async () => {
-      const [row] = await db.execute<{ count: number }>(sql`select count(*)::int as count from pg_stat_activity where ${pid} = any(pg_blocking_pids(pid))`);
-      expect(row.count).toBe(count);
-    }, { timeout: 10_000 });
-    let providersEntered = 0, bothEntered!: () => void;
-    const bothProvidersEntered = new Promise<void>(resolve => { bothEntered = resolve; });
-    f.provider.mockImplementation(async () => {
-      if (++providersEntered === 2) bothEntered();
-      await providerGate; return structuredClone(outcome);
-    });
-    // Order the two admissions so the second one's credential read happens
-    // after the first admission took its budget observation. Reading a
-    // credential must not invalidate that observation.
-    const first = f.service.decide(f.context, DECISION_TEST_REQUEST);
-    let second: ReturnType<typeof f.service.decide> | undefined;
-    try {
-      await waitingAdmissions(1);
-      second = f.service.decide(f.context, DECISION_TEST_REQUEST);
-      await waitingAdmissions(2);
-      // An obligation committed after both observations. An admission that
-      // keeps its observation ignores it; one that restarts is denied by it.
-      await db.insert(budgetReservations).values({ companyId: f.companyId, decisionInvocationId: randomUUID(), amountCents: "1" });
-      unlock(); await holding;
-      // Before the providers finish, a decision settles only if admission denied it.
-      const settledEarly = (name: string, pending: typeof first) => pending.then(result => `${name} settled before its provider call: ${JSON.stringify(result)}`);
-      expect(await Promise.race([bothProvidersEntered.then(() => "both admitted"), settledEarly("first", first), settledEarly("second", second)])).toBe("both admitted");
-      expect(f.provider).toHaveBeenCalledTimes(2);
-      const holds = await db.select().from(budgetReservations).where(and(eq(budgetReservations.companyId, f.companyId), sql`${budgetReservations.decisionInvocationId} in (select id from decision_invocations)`));
-      expect(holds).toHaveLength(2);
-      expect(holds.every(row => row.state === "held" && row.amountCents === "1.0000000")).toBe(true);
-    } finally { unlock(); finishProviders(); await holding; await Promise.allSettled([first, second]); }
-    expect((await first).status).toBe("succeeded"); expect((await second!).status).toBe("succeeded");
-    expect(await db.select().from(costEvents).where(eq(costEvents.companyId, f.companyId))).toHaveLength(2);
+    const results = await Promise.all([
+      f.service.decide(f.context, DECISION_TEST_REQUEST),
+      f.service.decide(f.context, DECISION_TEST_REQUEST),
+    ]);
+    expect(results.map(result => result.status).sort()).toEqual(["succeeded", "unavailable"]);
+    expect(results.find(result => result.status === "unavailable")).toMatchObject({ reason: "budget_blocked" });
+    expect(f.provider).toHaveBeenCalledTimes(1);
+    const holds = await db.select().from(budgetReservations).where(and(
+      eq(budgetReservations.companyId, f.companyId),
+      sql`${budgetReservations.decisionInvocationId} in (select id from decision_invocations)`,
+    ));
+    expect(holds).toHaveLength(1);
+    expect(holds[0]).toMatchObject({ state: "settled", amountCents: "1.0000000" });
   });
   it("denies new work when an already committed reservation consumes the observed budget", async () => {
     const f = await fixture();

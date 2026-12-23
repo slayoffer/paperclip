@@ -1240,7 +1240,7 @@ export function fastResponseService(
         if (request.expiresAt.getTime() <= Date.now() || signal?.aborted)
           return null;
         const [company] = await tx.select({ status: companies.status }).from(companies)
-          .where(eq(companies.id, request.companyId)).for("share");
+          .where(eq(companies.id, request.companyId)).for("no key update");
         if (!company || company.status !== "active") return null;
         if (selected.issue?.projectId) {
           const [project] = await tx.select({ id: projects.id }).from(projects).where(and(
@@ -1373,11 +1373,12 @@ export function fastResponseService(
       };
       admitted =
         selected.mode === "cloud_sponsored"
-          ? await db.transaction((tx) => runAdmission(tx as unknown as Db))
+          ? await db.transaction((tx) => runAdmission(tx as unknown as Db), { isolationLevel: "read committed" })
           : await withOperationAccountingTransaction(
               db,
               request.companyId,
               runAdmission,
+              { isolationLevel: "read committed" },
             );
     } catch {
       /* An optional receipt must never fail the accepted turn. */
