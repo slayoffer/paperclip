@@ -110,9 +110,10 @@ export function remoteExecutionSessionMatches(saved: unknown, current: SshRemote
   if (!currentIdentity) return false;
 
   const parsedSaved = asObject(saved);
+  const useHostAuth = (value: unknown) => typeof value === "boolean" ? value : true;
   return (
     asString(parsedSaved.transport) === currentIdentity.transport &&
-    parsedSaved.useHostAuth === currentIdentity.useHostAuth &&
+    useHostAuth(parsedSaved.useHostAuth) === useHostAuth(currentIdentity.useHostAuth) &&
     asString(parsedSaved.tailscaleIdentity) === asString(currentIdentity.tailscaleIdentity) &&
     asString(parsedSaved.host) === currentIdentity.host &&
     asNumber(parsedSaved.port) === currentIdentity.port &&

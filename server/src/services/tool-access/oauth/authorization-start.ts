@@ -13,7 +13,7 @@ import { GOOGLE_SIGN_IN_CLOUD_ONLY_MESSAGE, googleWorkspaceDraftRequestedScopes,
 import { paperclipGoogleSignInAvailable } from "../../google-sign-in-availability.js";
 import { and, eq, inArray, isNull, lt } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { companies, agents, connectionGrants, interactionResolutionOutbox, issueThreadInteractions, toolConnectionInstalls, toolConnections, toolOauthStates } from "@paperclipai/db";
+import { companies, agents, connectionGrants, interactionResolutionOutbox, issues, issueThreadInteractions, toolConnectionInstalls, toolConnections, toolOauthStates } from "@paperclipai/db";
 import type { ConnectionGrantKind, ToolOAuthStartResult } from "@paperclipai/shared";
 import { getConnectableAppDefinition } from "@paperclipai/shared";
 import { badRequest, conflict, forbidden, notFound, tooManyRequests, unprocessable } from "../../../errors.js";
@@ -743,6 +743,10 @@ export function createOAuthAuthorizationStart(db: Db, dependencies: Dependencies
       const idempotencyKey = `connection-authorization:${connection.id}:${authorizationSubjectUserId}`;
       await db.transaction(async tx => {
         await notifyIssueReviewState(tx, { companyId, issueId });
+        // Match requestConnectionAuthorizationCard's issue-before-interaction lock order.
+        await tx.select({ id: issues.id }).from(issues)
+          .where(and(eq(issues.companyId, companyId), eq(issues.id, issueId)))
+          .for("no key update");
         const [existingInteraction] = await tx
           .select()
           .from(issueThreadInteractions)

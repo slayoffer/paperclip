@@ -583,6 +583,13 @@ export function environmentRunOrchestrator(
       if (!target || target.kind !== "remote" || (target.transport === "sandbox" && (!target.runner || target.runnerTask))) {
         throw new EnvironmentRunError("transport_resolution_failed", "Remote workspace storage requires a remote file transport");
       }
+      const sshWriterRemoteCwd = target.transport === "ssh"
+        ? (typeof lease.metadata?.remoteCwd === "string" && lease.metadata.remoteCwd.trim().length > 0
+            ? lease.metadata.remoteCwd.trim()
+            : typeof target.spec.remoteWorkspacePath === "string" && target.spec.remoteWorkspacePath.trim().length > 0
+              ? target.spec.remoteWorkspacePath.trim()
+              : null)
+        : null;
       const prepared = await prepareRemoteWorkspace({
         db, workspace: persistedExecutionWorkspace, runId: heartbeatRunId, lease, target,
         source: remoteAuthority.source,
@@ -595,6 +602,7 @@ export function environmentRunOrchestrator(
         version: 1, mode: "in_place", authoritativeRoot: prepared.remoteRoot,
         pathAliases: [], outboundRestorePaths: [], provider: lease.provider,
         environmentId: environment.id, leaseId: lease.id, providerLeaseId: lease.providerLeaseId,
+        local: { path: prepared.remoteRoot },
         additional: (remoteAuthority.source.repositories ?? []).filter(repository => repository.readOnly)
           .map(repository => ({ path: remoteWorkspaceRepositoryPath(prepared.remoteRoot, repository),
             projectId: repository.projectId ?? null, projectWorkspaceId: repository.projectWorkspaceId ?? null,
@@ -602,6 +610,9 @@ export function environmentRunOrchestrator(
       };
       const updatedLease = await environmentsSvc.updateLeaseMetadata(lease.id, {
         ...lease.metadata, remoteCwd: prepared.remoteRoot, workspaceRealization,
+        ...(target.transport === "ssh"
+          ? { sshInPlaceWriter: { key: prepared.remoteRoot, remoteCwd: sshWriterRemoteCwd } }
+          : {}),
       });
       if (!updatedLease) throw new Error("Remote workspace lease disappeared during preparation");
       lease = updatedLease;

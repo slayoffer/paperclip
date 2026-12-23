@@ -240,6 +240,7 @@ export async function syncDirectoryFromSsh(input: {
   preserveLocalEntries?: string[];
   /** Keep exact entry names and permissions (for preserved-source outbound copies). */
   preserveSourceEntries?: boolean;
+  timeoutMs?: number;
   onProgress?: RuntimeProgressSink;
   progressLabel?: string;
 }): Promise<void> {
@@ -294,10 +295,12 @@ export async function syncDirectoryFromSsh(input: {
       let tarExited = false;
       let sshExitCode: number | null = null;
       let tarExitCode: number | null = null;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
 
       const maybeFinish = () => {
         if (settled || !sshExited || !tarExited) return;
         settled = true;
+        if (timeout) clearTimeout(timeout);
         if ((sshExitCode ?? 0) !== 0) {
           reject(new Error(sshStderr.trim() || `ssh exited with code ${sshExitCode ?? -1}`));
           return;
@@ -312,11 +315,16 @@ export async function syncDirectoryFromSsh(input: {
       const fail = (error: Error) => {
         if (settled) return;
         settled = true;
+        if (timeout) clearTimeout(timeout);
         ssh.stdout?.destroy();
         progress?.counter.destroy();
         tar.stdin?.destroy();
         void stopChildren().then(() => reject(error), reject);
       };
+
+      if (input.timeoutMs !== undefined && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0) {
+        timeout = setTimeout(() => fail(new Error("SSH directory download timed out")), input.timeoutMs);
+      }
 
       ssh.stdout?.on("error", fail);
       ssh.stdin?.on("error", fail);

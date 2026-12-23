@@ -62,6 +62,7 @@ async function transferSshWorkspaceFiles(spec: SshRemoteExecutionSpec, direction
           spec,
           remoteDir: file.sourcePath,
           localDir: file.targetPath,
+          timeoutMs,
           ...(preserveSourceEntries
             ? { literalExclude: file.exclude ?? [], preserveSourceEntries: true }
             : { exclude: file.exclude ?? [] }),

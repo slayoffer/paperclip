@@ -17,6 +17,9 @@ describe("SSH authentication source", () => {
     const configured = buildRemoteExecutionSessionIdentity({ ...spec, useHostAuth: false });
     expect(remoteExecutionSessionMatches(configured, { ...spec, useHostAuth: false })).toBe(true);
     expect(remoteExecutionSessionMatches(configured, { ...spec, useHostAuth: true })).toBe(false);
+    // Older sessions saved before useHostAuth existed defaulted to host authentication.
+    expect(remoteExecutionSessionMatches(buildRemoteExecutionSessionIdentity(spec), { ...spec, useHostAuth: true })).toBe(true);
+    expect(remoteExecutionSessionMatches(buildRemoteExecutionSessionIdentity(spec), { ...spec, useHostAuth: false })).toBe(false);
   });
 
 });
