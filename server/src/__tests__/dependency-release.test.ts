@@ -183,7 +183,9 @@ suite("dependency release", () => {
     const f = await fixture("cancelled");
     await suppressedRun(f);
     for (let i = 0; i < 139; i++) await falseHold(f);
-    expect(await getExecutionBlocker(db, f.companyId, f.dependentId)).not.toBeNull();
+    // Upstream excludes never-started legacy cancellations from blocker reads;
+    // the release still settles the historical holds and keeps them settled.
+    expect(await getExecutionBlocker(db, f.companyId, f.dependentId)).toBeNull();
     expect(await releaseReadyDependencyWait(db, f.companyId, f.dependentId)).toBe(true);
     expect(await getExecutionBlocker(db, f.companyId, f.dependentId)).toBeNull();
     expect(await resolveSuppressedDependencyRecoveries(db, f.companyId, f.dependentId)).toBe(0);
