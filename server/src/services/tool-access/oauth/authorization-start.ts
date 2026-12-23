@@ -756,7 +756,7 @@ export function createOAuthAuthorizationStart(db: Db, dependencies: Dependencies
           .limit(1);
         const existingHasAnswer = existingInteraction ? (
           existingInteraction.resolutionRequest !== null ||
-          (await tx.select({ id: interactionResolutionOutbox.id })
+          (await tx.select({ interactionId: interactionResolutionOutbox.interactionId })
             .from(interactionResolutionOutbox)
             .where(eq(interactionResolutionOutbox.interactionId, existingInteraction.id))
             .limit(1)).length > 0
