@@ -44,7 +44,7 @@ function blockerWorkspaceFacts(companyId: string, workspaceScope: SQL) {
     ), workspace_facts as materialized (
       select candidate.workspace_id, finalized.started_at as finalized_at,
         finalized.created_at as finalized_created_at,
-        legacy.phase, legacy.status, legacy.started_at, legacy.created_at
+        legacy.phase, legacy.status, legacy.started_at, legacy.created_at, legacy.heartbeat_run_id
       from candidate_workspaces candidate
       left join lateral (
         select started_at, created_at from (
@@ -57,7 +57,7 @@ function blockerWorkspaceFacts(companyId: string, workspaceScope: SQL) {
         order by started_at desc, created_at desc, id desc limit 1
       ) finalized on true
       left join lateral (
-        select phase, status, started_at, created_at from workspace_operations
+        select phase, status, started_at, created_at, heartbeat_run_id from workspace_operations
         where company_id = ${companyId}::uuid
           and execution_workspace_id = candidate.workspace_id and issue_id is null
         order by started_at desc, created_at desc, id desc limit 1
@@ -155,11 +155,11 @@ function pendingFinalizeBlockerCondition(companyId: string, issueId: SQL, worksp
           )
         )
         and not (
-          latest_blocker_operation.heartbeat_run_id is not null
+          coalesce(latest_blocker_operation.heartbeat_run_id, blocker_workspace_facts.heartbeat_run_id) is not null
           and exists (
             select 1 from heartbeat_runs stopped_owner_run
             where stopped_owner_run.company_id = ${companyId}::uuid
-              and stopped_owner_run.id = latest_blocker_operation.heartbeat_run_id
+              and stopped_owner_run.id = coalesce(latest_blocker_operation.heartbeat_run_id, blocker_workspace_facts.heartbeat_run_id)
               and stopped_owner_run.status in ('failed', 'cancelled', 'timed_out', 'interrupted')
               and coalesce(stopped_owner_run.native_issue_id::text, stopped_owner_run.issue_id::text,
                 case when jsonb_typeof(stopped_owner_run.context_snapshot->'issueId') = 'string'

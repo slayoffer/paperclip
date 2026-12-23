@@ -70,7 +70,8 @@ const runIssueId = sql<string | null>`coalesce(${heartbeatRuns.issueId}::text, $
 export async function markBudgetCancelledWorkForResume(db: Db, input: {
   companyId: string; scopeType: "company" | "agent" | "project"; scopeId: string;
   policyId?: string | null;
-  incidentId: string; incidentOpenedAt: Date; actorUserId: string; actorSource?: string | null;
+  incidentId: string; incidentOpenedAt: Date; incidentClosedAt?: Date | null;
+  actorUserId: string; actorSource?: string | null;
 }): Promise<string[]> {
   return db.transaction(async tx => {
     // Register the work signals before the write they announce: the budget
@@ -138,7 +139,11 @@ export async function markBudgetCancelledWorkForResume(db: Db, input: {
     );
     const stoppedSinceIncident = and(stoppedByThisScope,
       sql`coalesce((${heartbeatRuns.resultJson}->'startupCancellation'->>'requestedAt')::timestamptz,
-        ${heartbeatRuns.updatedAt}) >= ${openedAt}::timestamptz`)!;
+        ${heartbeatRuns.updatedAt}) >= ${openedAt}::timestamptz`,
+      input.incidentClosedAt
+        ? sql`coalesce((${heartbeatRuns.resultJson}->'startupCancellation'->>'requestedAt')::timestamptz,
+          ${heartbeatRuns.updatedAt}) <= ${input.incidentClosedAt.toISOString()}::timestamptz`
+        : undefined)!;
     // Both passes lead with (company_id, status), which the company status
     // indexes serve. A run that finished any other way is owed nothing. An
     // existing claim is kept, so resolving again saves nothing new.

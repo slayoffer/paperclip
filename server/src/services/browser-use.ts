@@ -1208,18 +1208,21 @@ export function browserUseService(
       )
     )
       end = true;
-    if (
-      await budgets.getInvocationBlock(s.companyId, s.agentId, {
-        issueId: s.issueId,
-        projectId: issue?.projectId,
-      })
-    )
-      end = true;
     const allRuns = await db
       .select()
       .from(runs)
       .where(and(eq(runs.sessionId, s.id), eq(runs.companyId, s.companyId)))
       .orderBy(desc(runs.createdAt));
+    const parentRunId = allRuns[0]?.heartbeatRunId ?? null;
+    if (
+      await budgets.getInvocationBlock(s.companyId, s.agentId, {
+        issueId: s.issueId,
+        projectId: issue?.projectId,
+        runId: parentRunId,
+        admittedRecovery: Boolean(parentRunId),
+      })
+    )
+      end = true;
     if (
       allRuns[0] &&
       authorizeSession &&

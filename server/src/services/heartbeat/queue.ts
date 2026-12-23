@@ -1200,7 +1200,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         // (a still-queued stamped run is claimed and waits for this cancel).
         const open = await tx.update(budgetIncidents).set({ updatedAt: new Date() }).where(and(
           eq(budgetIncidents.companyId, run.companyId), eq(budgetIncidents.scopeType, budgetBlock.scopeType),
-          eq(budgetIncidents.scopeId, budgetBlock.scopeId), eq(budgetIncidents.status, "open")))
+          eq(budgetIncidents.scopeId, budgetBlock.scopeId), eq(budgetIncidents.status, "open"),
+          budgetAdmissionStop.policyId ? eq(budgetIncidents.policyId, budgetAdmissionStop.policyId) : undefined))
           .returning({ id: budgetIncidents.id });
         if (!open.length) return false;
         await tx.update(heartbeatRuns).set({ resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb)
@@ -1935,7 +1936,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       const stamped = await db.transaction(async tx => {
         const open = await tx.update(budgetIncidents).set({ updatedAt: new Date() }).where(and(
           eq(budgetIncidents.companyId, claimed.companyId), eq(budgetIncidents.scopeType, budgetAdmissionStop.scopeType),
-          eq(budgetIncidents.scopeId, budgetAdmissionStop.scopeId), eq(budgetIncidents.status, "open")))
+          eq(budgetIncidents.scopeId, budgetAdmissionStop.scopeId), eq(budgetIncidents.status, "open"),
+          budgetAdmissionStop.policyId ? eq(budgetIncidents.policyId, budgetAdmissionStop.policyId) : undefined))
           .returning({ id: budgetIncidents.id });
         if (!open.length) return false;
         await tx.update(heartbeatRuns).set({ resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb)

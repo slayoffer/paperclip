@@ -615,6 +615,9 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
     if (existing) {
       if (existing.status === "open") {
         const [updated] = await db.update(budgetIncidents).set({
+          windowKind: policy.windowKind,
+          windowStart: start,
+          windowEnd: end,
           amountLimit: policy.amount,
           amountObserved: sql`${observed.totalExact}::numeric`,
           updatedAt: new Date(),
@@ -1326,6 +1329,13 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
         ? await resolveSummaryScopeRecord(db, companyId, policy.scopeType as BudgetScopeType, policy.scopeId)
         : await resolveScopeRecord(db, policy.scopeType as BudgetScopeType, policy.scopeId);
       if (scope.companyId !== companyId) throw notFound("Budget scope not found");
+      if (incident.status !== "open") {
+        const [approval] = incident.approvalId
+          ? await db.select({ status: approvals.status }).from(approvals).where(eq(approvals.id, incident.approvalId))
+          : [];
+        const savedScope = await resolveSummaryScopeRecord(db, companyId, incident.scopeType as BudgetScopeType, incident.scopeId);
+        return buildIncident(incident, savedScope, approval?.status ?? null);
+      }
       if (input.action === "raise_budget_and_resume") {
         const now = new Date();
         await queueBudgetEvaluation(db, { companyId,
@@ -1378,7 +1388,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
           ? await markBudgetCancelledWorkForResume(db, {
               companyId, scopeType: policy.scopeType as BudgetScopeType, scopeId: policy.scopeId,
               policyId: policy.id, incidentId: incident.id, incidentOpenedAt: incident.createdAt,
-              actorUserId, actorSource,
+              incidentClosedAt: now, actorUserId, actorSource,
             })
           : [];
         if (claimedRunIds.length > 0) await recordActivity({
@@ -1398,7 +1408,7 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
             resolvedAt: now,
             updatedAt: now,
           })
-          .where(and(eq(budgetIncidents.policyId, policy.id), eq(budgetIncidents.status, "open")));
+          .where(and(eq(budgetIncidents.id, incident.id), eq(budgetIncidents.status, "open")));
 
         await markApprovalStatus(db, incident.approvalId ?? null, "approved", input.decisionNote, actorUserId);
       } else {
