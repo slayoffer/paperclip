@@ -1115,11 +1115,13 @@ export function Costs({
                             summary={summary}
                             onWindowKindChange={
                               summary.metric === "attempted_runs"
-                                ? (windowKind) => policyMutation.mutate({
+                                ? (windowKind, draftAmount) => policyMutation.mutate({
                                   summary,
-                                  changes: summary.isActive || summary.policyId.startsWith("unsaved-")
+                                  changes: summary.isActive
                                     ? { amount: summary.amount, windowKind }
-                                    : { windowKind },
+                                    : summary.policyId.startsWith("unsaved-")
+                                      ? { amount: draftAmount ?? summary.amount, windowKind }
+                                      : { windowKind },
                                 })
                                 : undefined
                             }

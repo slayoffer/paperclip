@@ -93,13 +93,18 @@ export type BudgetDashboardCounts = {
 export function classifyRunAttemptTrigger(input: {
   invocationSource?: string | null;
   triggerDetail?: string | null;
+  contextSnapshot?: Record<string, unknown> | null;
   isRetry?: boolean;
 }): BudgetRunAttemptTrigger {
   if (input.isRetry) return "retried";
   const detail = (input.triggerDetail ?? "").toLowerCase();
   const source = (input.invocationSource ?? "").toLowerCase();
   if (detail.includes("retry") || source.includes("retry")) return "retried";
-  if (detail.includes("webhook") || source === "webhook") return "webhook";
+  const routineTrigger = typeof input.contextSnapshot?.routineTriggerSource === "string"
+    ? input.contextSnapshot.routineTriggerSource.toLowerCase()
+    : "";
+  if (detail.includes("webhook") || source === "webhook" || routineTrigger === "webhook") return "webhook";
+  if (routineTrigger === "schedule") return "scheduled";
   if (source === "timer" || detail.includes("schedule") || detail.includes("routine") || detail.includes("cron")) {
     return "scheduled";
   }

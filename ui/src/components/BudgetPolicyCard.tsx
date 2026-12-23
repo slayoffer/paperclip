@@ -78,7 +78,7 @@ export function BudgetPolicyCard({
 }: {
   summary: BudgetPolicySummary;
   onSave?: (amount: number) => void;
-  onWindowKindChange?: (windowKind: BudgetWindowKind) => void;
+  onWindowKindChange?: (windowKind: BudgetWindowKind, draftAmount: number | null) => void;
   onReservationChange?: (cents: string) => void;
   onUnpricedUsagePolicyChange?: (policy: "block" | "allow") => void;
   isSaving?: boolean;
@@ -246,7 +246,7 @@ export function BudgetPolicyCard({
                 key={kind}
                 type="button"
                 disabled={isSaving}
-                onClick={() => onWindowKindChange(kind)}
+                onClick={() => onWindowKindChange(kind, parsedDraft)}
                 className={cn(
                   "rounded-md border px-2.5 py-1 text-xs font-medium transition-colors",
                   summary.windowKind === kind

@@ -1,4 +1,4 @@
-import { and, count, eq, gt, gte, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
+import { and, count, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agentWakeupRequests,
@@ -7,6 +7,7 @@ import {
   companies,
   environmentLeases,
   heartbeatRuns,
+  issues,
   nativeRunFinalizations,
 } from "@paperclipai/db";
 import type { CompanyStatus, CompanyStopStatus, PauseReason } from "@paperclipai/shared";
@@ -129,11 +130,7 @@ export async function getCompanyStopStatus(db: Db, companyId: string): Promise<C
             // release a lease when remote termination remains unproven).
             and(
               inArray(environmentLeases.status, ["released", "expired", "failed"]),
-              isNotNull(environmentLeases.providerLeaseId),
               sql`${environmentLeases.provider} is distinct from 'local'`,
-              company.stoppedAt
-                ? gte(environmentLeases.releasedAt, company.stoppedAt)
-                : sql`false`,
               sql`coalesce(${environmentLeases.cleanupStatus}, '') <> 'success'`,
               sql`coalesce(${environmentLeases.metadata}->'remoteExecutionTermination'->>'state', '') not in ('stopped', 'destroyed')`,
             ),
@@ -421,22 +418,51 @@ export async function emergencyStopCompany(
           continue;
         }
         logger.warn({ err: error, companyId, runId: run.id }, "Emergency STOP run cancellation failed; falling back for unstarted run");
-        await db
-          .update(heartbeatRuns)
-          .set({
-            status: "cancelled",
-            error: stopMessage,
-            errorCode: "company_emergency_stop",
-            finishedAt: new Date(),
-            updatedAt: new Date(),
-          })
-          .where(
-            and(
-              eq(heartbeatRuns.id, run.id),
-              eq(heartbeatRuns.companyId, companyId),
-              inArray(heartbeatRuns.status, ["queued", "scheduled_retry"]),
-            ),
-          );
+        const now = new Date();
+        await db.transaction(async (tx) => {
+          const [released] = await tx
+            .update(heartbeatRuns)
+            .set({
+              status: "cancelled",
+              error: stopMessage,
+              errorCode: "company_emergency_stop",
+              finishedAt: now,
+              updatedAt: now,
+            })
+            .where(
+              and(
+                eq(heartbeatRuns.id, run.id),
+                eq(heartbeatRuns.companyId, companyId),
+                inArray(heartbeatRuns.status, ["queued", "scheduled_retry"]),
+              ),
+            )
+            .returning();
+          if (!released) return;
+          if (released.wakeupRequestId) {
+            await tx
+              .update(agentWakeupRequests)
+              .set({ status: "cancelled", finishedAt: now, error: stopMessage, updatedAt: now })
+              .where(and(
+                eq(agentWakeupRequests.id, released.wakeupRequestId),
+                eq(agentWakeupRequests.companyId, companyId),
+              ));
+          }
+          const context = released.contextSnapshot && typeof released.contextSnapshot === "object"
+            ? released.contextSnapshot as Record<string, unknown>
+            : {};
+          const issueId = released.issueId ?? released.nativeIssueId
+            ?? (typeof context.issueId === "string" ? context.issueId : null);
+          if (issueId) {
+            await tx
+              .update(issues)
+              .set({ executionRunId: null, executionAgentNameKey: null, executionLockedAt: null, updatedAt: now })
+              .where(and(
+                eq(issues.companyId, companyId),
+                eq(issues.id, issueId),
+                eq(issues.executionRunId, released.id),
+              ));
+          }
+        });
       }
     }
   }
@@ -474,7 +500,7 @@ export async function emergencyStopCompany(
           });
         } else {
           if (current.heartbeatRunId) {
-            await stopSshInPlaceWritersForRestart(db, { id: current.heartbeatRunId, companyId: current.companyId });
+            await stopSshInPlaceWritersForRestart(db, { id: current.heartbeatRunId, companyId: current.companyId }, 20, true);
           }
           const environment = current.environmentId
             ? await leaseReader.getById(current.environmentId)

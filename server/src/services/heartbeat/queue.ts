@@ -1921,6 +1921,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       triggerKind: classifyRunAttemptTrigger({
         invocationSource: run.invocationSource,
         triggerDetail: run.triggerDetail,
+        contextSnapshot: context,
         isRetry: run.status === "scheduled_retry" || Boolean(context.retryOfRunId),
       }),
     };
@@ -5617,6 +5618,14 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     const queueOutcome = await db.transaction(async (tx) => {
       await notifyRunDispatch(tx, { companyId: agent.companyId, issueId: readNonEmptyString(enrichedContextSnapshot.issueId),
         runId: readNonEmptyString(enrichedContextSnapshot.issueId) ? undefined : queuedRunId });
+      // Lock the company row so an Emergency STOP either commits first (this
+      // wake is skipped) or cancels the run inserted by this transaction.
+      const [lockedCompany] = await tx
+        .select({ status: companies.status })
+        .from(companies)
+        .where(eq(companies.id, agent.companyId))
+        .for("update");
+      if (!lockedCompany || lockedCompany.status !== "active") return { kind: "skipped" as const };
       await tx.execute(
         sql`select id from agents where id = ${agentId} and company_id = ${agent.companyId} for update`,
       );
@@ -5917,7 +5926,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               error: null,
               updatedAt: new Date(),
             })
-            .where(eq(agentWakeupRequests.id, candidate.id));
+            .where(and(eq(agentWakeupRequests.id, candidate.id), eq(agentWakeupRequests.status, "claimed")));
         });
         recovered += 1;
         continue;
@@ -5971,7 +5980,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                     : "Native status wake target has a different assignee",
                 updatedAt: new Date(),
               })
-              .where(eq(agentWakeupRequests.id, candidate.id));
+              .where(and(eq(agentWakeupRequests.id, candidate.id), eq(agentWakeupRequests.status, "claimed")));
           });
           recovered += 1;
           continue;
@@ -6019,7 +6028,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           await db
             .update(agentWakeupRequests)
             .set({ status: "queued", claimedAt: null, finishedAt: null, error: null, updatedAt: new Date() })
-            .where(and(eq(agentWakeupRequests.id, candidate.id), isNull(agentWakeupRequests.runId)));
+            .where(and(eq(agentWakeupRequests.id, candidate.id), eq(agentWakeupRequests.status, "claimed"),
+              isNull(agentWakeupRequests.runId)));
           input.onDeferredDeadline?.(throttledDeliveryUntil);
           deferred += 1;
           continue;
@@ -6047,7 +6057,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               error: delivered?.error ?? null,
               updatedAt: new Date(),
             })
-            .where(eq(agentWakeupRequests.id, candidate.id));
+            .where(and(eq(agentWakeupRequests.id, candidate.id), eq(agentWakeupRequests.status, "claimed")));
         });
 
         if (scopeKey) {
