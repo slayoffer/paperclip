@@ -20,6 +20,8 @@ import { notifyDeferredExecutionEligibility } from "./deferred-execution-notific
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
 import { environmentService } from "./environments.js";
 import { sharesRemoteWorkspaceInsteadOfSandbox } from "./environment-run-lease-settlement.js";
+import { isWorkspaceLease } from "./remote-execution-termination.js";
+import { confirmSshInPlaceTermination, stopSshInPlaceWritersForRestart } from "./ssh-in-place-termination.js";
 import { notifyExternalObjectRefresh } from "./external-object-refresh-notifications.js";
 import { notifyGitHubCompanyChange } from "./github-connection-notifications.js";
 import { notifyCompanyRetentionWork } from "./retention-work-notifications.js";
@@ -336,6 +338,9 @@ export async function emergencyStopCompany(
     const activeLeases = await tx
       .select({
         id: environmentLeases.id,
+        companyId: environmentLeases.companyId,
+        environmentId: environmentLeases.environmentId,
+        heartbeatRunId: environmentLeases.heartbeatRunId,
         provider: environmentLeases.provider,
         providerLeaseId: environmentLeases.providerLeaseId,
         metadata: environmentLeases.metadata,
@@ -416,7 +421,28 @@ export async function emergencyStopCompany(
         ?.remoteExecutionTermination;
       if ((current.status !== "retained" && current.cleanupStatus === "success")
           || termination?.state === "destroyed") continue;
-      if (lease.providerLeaseId && !sharesRemoteWorkspaceInsteadOfSandbox({ provider: lease.provider, metadata: lease.metadata })) {
+      if (sharesRemoteWorkspaceInsteadOfSandbox({ provider: lease.provider, metadata: lease.metadata })) {
+        if (isWorkspaceLease({ metadata: current.metadata })) {
+          await releaseLease(lease.id, "released", {
+            failureReason: "company_emergency_stop",
+            cleanupStatus: "success",
+          });
+        } else {
+          if (current.heartbeatRunId) {
+            await stopSshInPlaceWritersForRestart(db, { id: current.heartbeatRunId, companyId: current.companyId });
+          }
+          const environment = current.environmentId
+            ? await leaseReader.getById(current.environmentId)
+            : null;
+          const confirmed = environment
+            ? await confirmSshInPlaceTermination(db, environment, current, "released")
+            : null;
+          if (!confirmed) {
+            logger.warn({ companyId, leaseId: lease.id, runId: current.heartbeatRunId },
+              "Emergency STOP SSH lease stop is not confirmed; keeping it unconfirmed");
+          }
+        }
+      } else if (lease.providerLeaseId) {
         await releaseLease(lease.id, "pending_cleanup", {
           failureReason: "company_emergency_stop",
           cleanupStatus: "pending",

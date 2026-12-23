@@ -65,7 +65,7 @@ import { requestIssueConnectionContentDeletion } from "./tool-access/connections
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
 import { PgTransaction } from "drizzle-orm/pg-core";
 import { listWakeableBlockedDependents } from "./issue-wakeable-dependents.js";
-import { listIssueDependencyReadinessMap, type IssueDependencyReadiness } from "./issue-dependency-readiness.js";
+import { blockerWorkspaceFacts, listIssueDependencyReadinessMap, pendingFinalizeBlockerCondition, type IssueDependencyReadiness } from "./issue-dependency-readiness.js";
 export { listIssueDependencyReadinessMap } from "./issue-dependency-readiness.js";
 export type { IssueDependencyReadiness } from "./issue-dependency-readiness.js";
 import { executeIssuePostCommitActions, type IssuePostCommitAction } from "./issue-post-commit-actions.js";
@@ -2568,108 +2568,6 @@ export async function listUnfinalizedExecutionWorkspaceIds(
   }
 
   return unfinalized;
-}
-
-/** Workspace-wide facts are shared by blockers, rather than rereading retained
- * operation history for every issue pointing at the same workspace. The ordered
- * OFFSET boundary keeps the rare finalize filter from turning into a company
- * history scan; the existing workspace/started-at index can stream candidates. */
-function blockerWorkspaceFacts(companyId: string, workspaceScope: SQL) {
-  return sql`(
-    with candidate_workspaces as materialized (
-      select distinct workspace_id from (${workspaceScope}) scoped_workspaces(workspace_id)
-    ), workspace_facts as materialized (
-      select candidate.workspace_id, finalized.started_at as finalized_at,
-        finalized.created_at as finalized_created_at,
-        legacy.phase, legacy.status, legacy.started_at, legacy.created_at
-      from candidate_workspaces candidate
-      left join lateral (
-        select started_at, created_at from (
-          select id, phase, status, started_at, created_at from workspace_operations
-          where company_id = ${companyId}::uuid
-            and execution_workspace_id = candidate.workspace_id
-          order by started_at desc offset 0
-        ) workspace_history
-        where phase = 'workspace_finalize' and status = 'succeeded'
-        order by started_at desc, created_at desc, id desc limit 1
-      ) finalized on true
-      left join lateral (
-        select phase, status, started_at, created_at from workspace_operations
-        where company_id = ${companyId}::uuid
-          and execution_workspace_id = candidate.workspace_id and issue_id is null
-        order by started_at desc, created_at desc, id desc limit 1
-      ) legacy on true
-    ) select * from workspace_facts
-  ) as blocker_workspace_facts`;
-}
-
-/** An issue's own operation takes precedence over the legacy NULL fallback.
- * A later successful finalize clears either barrier. A successful operation
- * enclosed by its owning finalize is also saved, although it started later. */
-function pendingFinalizeBlockerCondition(companyId: string, issueId: SQL, workspaceId: SQL) {
-  return sql`${workspaceId} is not null and exists (
-    select 1 from (values (1)) seed(value)
-    left join lateral (
-      select phase, status, started_at, created_at, finished_at, heartbeat_run_id from workspace_operations blocker_operation
-      where blocker_operation.company_id = ${companyId}::uuid
-        and blocker_operation.execution_workspace_id = ${workspaceId}
-        and blocker_operation.issue_id = ${issueId}
-      order by blocker_operation.started_at desc, blocker_operation.created_at desc, blocker_operation.id desc limit 1
-    ) latest_blocker_operation on true
-    where coalesce(latest_blocker_operation.started_at, blocker_workspace_facts.started_at) is not null
-      and not (coalesce(latest_blocker_operation.phase, blocker_workspace_facts.phase) = 'workspace_finalize'
-        and coalesce(latest_blocker_operation.status, blocker_workspace_facts.status) = 'succeeded')
-      and (blocker_workspace_facts.finalized_at is null
-        or (blocker_workspace_facts.finalized_at, blocker_workspace_facts.finalized_created_at)
-          <= (coalesce(latest_blocker_operation.started_at, blocker_workspace_facts.started_at),
-            coalesce(latest_blocker_operation.created_at, blocker_workspace_facts.created_at)))
-      and not (
-        latest_blocker_operation.status = 'succeeded'
-        and latest_blocker_operation.finished_at is not null
-        and exists (
-          select 1 from workspace_operations owning_finalize
-          where owning_finalize.company_id = ${companyId}::uuid
-            and owning_finalize.execution_workspace_id = ${workspaceId}
-            and owning_finalize.issue_id = ${issueId}
-            and owning_finalize.heartbeat_run_id = latest_blocker_operation.heartbeat_run_id
-            and owning_finalize.phase = 'workspace_finalize' and owning_finalize.status = 'succeeded'
-            and owning_finalize.started_at <= latest_blocker_operation.started_at
-            and owning_finalize.finished_at >= latest_blocker_operation.finished_at
-        )
-      )
-      and not (
-        latest_blocker_operation.status in ('succeeded', 'failed', 'skipped')
-        and exists (
-          select 1 from workspace_operations recovery_finalize
-          where recovery_finalize.company_id = ${companyId}::uuid
-            and recovery_finalize.issue_id = ${issueId}
-            and recovery_finalize.heartbeat_run_id = latest_blocker_operation.heartbeat_run_id
-            and recovery_finalize.phase = 'workspace_finalize' and recovery_finalize.status = 'succeeded'
-            and recovery_finalize.metadata->>'owningService' = 'workspace_recovery'
-            and (recovery_finalize.execution_workspace_id is null
-              or recovery_finalize.execution_workspace_id = ${workspaceId})
-            and recovery_finalize.started_at >= coalesce(latest_blocker_operation.finished_at, latest_blocker_operation.started_at)
-        )
-      )
-      and not (
-        latest_blocker_operation.status in ('succeeded', 'failed', 'skipped')
-        and exists (
-          select 1 from heartbeat_runs settled_owner_run
-          where settled_owner_run.company_id = ${companyId}::uuid
-            and settled_owner_run.id = latest_blocker_operation.heartbeat_run_id
-            and settled_owner_run.status in (${sql.join([...TERMINAL_HEARTBEAT_RUN_STATUSES].map(status => sql`${status}`), sql`, `)})
-        )
-        and exists (
-          select 1 from workspace_operations settled_run_finalize
-          where settled_run_finalize.company_id = ${companyId}::uuid
-            and settled_run_finalize.issue_id = ${issueId}
-            and settled_run_finalize.heartbeat_run_id = latest_blocker_operation.heartbeat_run_id
-            and settled_run_finalize.phase = 'workspace_finalize' and settled_run_finalize.status = 'succeeded'
-            and (settled_run_finalize.execution_workspace_id is null
-              or settled_run_finalize.execution_workspace_id = ${workspaceId})
-        )
-      )
-  )`;
 }
 
 async function listPendingFinalizeBlockerIssueIds(

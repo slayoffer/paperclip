@@ -70,6 +70,7 @@ const runIssueId = sql<string | null>`coalesce(${heartbeatRuns.issueId}::text, $
 export async function markBudgetCancelledWorkForResume(db: Db, input: {
   companyId: string; scopeType: "company" | "agent" | "project"; scopeId: string;
   policyId?: string | null;
+  policyMetric?: "billed_cents" | "attempted_runs" | null;
   incidentId: string; incidentOpenedAt: Date; incidentClosedAt?: Date | null;
   actorUserId: string; actorSource?: string | null;
 }): Promise<string[]> {
@@ -95,7 +96,8 @@ export async function markBudgetCancelledWorkForResume(db: Db, input: {
     // pause's Stop may land after the incident closes. The lifecycle operation
     // recorded the cause when the pause started (pauseCause).
     const pauseCause = sql`a.lifecycle_operation->'pauseCause'`;
-    const pendingPauseStop = input.scopeType === "project" ? sql`false` : sql`exists (select 1 from agents a
+    const lifecycleApplies = input.policyMetric !== "attempted_runs";
+    const pendingPauseStop = input.scopeType === "project" || !lifecycleApplies ? sql`false` : sql`exists (select 1 from agents a
       where a.id = ${heartbeatRuns.agentId} and a.company_id = ${heartbeatRuns.companyId}
         and a.lifecycle_state = 'pausing'
         and ${input.scopeType === "agent"
@@ -119,7 +121,7 @@ export async function markBudgetCancelledWorkForResume(db: Db, input: {
       sql`${heartbeatRuns.resultJson}->'budgetAdmissionStop'->>'scopeId' = ${input.scopeId}`,
       admissionPolicyFilter,
       sql`${heartbeatRuns.resultJson}->'cancellation'->>'reason' = ${heartbeatRuns.resultJson}->'budgetAdmissionStop'->>'reason'`)!;
-    const stoppedByThisScope = or(enforcementStop, lifecycleStop, admissionStop)!;
+    const stoppedByThisScope = or(enforcementStop, ...(lifecycleApplies ? [lifecycleStop] : []), admissionStop)!;
     // A queued run admission stamped for this budget but has not cancelled
     // yet. Delivery waits for its Stop, and abandons the claim if the run was
     // cancelled for another reason.

@@ -1168,12 +1168,19 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     if (!run.startedAt && !await canStartNewExternalBotWork(agent)) return null;
 
     const context = parseObject(run.contextSnapshot);
+    const issueId = readNonEmptyString(context.issueId);
+    let currentProjectId = readNonEmptyString(context.projectId);
+    if (issueId) {
+      const [currentIssue] = await db.select({ projectId: issues.projectId }).from(issues)
+        .where(and(eq(issues.id, issueId), eq(issues.companyId, run.companyId))).limit(1);
+      if (currentIssue) currentProjectId = currentIssue.projectId ?? null;
+    }
     const budgetBlock = await budgets.getInvocationBlock(
       run.companyId,
       run.agentId,
       {
-        issueId: readNonEmptyString(context.issueId),
-        projectId: readNonEmptyString(context.projectId),
+        issueId,
+        projectId: currentProjectId,
       },
     );
     if (budgetBlock) {
@@ -1204,18 +1211,19 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           budgetAdmissionStop.policyId ? eq(budgetIncidents.policyId, budgetAdmissionStop.policyId) : undefined))
           .returning({ id: budgetIncidents.id });
         if (!open.length) return false;
-        await tx.update(heartbeatRuns).set({ resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb)
+        const updated = await tx.update(heartbeatRuns).set({ resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb)
           || jsonb_build_object('budgetAdmissionStop', jsonb_build_object('scopeType', ${budgetAdmissionStop.scopeType}::text,
             'scopeId', ${budgetAdmissionStop.scopeId}::text, 'policyId', ${budgetAdmissionStop.policyId}::text,
             'reason', ${budgetAdmissionStop.reason}::text))` })
-          .where(and(eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.status, run.status)));
-        return true;
+          .where(and(eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.status, run.status)))
+          .returning({ id: heartbeatRuns.id });
+        return updated.length > 0;
       });
       if (!stamped) {
         // No open incident: a resume may have just closed it and raised the
         // budget. Read the block again; resumed work stays queued.
         const current = await budgets.getInvocationBlock(run.companyId, run.agentId, {
-          issueId: readNonEmptyString(context.issueId), projectId: readNonEmptyString(context.projectId),
+          issueId, projectId: currentProjectId,
           runId: run.id, admittedRecovery: true });
         if (!current) return null;
         if (!run.startedAt && !(await isBoardOwnedBudgetBlock(db, run.companyId, current))) return null;
@@ -1242,7 +1250,6 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       return null;
     }
 
-    const issueId = readNonEmptyString(context.issueId);
     if (issueId && activeRunExecutions.size > 0) {
       // Native finalization publishes success before workspace synchronization,
       // provider suspension, and lease release finish. A queued comment must
@@ -1293,7 +1300,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         const refuse = async () => {
           await budgets.markRunAttemptPreLeaseFailed?.(run.companyId, {
             agentId: run.agentId,
-            projectId: readNonEmptyString(context.projectId),
+            projectId: currentProjectId,
             heartbeatRunId: run.id,
             triggerKind: "pre_lease_failed",
           });
@@ -1905,7 +1912,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
 
     const attemptInput = {
       agentId: run.agentId,
-      projectId: readNonEmptyString(context.projectId),
+      projectId: currentProjectId,
       heartbeatRunId: run.id,
       triggerKind: classifyRunAttemptTrigger({
         invocationSource: run.invocationSource,
@@ -1940,17 +1947,18 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           budgetAdmissionStop.policyId ? eq(budgetIncidents.policyId, budgetAdmissionStop.policyId) : undefined))
           .returning({ id: budgetIncidents.id });
         if (!open.length) return false;
-        await tx.update(heartbeatRuns).set({ resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb)
+        const updated = await tx.update(heartbeatRuns).set({ resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb)
           || jsonb_build_object('budgetAdmissionStop', jsonb_build_object('scopeType', ${budgetAdmissionStop.scopeType}::text,
             'scopeId', ${budgetAdmissionStop.scopeId}::text, 'policyId', ${budgetAdmissionStop.policyId}::text,
             'reason', ${budgetAdmissionStop.reason}::text))` })
           .where(and(eq(heartbeatRuns.id, claimed.id), eq(heartbeatRuns.companyId, claimed.companyId),
-            eq(heartbeatRuns.status, claimed.status)));
-        return true;
+            eq(heartbeatRuns.status, claimed.status)))
+          .returning({ id: heartbeatRuns.id });
+        return updated.length > 0;
       });
       if (!stamped) {
         const current = await budgets.getInvocationBlock(claimed.companyId, claimed.agentId, {
-          issueId, projectId: readNonEmptyString(context.projectId), runId: claimed.id, admittedRecovery: true });
+          issueId, projectId: currentProjectId, runId: claimed.id, admittedRecovery: true });
         if (!current) {
           // The budget was raised while this run was claiming; record the
           // admitted attempt and proceed to start it.

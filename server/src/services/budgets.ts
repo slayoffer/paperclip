@@ -1389,7 +1389,8 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
         const claimedRunIds = incident.thresholdType === "hard"
           ? await markBudgetCancelledWorkForResume(db, {
               companyId, scopeType: policy.scopeType as BudgetScopeType, scopeId: policy.scopeId,
-              policyId: policy.id, incidentId: incident.id, incidentOpenedAt: incident.createdAt,
+              policyId: policy.id, policyMetric: policy.metric as "billed_cents" | "attempted_runs",
+              incidentId: incident.id, incidentOpenedAt: incident.createdAt,
               incidentClosedAt: now, actorUserId, actorSource,
             })
           : [];

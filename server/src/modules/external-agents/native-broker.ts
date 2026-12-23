@@ -77,7 +77,20 @@ export function createNativeExternalBroker<S>(db:Db,provider:Provider,identity:I
       if(!grant||grant.companyId!==b.companyId||grant.agentId!==b.agentId||grant.userId!==b.operatorId)throw forbidden("External agent grant authority is unavailable.");
       if(actualProvider==="grok_bot")await authorizeExternalBotOperator(database as Db,b.companyId,b.operatorId);
     }
-    if(await budgetServiceInTransaction(database as Db).getInvocationBlock(b.companyId,b.agentId,{ runId: runId ?? null, admittedRecovery: Boolean(runId) }))throw forbidden("External execution budget is exhausted.");
+    let projectId:string|null=null;
+    if(runId){
+      const [run]=await database.select({nativeIssueId:heartbeatRuns.nativeIssueId,contextSnapshot:heartbeatRuns.contextSnapshot}).from(heartbeatRuns)
+        .where(and(eq(heartbeatRuns.id,runId),eq(heartbeatRuns.companyId,b.companyId))).limit(1);
+      const snapshot=run?.contextSnapshot&&typeof run.contextSnapshot==="object"?(run.contextSnapshot as Record<string,unknown>):null;
+      const snapshotProject=typeof snapshot?.projectId==="string"&&snapshot.projectId.trim()?snapshot.projectId.trim():null;
+      projectId=snapshotProject;
+      if(!projectId&&run?.nativeIssueId){
+        const [issue]=await database.select({projectId:issues.projectId}).from(issues)
+          .where(and(eq(issues.id,run.nativeIssueId),eq(issues.companyId,b.companyId))).limit(1);
+        projectId=issue?.projectId??null;
+      }
+    }
+    if(await budgetServiceInTransaction(database as Db).getInvocationBlock(b.companyId,b.agentId,{ runId: runId ?? null, projectId, admittedRecovery: Boolean(runId) }))throw forbidden("External execution budget is exhausted.");
   }
   async function authorizeController(database:Database,a:Assignment,generation:number) {
     const [owner]=await database.select().from(nativeRunFinalizations).where(and(eq(nativeRunFinalizations.runId,a.runId),eq(nativeRunFinalizations.companyId,a.companyId),eq(nativeRunFinalizations.controllerGeneration,generation),gt(nativeRunFinalizations.leaseExpiresAt,new Date())));

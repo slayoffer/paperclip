@@ -37,7 +37,7 @@ type BlockerReadinessRow = {
  * operation history for every issue pointing at the same workspace. The ordered
  * OFFSET boundary keeps the rare finalize filter from becoming a company
  * history scan; the existing workspace/started-at index can stream candidates. */
-function blockerWorkspaceFacts(companyId: string, workspaceScope: SQL) {
+export function blockerWorkspaceFacts(companyId: string, workspaceScope: SQL) {
   return sql`(
     with candidate_workspaces as materialized (
       select distinct workspace_id from (${workspaceScope}) scoped_workspaces(workspace_id)
@@ -69,7 +69,7 @@ function blockerWorkspaceFacts(companyId: string, workspaceScope: SQL) {
 /** An issue's own operation takes precedence over the legacy NULL fallback.
  * A later successful finalize clears either barrier. A successful operation
  * enclosed by its owning finalize is also saved, although it started later. */
-function pendingFinalizeBlockerCondition(companyId: string, issueId: SQL, workspaceId: SQL) {
+export function pendingFinalizeBlockerCondition(companyId: string, issueId: SQL, workspaceId: SQL) {
   return sql`${workspaceId} is not null and exists (
     select 1 from (values (1)) seed(value)
     left join lateral (
