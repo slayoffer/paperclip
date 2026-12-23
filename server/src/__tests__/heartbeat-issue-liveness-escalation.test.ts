@@ -170,7 +170,8 @@ describeEmbeddedPostgres("heartbeat resolved dependency wake reconciliation", ()
   registerHoldCases(getContext);
   registerReleaseCases(getContext);
   registerSelfBlockCases(getContext);
-  const seedResolvedDependencyBackstopFixture = getContext().seedResolvedDependencyBackstopFixture;
+  const seedResolvedDependencyBackstopFixture: LivenessContext["seedResolvedDependencyBackstopFixture"] =
+    (...args) => getContext().seedResolvedDependencyBackstopFixture(...args);
 
   it("keeps a card accepted while its run settles as the review path and queues no recovery run", async () => {
     const companyId = randomUUID();

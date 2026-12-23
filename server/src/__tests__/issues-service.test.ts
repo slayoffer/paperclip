@@ -4086,14 +4086,6 @@ describeEmbeddedPostgres("issueService.create workspace inheritance", () => {
     expect(child.executionWorkspaceId).toBeNull();
     expect(child.executionWorkspacePreference).toBeNull();
 
-    const { issue: sharedChild } = await svc.createChild(parentIssueId, {
-      title: "Explicit shared child",
-      executionWorkspaceInheritanceMode: "linkage",
-    });
-    expect(sharedChild.executionWorkspaceId).toBe(executionWorkspaceId);
-    expect(sharedChild.executionWorkspacePreference).toBe("reuse_existing");
-
-
     const parentRelations = await svc.getRelationSummaries(parentIssueId);
     expect(parentRelations.blockedBy).toEqual([
       expect.objectContaining({

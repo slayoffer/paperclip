@@ -14,6 +14,13 @@ export function isWorkspaceFinalizationOperationActive(scope: FinalizationScope)
   return matches(activeFinalizations.get(scope.operationId), scope);
 }
 
+export function hasActiveWorkspaceFinalizationFor(companyId: string, issueId: string): boolean {
+  for (const active of activeFinalizations.values()) {
+    if (active.companyId === companyId && active.issueId === issueId) return true;
+  }
+  return false;
+}
+
 /** A terminal run or recorder timeout cannot prove that its export callback stopped. */
 export async function withWorkspaceFinalizationActivity<T>(input: {
   operationId: string; companyId: string; runId?: string | null; issueId?: string | null;

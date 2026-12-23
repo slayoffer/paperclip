@@ -6714,6 +6714,21 @@ export function recoveryService(
           continue;
         }
 
+        // The assignee agent opened this blocked cycle itself, knowing its recorded
+        // blockers were resolved: it is waiting on something outside the blocker
+        // graph. Check before releaseReadyDependencyWait updates the issue, which
+        // would hide the self-block transition from the activity log.
+        if (await wasBlockedByAssigneeAgent(companyId, candidate.id, agentId, candidate.blockedTransitionAt, readiness.blockerIssueIds)) {
+          result.selfBlockedSkipped += 1;
+          continue;
+        }
+
+        if (await hasNonDependencyBlockedWait(db, candidate.id)) {
+          result.notReadySkipped += 1;
+          continue;
+        }
+        if (blockedStateIntegrityEnabled()) await issuesSvc.listWakeableBlockedDependents(resolvedBlockerIssueId);
+
         // Level-triggered dedup: key on the full blocker set (the current ready
         // state), not on any single resolved edge. An older completed per-edge
         // wake for an earlier partial resolution has a different key, so it does
@@ -6739,20 +6754,6 @@ export function recoveryService(
           result.existingWakeSkipped += 1;
           continue;
         }
-        // The assignee agent opened this blocked cycle itself, knowing its recorded
-        // blockers were resolved: it is waiting on something outside the blocker
-        // graph. Re-waking it here made it re-block on every sweep (each re-block
-        // stamps a new cycle, so the ready-state key never repeats).
-        if (await wasBlockedByAssigneeAgent(companyId, candidate.id, agentId, candidate.blockedTransitionAt, readiness.blockerIssueIds)) {
-          result.selfBlockedSkipped += 1;
-          continue;
-        }
-
-        if (await hasNonDependencyBlockedWait(db, candidate.id)) {
-          result.notReadySkipped += 1;
-          continue;
-        }
-        if (blockedStateIntegrityEnabled()) await issuesSvc.listWakeableBlockedDependents(resolvedBlockerIssueId);
 
         if (
           (await hasActiveExecutionPath(companyId, candidate.id, agentId)) ||
@@ -6836,7 +6837,7 @@ export function recoveryService(
             actorType: "system",
             actorId: "issue_graph_liveness_backstop",
             agentId,
-            runId: opts?.runId ?? null,
+            runId: wake.id,
             action: "issue.blockers_resolved_wake_emitted",
             entityType: "issue",
             entityId: candidate.id,

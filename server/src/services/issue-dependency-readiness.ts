@@ -3,6 +3,7 @@ import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { type Db, executionWorkspaces, issues, issueRelations, workspaceOperations } from "@paperclipai/db";
 import { createIssueDependencyReadiness } from "./issue-blocker-details.js";
 import { blockerIsResolved } from "./blocked-state-integrity.js";
+import { hasActiveWorkspaceFinalizationFor } from "./workspace-finalization-activity.js";
 
 const TERMINAL_HEARTBEAT_RUN_STATUSES = new Set([
   "succeeded",
@@ -131,6 +132,40 @@ function pendingFinalizeBlockerCondition(companyId: string, issueId: SQL, worksp
               or settled_run_finalize.execution_workspace_id = ${workspaceId})
         )
       )
+      and not (
+        latest_blocker_operation.heartbeat_run_id is not null
+        and exists (
+          select 1 from heartbeat_runs stopped_owner_run
+          where stopped_owner_run.company_id = ${companyId}::uuid
+            and stopped_owner_run.id = latest_blocker_operation.heartbeat_run_id
+            and stopped_owner_run.status in ('failed', 'cancelled', 'timed_out', 'interrupted')
+            and coalesce(stopped_owner_run.native_issue_id::text, stopped_owner_run.issue_id::text,
+              case when jsonb_typeof(stopped_owner_run.context_snapshot->'issueId') = 'string'
+                then nullif(btrim(stopped_owner_run.context_snapshot->>'issueId'), '') end,
+              case when jsonb_typeof(stopped_owner_run.context_snapshot->'taskId') = 'string'
+                then nullif(btrim(stopped_owner_run.context_snapshot->>'taskId'), '') end) = ${issueId}::text
+        )
+        and not exists (
+          select 1 from workspace_operations live_operation
+          join heartbeat_runs live_owner_run
+            on live_owner_run.id = live_operation.heartbeat_run_id
+            and live_owner_run.company_id = ${companyId}::uuid
+          where live_operation.company_id = ${companyId}::uuid
+            and live_operation.execution_workspace_id = ${workspaceId}
+            and (live_operation.issue_id = ${issueId} or live_operation.issue_id is null)
+            and live_owner_run.status in ('queued', 'running', 'scheduled_retry')
+            and not exists (
+              select 1 from workspace_operations live_run_finalize
+              where live_run_finalize.company_id = ${companyId}::uuid
+                and live_run_finalize.heartbeat_run_id = live_operation.heartbeat_run_id
+                and live_run_finalize.phase = 'workspace_finalize'
+                and live_run_finalize.status = 'succeeded'
+                and live_run_finalize.execution_workspace_id = ${workspaceId}
+                and (live_run_finalize.issue_id = ${issueId} or live_run_finalize.issue_id is null)
+                and live_run_finalize.started_at >= live_operation.started_at
+            )
+        )
+      )
   )`;
 }
 
@@ -162,6 +197,9 @@ async function listPendingFinalizeBlockerIssueIds(
         sql`blocker_workspace_facts.workspace_id = blocker_source.workspace_id`)
       .where(pendingFinalizeBlockerCondition(companyId, sql`blocker_source.issue_id`, sql`blocker_source.workspace_id`));
     for (const row of rows) pending.add(row.id);
+  }
+  for (const pair of pairs) {
+    if (hasActiveWorkspaceFinalizationFor(companyId, pair.blockerIssueId)) pending.add(pair.blockerIssueId);
   }
   return pending;
 }
