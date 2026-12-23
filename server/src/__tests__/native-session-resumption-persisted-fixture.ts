@@ -68,6 +68,7 @@ export function createPersistedRecoveryFixture(variant: RecoveryVariant) {
       identifier: "NRR-1",
       title: "Recover one native heartbeat",
       description: null,
+      prompt: "Recover the active native heartbeat.",
       workMode: "standard",
     },
     workspace: {
@@ -80,6 +81,7 @@ export function createPersistedRecoveryFixture(variant: RecoveryVariant) {
       normalizedSessionId: sessionId,
       driverKind: "codex_app_server",
       protocolVersion: 1,
+      lifecyclePolicy: { mode: "per_turn", idleTimeoutMs: null },
     },
     provider: { kind: "codex", model: null },
     completionContract: {

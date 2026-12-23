@@ -414,7 +414,7 @@ describe("automatic retained workspace recovery", () => {
         requestedExecutionWorkspaceMode: "shared_workspace", useIsolatedTaskDirectory: false,
         nativeChatWorkspaceScope: null, projectExecutionWorkspacePolicy: null, issueExecutionWorkspaceSettings: null,
         environmentExecutionWorkspaceSettings: null, parsedIssueExecutionWorkspaceSettings: null,
-        separateTaskEnvironmentBinding: false, workspaceReuseFallback: false, executionPolicy: { executionMode: "any" } },
+        separateTaskEnvironmentBinding: false, workspaceReuseFallback: null, executionPolicy: { executionMode: "any" } },
       environment: { selectedEnvironmentId: localEnvironment.id, localEnvironment, selectedEnvironmentForConfig: localEnvironment,
         environmentResolution: { environmentId: localEnvironment.id, source: "default" },
         resolvedInstanceSettings: await instanceSettingsService(db).get() },

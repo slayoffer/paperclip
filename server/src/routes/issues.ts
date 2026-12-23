@@ -20247,7 +20247,7 @@ export function issueRoutes(
       let reopened = false;
       let reopenFromStatus: string | null = null;
       let interruptedRunId: string | null = null;
-      let currentIssue: NonNullable<typeof issue> | NonNullable<Awaited<ReturnType<typeof svc.update>>> = issue;
+      let currentIssue = issue;
       // Clear the reopen-pending flag if this comment leaves the issue terminal, so
       // the rebuilt worktree does not leak. A comment reopens the workspace but only
       // moves the issue out of the terminal state when it resumes the work. The
@@ -20295,7 +20295,7 @@ export function issueRoutes(
         }
         reopened = isClosed || (isBlocked && !hasUnresolvedFirstClassBlockers);
         reopenFromStatus = reopened ? issue.status : null;
-        currentIssue = reopenedIssue;
+        currentIssue = reopenedIssue as typeof currentIssue;
 
         await logActivity(db, {
           companyId: currentIssue.companyId,
@@ -20527,7 +20527,7 @@ export function issueRoutes(
           publishActivity(publication);
         await flushIssuePostCommitActions(postCommitIssueActions);
         comment = txResult.comment;
-        currentIssue = txResult.issue;
+        currentIssue = txResult.issue as typeof currentIssue;
         // Mirror the normal status-change audit trail: every other in_review -> done path
         // emits an `issue.updated` activity, so emit one here too for the auto-approval path.
         if (issueBeforeCommentDecision.status !== currentIssue.status) {

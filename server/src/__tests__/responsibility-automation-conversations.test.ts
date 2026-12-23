@@ -398,12 +398,12 @@ describeEmbeddedPostgres("automation conversations and standing checks", () => {
     const { issueId, interactionId } = await proposed(seeded, seeded.tasks.weekly.id, seeded.agents.analyst.id, SCHEDULE);
     const interactions = issueThreadInteractionService(db);
     await db.update(issues).set({ status: "done" }).where(eq(issues.id, issueId));
-    await interactions.expirePendingInteractionsForTerminalIssue({ id: issueId, companyId: seeded.company.id, status: "done" });
+    await interactions.expirePendingInteractionsForTerminalIssue({ id: issueId, companyId: seeded.company.id, status: "done" }, { via: null });
     expect((await interactions.listForIssue(issueId)).map((entry) => entry.status)).toEqual(["pending"]);
     expect((await start(seeded, seeded.tasks.weekly.id)).status).toBe(200);
 
     await db.update(issues).set({ status: "cancelled" }).where(eq(issues.id, issueId));
-    await interactions.expirePendingInteractionsForTerminalIssue({ id: issueId, companyId: seeded.company.id, status: "cancelled" });
+    await interactions.expirePendingInteractionsForTerminalIssue({ id: issueId, companyId: seeded.company.id, status: "cancelled" }, { via: null });
     const [withdrawn] = await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.id, interactionId));
     expect(withdrawn!.status).toBe("expired");
     expect((await propose(seeded, seeded.agents.analyst.id, issueId, SCHEDULE)).status).toBe(409);

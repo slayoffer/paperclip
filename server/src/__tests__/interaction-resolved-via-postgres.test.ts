@@ -97,7 +97,7 @@ describe("authenticated interaction resolution channel", () => {
   });
 
   it.each([["session", "user_session"], ["board_key", "board_api_key"]] as const)(
-    "leaves deferred %s /new provenance unknown", async (source) => {
+    "leaves deferred %s /new provenance unknown", async (source, _expected) => {
       const f = await fixture(source);
       try {
         await instanceSettingsService(db).updateExperimental({ enableAgentChat: true });

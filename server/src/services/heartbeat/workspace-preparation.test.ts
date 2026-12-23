@@ -3322,7 +3322,7 @@ describe.skipIf(!support.supported && !externalDatabaseUrl)("heartbeat workspace
         environmentExecutionWorkspaceSettings: null,
         parsedIssueExecutionWorkspaceSettings: null,
         separateTaskEnvironmentBinding: false,
-        workspaceReuseFallback: false,
+        workspaceReuseFallback: null,
         requestedExecutionWorkspaceMode: "isolated_workspace",
         effectiveExecutionWorkspaceMode: "isolated_workspace",
         useIsolatedTaskDirectory: selection.useIsolatedTaskDirectory,

@@ -142,7 +142,7 @@ suite("dependency release", () => {
 
   it.each([false, true])("releases and wakes once after a completion event, with an old wake: %s", async oldWake => {
     const f = await fixture("cancelled");
-    const enqueueWakeup = vi.fn(async () => ({ id: randomUUID() }));
+    const enqueueWakeup = vi.fn(async () => ({ id: randomUUID() }) as never);
     const recovery = recoveryService(db, { enqueueWakeup });
     if (oldWake) await db.insert(agentWakeupRequests).values({ companyId: f.companyId, agentId: f.agentId,
       status: "completed", source: "automation", reason: "issue_blockers_resolved", payload: { issueId: f.dependentId },
@@ -242,7 +242,7 @@ suite("dependency release", () => {
 
   it("retries a deferred enqueue without repeating a delivered wake", async () => {
     const f = await fixture("cancelled");
-    const enqueueWakeup = vi.fn().mockResolvedValueOnce(null).mockResolvedValue({ id: randomUUID() });
+    const enqueueWakeup = vi.fn().mockResolvedValueOnce(null).mockResolvedValue({ id: randomUUID() } as never);
     const recovery = recoveryService(db, { enqueueWakeup });
     expect((await recovery.reconcileResolvedDependencyWakeBackstop({ companyId: f.companyId })).deferredOrFailed).toBe(1);
     const restarted = recoveryService(db, { enqueueWakeup });

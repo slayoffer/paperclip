@@ -1875,6 +1875,13 @@ describeToolGatewayEmbeddedPostgres("tool gateway service", () => {
     expect(provider).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ["initialize", 401],
+    ["initialize", 403],
+    ["initialize", 503],
+    ["notifications/initialized", 401],
+    ["notifications/initialized", 403],
+    ["notifications/initialized", 503],
   ] as const)("records authentication health without hiding retryable tools during %s with HTTP %s", async (method, status) => {
     const { company, agent, run } = await createRunFixture(db);
     const { connection } = await createRemoteMcpToolFixture(db, company.id);

@@ -459,7 +459,7 @@ describe("runner backlog task creation", () => {
           environmentExecutionWorkspaceSettings: null,
           parsedIssueExecutionWorkspaceSettings: null,
           separateTaskEnvironmentBinding: false,
-          workspaceReuseFallback: false,
+          workspaceReuseFallback: null,
           executionPolicy: selected.executionPolicy,
         },
         environment: selected,

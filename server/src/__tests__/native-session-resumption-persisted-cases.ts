@@ -68,7 +68,7 @@ export function registerPersistedRecoveryCases(legacyAdapterExecute: ReturnType<
           const freshIdentity = {
             ...checkpoint.identity,
             runId: freshRunId,
-            sessionId: executionInput.session.normalizedSessionId,
+            sessionId: executionInput.session.normalizedSessionId!,
           };
           let releaseStart!: () => void;
           const started = new Promise<void>((resolve) => {
@@ -460,7 +460,7 @@ export function registerPersistedRecoveryCases(legacyAdapterExecute: ReturnType<
           assigneeAgentId: agentId,
           workMode: "standard",
         });
-        const directExecute = legacyAdapterExecute.getMockImplementation()!;
+        const directExecute = legacyAdapterExecute.getMockImplementation() as () => Promise<unknown>;
         legacyAdapterExecute.mockImplementationOnce(async () => {
           await db.update(issues).set({ status: "done" }).where(eq(issues.id, freshIssueId));
           return directExecute();
