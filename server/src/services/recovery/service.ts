@@ -6836,7 +6836,7 @@ export function recoveryService(
             actorType: "system",
             actorId: "issue_graph_liveness_backstop",
             agentId,
-            runId: wake.id,
+            runId: opts?.runId ?? null,
             action: "issue.blockers_resolved_wake_emitted",
             entityType: "issue",
             entityId: candidate.id,
