@@ -106,6 +106,7 @@ export function classifyRunAttemptTrigger(input: {
     : "";
   if (detail.includes("webhook") || source === "webhook" || routineTrigger === "webhook") return "webhook";
   if (routineTrigger === "schedule") return "scheduled";
+  if (routineTrigger === "manual") return "manual";
   if (source === "timer" || detail.includes("schedule") || detail.includes("routine") || detail.includes("cron")) {
     return "scheduled";
   }
@@ -630,7 +631,9 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
       if (existing.status === "open") {
         const [updated] = await db.update(budgetIncidents).set({
           windowKind: policy.windowKind,
-          windowStart: start,
+          // A rolling incident keeps its original start; the dismissal key
+          // includes it and a snoozed unchanged warning must not reappear.
+          windowStart: existing.windowKind === policy.windowKind ? existing.windowStart : start,
           windowEnd: end,
           amountLimit: policy.amount,
           amountObserved: sql`${observed.totalExact}::numeric`,

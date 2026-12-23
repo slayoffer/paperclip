@@ -541,11 +541,15 @@ export function createPostgresRunDispatchAdapter(
     const readiness = dependencyReadiness.get(issueId);
     // A verified stall wake runs while its stalled dependency is unresolved,
     // including after a resource wait replaced it with a scheduled retry.
+    const stallRequestedByActorType = readiness && !readiness.isDependencyReady && input.contextSnapshot.blockerStall
+      && input.wakeupRequestId
+      ? await dbOrTx.select({ actor: agentWakeupRequests.requestedByActorType })
+          .from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, input.companyId),
+            eq(agentWakeupRequests.id, input.wakeupRequestId))).then(rows => rows[0]?.actor ?? null)
+      : null;
     const stallAdmitted = readiness && !readiness.isDependencyReady && input.contextSnapshot.blockerStall
-      ? await verifyBlockerStallWake(db, { companyId: input.companyId, issueId, contextSnapshot: input.contextSnapshot,
-          requestedByActorType: input.wakeupRequestId ? await db.select({ actor: agentWakeupRequests.requestedByActorType })
-            .from(agentWakeupRequests).where(and(eq(agentWakeupRequests.companyId, input.companyId),
-              eq(agentWakeupRequests.id, input.wakeupRequestId))).then(rows => rows[0]?.actor ?? null) : null })
+      ? await verifyBlockerStallWake(dbOrTx, { companyId: input.companyId, issueId, contextSnapshot: input.contextSnapshot,
+          requestedByActorType: stallRequestedByActorType })
       : false;
     const responseAdmitted = readiness && !readiness.isDependencyReady
       && input.contextSnapshot.dependencyBlockedInteraction === true

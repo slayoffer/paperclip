@@ -1878,6 +1878,13 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 run, claimedAt, claimValues,
                 agentNameKey: normalizeAgentNameKey(agent.name),
               });
+              if (reviewClaim && issueId) {
+                // The native review claim locks the issue row; charge the
+                // attempt to its current project under the same lock.
+                const [currentIssueProject] = await reviewTx.select({ projectId: issues.projectId }).from(issues)
+                  .where(and(eq(issues.id, issueId), eq(issues.companyId, run.companyId))).limit(1);
+                if (currentIssueProject) currentProjectId = currentIssueProject.projectId ?? null;
+              }
               confirmRunAdmissionStillOpen(reviewClaim);
               return reviewClaim;
             });

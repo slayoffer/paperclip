@@ -127,6 +127,15 @@ export async function getCompanyStopStatus(db: Db, companyId: string): Promise<C
               or(isNotNull(environmentLeases.providerLeaseId), sql`coalesce(${environmentLeases.cleanupStatus}, '') <> 'success'`),
             ),
             eq(environmentLeases.cleanupStatus, "failed"),
+            // A cancelled run's released provider lease without confirmed
+            // termination is still unconfirmed and must be listed for repair.
+            and(
+              inArray(environmentLeases.status, ["released", "expired", "failed"]),
+              sql`${environmentLeases.provider} is distinct from 'local'`,
+              sql`coalesce(${environmentLeases.cleanupStatus}, '') <> 'success'`,
+              sql`coalesce(${environmentLeases.metadata}->'remoteExecutionTermination'->>'state', '') not in ('stopped', 'destroyed')`,
+              sql`exists (select 1 from heartbeat_runs unconfirmed_run where unconfirmed_run.id = ${environmentLeases.heartbeatRunId} and unconfirmed_run.company_id = ${environmentLeases.companyId} and unconfirmed_run.status = 'cancelled')`,
+            ),
           ),
         ),
       ),
