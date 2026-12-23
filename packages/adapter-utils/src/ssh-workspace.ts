@@ -271,6 +271,14 @@ async function restoreWorkspaceRootFromSsh(input: {
           onProgress: input.onProgress,
         })
         : null;
+      const localStagedPatch = importedHead
+        ? await runLocalGit(input.localDir, ["diff", "--cached", "--binary", "--no-color"], {
+          timeout: 60_000,
+          maxBuffer: 64 * 1024 * 1024,
+        }).then(result => result.stdout, () => "")
+        : "";
+      const localStagedPatchPath = path.join(stagingDir, "local-staged.patch");
+      if (localStagedPatch.trim()) await fs.writeFile(localStagedPatchPath, localStagedPatch);
       await syncDirectoryFromSsh({
         spec: input.spec,
         remoteDir,
@@ -296,10 +304,17 @@ async function restoreWorkspaceRootFromSsh(input: {
           }
           : undefined,
         // integrateImportedGitHead moves the branch with update-ref, which leaves the index
-        // on the old tip. Reset it to HEAD as the sandbox restore does (#8595).
+        // on the old tip. Reset it to HEAD as the sandbox restore does (#8595), then
+        // reapply any local staged changes captured before the restore.
         afterApply: importedHead
           ? async () => {
             await resetLocalGitIndexToHead({ localDir: input.localDir });
+            if (localStagedPatch.trim()) {
+              await runLocalGit(input.localDir, ["apply", "--cached", "--binary", "--whitespace=nowarn", localStagedPatchPath], {
+                timeout: 60_000,
+                maxBuffer: 1024 * 1024,
+              });
+            }
           }
           : undefined,
       });

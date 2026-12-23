@@ -94,10 +94,7 @@ it.each([0, 255])("rejects an early SSH input closure without crashing (exit %s)
   await writeFile(path.join(root, "bin/ssh"), `#!/bin/sh
 for arg do command=$arg; done
 printf '%s\\n' "$command" >> '${calls}'
-case "$command" in
-  *'cat >'*) exit ${exitCode} ;;
-  *) exec /bin/sh -c "$command" ;;
-esac
+exit ${exitCode}
 `, { mode: 0o700 });
   // A separate process proves that an unhandled stream error cannot escape the caller.
   const source = new URL("./ssh-command.ts", import.meta.url).href;
@@ -148,8 +145,9 @@ it.each(["in_place", "copy"])("delivers values and stdin without argv exposure i
   try {
     expect(target.args.join(" ")).not.toContain(sentinel);
     expect(target.args.join(" ")).not.toContain(special);
-    expect(target.args.at(-1)).toContain("Paperclip SSH writer");
-    const result = await shell(target.args.at(-1)!, "provider input\n");
+    const remoteScript = Buffer.from(target.stdinPrefix.trim(), "base64").toString("utf8");
+    expect(remoteScript).toContain("Paperclip SSH writer");
+    const result = await shell(target.args.at(-1)!, target.stdinPrefix + "provider input\n");
     expect(JSON.parse(result.stdout.trim())).toEqual({ value: sentinel, custom: special, cwd, input: "provider input\n", exposed: false });
   } finally { await target.cleanup(); }
 });

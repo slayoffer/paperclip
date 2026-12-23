@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -40,8 +40,18 @@ async function execute(remoteCwd: string, remoteWorkspacePath: string, runId?: s
     env: runId ? { PAPERCLIP_RUN_ID: runId } : {},
   });
   try {
-    // Execute the exact remote shell argument, without an SSH server.
-    return await exec("sh", ["-c", target.args.at(-1)!]);
+    // Execute the exact remote command protocol, without an SSH server.
+    const child = spawn("sh", ["-c", target.args.at(-1)!], { stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", (data) => { stdout += data; });
+    child.stderr.on("data", (data) => { stderr += data; });
+    child.stdin.end(target.stdinPrefix);
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", resolve);
+    });
+    if (code !== 0) throw Object.assign(new Error(`Command failed with exit code ${code}`), { code, stdout, stderr });
+    return { stdout, stderr };
   } finally {
     await target.cleanup();
   }
