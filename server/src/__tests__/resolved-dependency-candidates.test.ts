@@ -10,7 +10,7 @@ const earlierPredicate = sql`exists (select 1 from ${issueRelations} r where r.c
     and not exists (select 1 from ${issueRelations} r inner join ${issues} blocker
       on blocker.id = r.issue_id and blocker.company_id = r.company_id
       where r.company_id = ${issues.companyId} and r.related_issue_id = ${issues.id}
-        and r.type = 'blocks' and blocker.status <> 'done')`;
+        and r.type = 'blocks' and blocker.status not in ('done', 'cancelled'))`;
 
 describeIssueRecovery("resolved dependency candidates", () => {
   const state = issueRecoveryFixture();
@@ -39,7 +39,7 @@ describeIssueRecovery("resolved dependency candidates", () => {
     await blockedGraph(f.companyId, f.agentId, 40);
     const current = await candidates(f.companyId, resolvedDependencyCandidate);
     expect(current).toEqual(await candidates(f.companyId, earlierPredicate));
-    expect(current).toHaveLength(10);
+    expect(current).toHaveLength(20);
   });
   it("finds a targeted issue even after more than one page of earlier candidates", async () => {
     const f = await state.fixture();

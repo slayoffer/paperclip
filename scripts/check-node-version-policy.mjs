@@ -5,9 +5,10 @@ import { isNode24ImageTag } from "./node-image-policy.mjs";
 import { applicationNodePolicy, applicationNodeWorkflows } from "./application-node-policy.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const piDistributionManifest = path.join(
-  repoRoot, "packages/paperclip-runner/scripts/pi-distribution/package.json",
-);
+const pinnedDistributionManifests = new Set([
+  path.join(repoRoot, "packages/paperclip-runner/scripts/pi-distribution/package.json"),
+  path.join(repoRoot, "packages/paperclip-runner/scripts/kimi-distribution/package.json"),
+]);
 const expectedEngine = ">=24.22.1";
 const expectedTypes = "^24.0.0";
 const failures = [];
@@ -35,9 +36,10 @@ walk(repoRoot, (filePath) => {
       failures.push(`${relative(filePath)}: ${section}.@types/node must be ${expectedTypes}, found ${specifier}`);
     }
   }
-  // This isolated manifest is hashed into Pi's trusted closure. Its runtime
-  // uses pi-node-pins.ts, independently of the application's Node requirement.
-  const manifestEngine = filePath === piDistributionManifest
+  // These isolated manifests are hashed into their provider runtime closures.
+  // Their runtimes use pinned provider Node releases, independently of the
+  // application's Node requirement.
+  const manifestEngine = pinnedDistributionManifests.has(filePath)
     ? ">=24.11.0"
     : expectedEngine;
   if (manifest.engines?.node !== manifestEngine) {
