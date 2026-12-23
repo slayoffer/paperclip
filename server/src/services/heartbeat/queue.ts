@@ -119,7 +119,7 @@ import {
   sql,
 } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import {
+import { budgetRunAttempts,
   agents,
   agentWakeupRequests,
   activityLog,
@@ -2100,6 +2100,15 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         .returning()
         .then((rows) => rows[0] ?? null);
       if (!released) return;
+
+      await tx
+        .update(budgetRunAttempts)
+        .set({ outcome: "blocked" })
+        .where(and(
+          eq(budgetRunAttempts.companyId, released.companyId),
+          eq(budgetRunAttempts.heartbeatRunId, released.id),
+          eq(budgetRunAttempts.outcome, "admitted"),
+        ));
 
       if (released.wakeupRequestId) {
         await tx

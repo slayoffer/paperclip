@@ -134,6 +134,10 @@ export function CeoStrategyPayload({ payload }: { payload: Record<string, unknow
 export function BudgetOverridePayload({ payload }: { payload: Record<string, unknown> }) {
   const budgetAmount = typeof payload.budgetAmount === "number" ? payload.budgetAmount : null;
   const observedAmount = typeof payload.observedAmount === "number" ? payload.observedAmount : null;
+  const isRunCap = payload.metric === "attempted_runs";
+  const formatAmount = (value: number) => isRunCap
+    ? `${Math.round(value)} ${Math.round(value) === 1 ? "run" : "runs"}`
+    : formatCents(value);
   return (
     <div className="mt-3 space-y-1.5 text-sm">
       <PayloadField label="Scope" value={payload.scopeName ?? payload.scopeType} />
@@ -141,7 +145,7 @@ export function BudgetOverridePayload({ payload }: { payload: Record<string, unk
       <PayloadField label="Metric" value={payload.metric} />
       {(budgetAmount !== null || observedAmount !== null) ? (
         <div className="rounded-md bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-          Limit {budgetAmount !== null ? formatCents(budgetAmount) : "—"} · Observed {observedAmount !== null ? formatCents(observedAmount) : "—"}
+          Limit {budgetAmount !== null ? formatAmount(budgetAmount) : "—"} · Observed {observedAmount !== null ? formatAmount(observedAmount) : "—"}
         </div>
       ) : null}
       {!!payload.guidance && (

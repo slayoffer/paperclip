@@ -19,6 +19,7 @@ import { notifyChatInboundWakeNotices } from "./chat-inbound-wake-notice-notific
 import { notifyDeferredExecutionEligibility } from "./deferred-execution-notifications.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
 import { environmentService } from "./environments.js";
+import { sharesRemoteWorkspaceInsteadOfSandbox } from "./environment-run-lease-settlement.js";
 import { notifyExternalObjectRefresh } from "./external-object-refresh-notifications.js";
 import { notifyGitHubCompanyChange } from "./github-connection-notifications.js";
 import { notifyCompanyRetentionWork } from "./retention-work-notifications.js";
@@ -224,7 +225,7 @@ export async function emergencyStopCompany(
     await tx
       .update(companies)
       .set({
-        status: "paused",
+        status: existing.status === "archived" ? "archived" : "paused",
         pauseReason: "emergency_stop",
         pausedAt: now,
         stopReason: normalizedReason,
@@ -285,6 +286,12 @@ export async function emergencyStopCompany(
     // Request provider shutdown for active browser_use_sessions via the browser
     // worker (never overwrite provider-backed sessions to terminal without
     // provider confirmation, and never clear leaseToken while a worker owns it).
+    const activeBrowserRun = sql`exists (
+      select 1 from ${browserUseRuns}
+      where ${browserUseRuns.companyId} = ${browserUseSessions.companyId}
+        and ${browserUseRuns.sessionId} = ${browserUseSessions.id}
+        and ${browserUseRuns.status} not in (${sql.join(TERMINAL_BROWSER_RUN_STATUSES.map(status => sql`${status}`), sql`, `)})
+    )`;
     const providerBrowserSessions = await tx
       .update(browserUseSessions)
       .set({
@@ -297,7 +304,7 @@ export async function emergencyStopCompany(
       .where(
         and(
           eq(browserUseSessions.companyId, companyId),
-          isNotNull(browserUseSessions.providerSessionId),
+          or(isNotNull(browserUseSessions.providerSessionId), activeBrowserRun),
           notInArray(browserUseSessions.status, [...TERMINAL_BROWSER_SESSION_STATUSES]),
         ),
       )
@@ -319,6 +326,7 @@ export async function emergencyStopCompany(
         and(
           eq(browserUseSessions.companyId, companyId),
           isNull(browserUseSessions.providerSessionId),
+          sql`not ${activeBrowserRun}`,
           notInArray(browserUseSessions.status, [...TERMINAL_BROWSER_SESSION_STATUSES]),
         ),
       )
@@ -342,7 +350,9 @@ export async function emergencyStopCompany(
     const activeLeases = await tx
       .select({
         id: environmentLeases.id,
+        provider: environmentLeases.provider,
         providerLeaseId: environmentLeases.providerLeaseId,
+        metadata: environmentLeases.metadata,
       })
       .from(environmentLeases)
       .where(
@@ -384,7 +394,12 @@ export async function emergencyStopCompany(
       try {
         await deps.cancelRun(run.id, stopMessage, { errorCode: "company_emergency_stop" });
       } catch (error) {
-        logger.warn({ err: error, companyId, runId: run.id }, "Emergency STOP run cancellation failed; falling back to direct DB cancellation");
+        if (run.status === "running") {
+          logger.warn({ err: error, companyId, runId: run.id },
+            "Emergency STOP run cancellation failed; running execution remains unconfirmed");
+          continue;
+        }
+        logger.warn({ err: error, companyId, runId: run.id }, "Emergency STOP run cancellation failed; falling back for unstarted run");
         await db
           .update(heartbeatRuns)
           .set({
@@ -398,7 +413,7 @@ export async function emergencyStopCompany(
             and(
               eq(heartbeatRuns.id, run.id),
               eq(heartbeatRuns.companyId, companyId),
-              inArray(heartbeatRuns.status, ["queued", "scheduled_retry", "running"]),
+              inArray(heartbeatRuns.status, ["queued", "scheduled_retry"]),
             ),
           );
       }
@@ -406,9 +421,15 @@ export async function emergencyStopCompany(
   }
 
   const releaseLease = deps.releaseLease ?? environmentService(db).releaseLease;
+  const leaseReader = environmentService(db);
   for (const lease of captured.activeLeases) {
     try {
-      if (lease.providerLeaseId) {
+      const current = await leaseReader.getLeaseById(lease.id);
+      if (!current) continue;
+      const termination = (current.metadata as { remoteExecutionTermination?: { state?: string } } | null)
+        ?.remoteExecutionTermination;
+      if (current.cleanupStatus === "success" || termination?.state === "destroyed") continue;
+      if (lease.providerLeaseId && !sharesRemoteWorkspaceInsteadOfSandbox({ provider: lease.provider, metadata: lease.metadata })) {
         await releaseLease(lease.id, "pending_cleanup", {
           failureReason: "company_emergency_stop",
           cleanupStatus: "pending",

@@ -155,11 +155,13 @@ function pendingFinalizeBlockerCondition(companyId: string, issueId: SQL, worksp
           )
         )
         and not (
-          coalesce(latest_blocker_operation.heartbeat_run_id, blocker_workspace_facts.heartbeat_run_id) is not null
+          coalesce(latest_blocker_operation.heartbeat_run_id,
+            case when latest_blocker_operation.started_at is null then blocker_workspace_facts.heartbeat_run_id end) is not null
           and exists (
             select 1 from heartbeat_runs stopped_owner_run
             where stopped_owner_run.company_id = ${companyId}::uuid
-              and stopped_owner_run.id = coalesce(latest_blocker_operation.heartbeat_run_id, blocker_workspace_facts.heartbeat_run_id)
+              and stopped_owner_run.id = coalesce(latest_blocker_operation.heartbeat_run_id,
+                case when latest_blocker_operation.started_at is null then blocker_workspace_facts.heartbeat_run_id end)
               and stopped_owner_run.status in ('failed', 'cancelled', 'timed_out', 'interrupted')
               and coalesce(stopped_owner_run.native_issue_id::text, stopped_owner_run.issue_id::text,
                 case when jsonb_typeof(stopped_owner_run.context_snapshot->'issueId') = 'string'
