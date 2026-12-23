@@ -260,4 +260,33 @@ describeEmbeddedPostgres("applyPendingMigrations", () => {
       status: "upToDate",
     });
   }, 20_000);
+
+  it("recognizes a legacy fork migration name after the renumbering", async () => {
+    const connectionString = await createTempDatabase();
+    const sql = postgres(connectionString, { max: 1, onnotice: () => {} });
+    try {
+      await sql.unsafe(`ALTER TABLE "drizzle"."__drizzle_migrations" ADD COLUMN name text`);
+      const entries = await fs.promises.readdir(new URL("./migrations", import.meta.url), { withFileTypes: true });
+      const byHash = new Map<string, string>();
+      for (const entry of entries) {
+        if (!entry.isFile() || !entry.name.endsWith(".sql")) continue;
+        const content = await fs.promises.readFile(new URL(`./migrations/${entry.name}`, import.meta.url), "utf8");
+        byHash.set(createHash("sha256").update(content).digest("hex"), entry.name);
+      }
+      const rows = await sql.unsafe<{ id: number; hash: string }[]>(
+        `SELECT id, hash FROM "drizzle"."__drizzle_migrations"`,
+      );
+      for (const row of rows) {
+        const name = byHash.get(row.hash);
+        if (name) await sql.unsafe(`UPDATE "drizzle"."__drizzle_migrations" SET name = $1 WHERE id = $2`, [name, row.id]);
+      }
+      await sql.unsafe(`UPDATE "drizzle"."__drizzle_migrations" SET name = '0376_simple_sleeper.sql' WHERE name = '0534_simple_sleeper.sql'`);
+    } finally {
+      await sql.end();
+    }
+
+    await expect(inspectMigrations(connectionString)).resolves.toMatchObject({
+      status: "upToDate",
+    });
+  }, 20_000);
 });

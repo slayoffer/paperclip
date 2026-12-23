@@ -1,4 +1,4 @@
-import { link, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -73,6 +73,32 @@ describe("SSH command-managed argv", () => {
     await expect(syncing.syncIn!([{ operationId: "directory", files }])).rejects.toThrow("archive files only");
     expect(vi.mocked(spawn).mock.calls).toHaveLength(calls);
     await expect(syncing.syncOut!([], { minimumTimeoutMs: Infinity })).rejects.toThrow("Invalid SSH transfer timeout");
+  });
+
+  it("downloads a preserved-source directory over SSH with exact names, exclusions, and permissions", async () => {
+    const syncing = await runner(true);
+    const workspace = await mkdtemp(path.join(os.tmpdir(), "ssh-dir-download-"));
+    roots.push(workspace);
+    const source = path.join(workspace, "source"), target = path.join(workspace, "target");
+    await mkdir(path.join(source, "nested"), { recursive: true });
+    await writeFile(path.join(source, "._keep"), "apple double");
+    await writeFile(path.join(source, "skip.txt"), "excluded");
+    await writeFile(path.join(source, "nested", "run.sh"), "#!/bin/sh\n", { mode: 0o751 });
+    await symlink("nested/run.sh", path.join(source, "link"));
+
+    await syncing.syncOut!([{ operationId: "directory", files: [{
+      kind: "directory", sourcePath: source, targetPath: target,
+      followSymlinks: false, preserveSourceEntries: true, exclude: ["skip.txt"],
+    }] }]);
+
+    expect(await readFile(path.join(target, "._keep"), "utf8")).toBe("apple double");
+    expect(await readFile(path.join(target, "nested", "run.sh"), "utf8")).toBe("#!/bin/sh\n");
+    expect((await lstat(path.join(target, "nested", "run.sh"))).mode & 0o777).toBe(0o751);
+    expect(await readlink(path.join(target, "link"))).toBe("nested/run.sh");
+    await expect(lstat(path.join(target, "skip.txt"))).rejects.toThrow();
+    await expect(syncing.syncOut!([{ operationId: "linked", files: [{
+      kind: "directory", sourcePath: source, targetPath: `${target}-linked`, followSymlinks: true,
+    }] }])).rejects.toThrow("archive files only");
   });
 
   it("terminates a stalled archive upload at its bounded deadline", async () => {

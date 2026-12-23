@@ -238,17 +238,20 @@ export async function syncDirectoryFromSsh(input: {
   excludedCacheDirectories?: string[];
   literalExclude?: string[];
   preserveLocalEntries?: string[];
+  /** Keep exact entry names and permissions (for preserved-source outbound copies). */
+  preserveSourceEntries?: boolean;
   onProgress?: RuntimeProgressSink;
   progressLabel?: string;
 }): Promise<void> {
   const auth = await createSshAuthArgs(input.spec);
   const literalExclude = [...(input.literalExclude ?? []), ...(input.excludedCacheDirectories ?? [])];
   const stagingDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-sync-back-"));
+  const includeAppleDouble = input.preserveSourceEntries !== true;
   const remoteTarScript = needsWorkspacePathFile(input.exclude, literalExclude)
-    ? workspaceTarScript({ root: input.remoteDir, exclude: input.exclude ?? [], literal: literalExclude })
+    ? workspaceTarScript({ root: input.remoteDir, exclude: input.exclude ?? [], literal: literalExclude, includeAppleDouble })
     : [
     `cd ${shellQuote(input.remoteDir)}`,
-    `tar ${[...tarExcludeArgs(input.exclude, literalExclude).map(shellQuote), "-cf", "-", "."].join(" ")}`,
+    `tar ${[...tarExcludeArgs(input.exclude, literalExclude, includeAppleDouble).map(shellQuote), "-cf", "-", "."].join(" ")}`,
   ].join(" && ");
   const sshArgs = [
     ...auth.args,
@@ -278,7 +281,7 @@ export async function syncDirectoryFromSsh(input: {
       const ssh = spawn("ssh", sshArgs, {
         stdio: ["pipe", "pipe", "pipe"],
       });
-      const tar = spawn("tar", ["-xf", "-", "-C", stagingDir], {
+      const tar = spawn("tar", [...(input.preserveSourceEntries === true ? ["-p"] : []), "-xf", "-", "-C", stagingDir], {
         stdio: ["pipe", "ignore", "pipe"],
         env: tarSpawnEnv(),
       });

@@ -20,8 +20,8 @@ const PROJECT_ENVIRONMENT_OVERLAP = {
 } as const;
 
 // The fork line renumbered its 0375..0383 migrations to 0533..0541 after the
-// v2026.1221.0 merge. Existing fork databases recorded the old file hashes;
-// keep each old hash mapped to its renamed migration so those rows stay applied.
+// v2026.1221.0 merge. Existing fork databases recorded the old file hashes or
+// names; keep each old value mapped to its renamed migration so those rows stay applied.
 const RENAMED_MIGRATION_LEGACY_HASHES: Record<string, readonly string[]> = {
   "0533_exotic_magus.sql": ["8034a34be544d3bb5f85d2d3838c740974fab42624e7c53892d83cca38929e27"],
   "0534_simple_sleeper.sql": ["8cacbe6e521d03570fa18a9e94946d83175ac3203196f200f59860a9bf79acd2"],
@@ -33,6 +33,27 @@ const RENAMED_MIGRATION_LEGACY_HASHES: Record<string, readonly string[]> = {
   "0540_last_meteorite.sql": ["35f72df76ce8ff47c0abef040cb4436bd5ea25e167be100707c98afbbf6409ef"],
   "0541_hot_enchantress.sql": ["7e1d0898a05d3e33244c0cb4105b77b96c19a450a5a0741b4d37aeb5945fbc12"],
 };
+const RENAMED_MIGRATION_LEGACY_NAMES: Record<string, string> = {
+  "0375_exotic_magus.sql": "0533_exotic_magus.sql",
+  "0376_simple_sleeper.sql": "0534_simple_sleeper.sql",
+  "0377_strange_romulus.sql": "0535_strange_romulus.sql",
+  "0378_wide_sersi.sql": "0536_wide_sersi.sql",
+  "0379_panoramic_blink.sql": "0537_panoramic_blink.sql",
+  "0380_shocking_ultron.sql": "0538_shocking_ultron.sql",
+  "0381_curly_squirrel_girl.sql": "0539_curly_squirrel_girl.sql",
+  "0382_last_meteorite.sql": "0540_last_meteorite.sql",
+  "0383_hot_enchantress.sql": "0541_hot_enchantress.sql",
+};
+
+function canonicalMigrationName(name: string): string {
+  return RENAMED_MIGRATION_LEGACY_NAMES[name] ?? name;
+}
+
+function migrationNameAliases(fileName: string): string[] {
+  return Object.entries(RENAMED_MIGRATION_LEGACY_NAMES)
+    .filter(([, canonical]) => canonical === fileName)
+    .map(([legacy]) => legacy);
+}
 
 function createUtilitySql(url: string) {
   return postgres(url, { max: 1, onnotice: () => {} });
@@ -892,7 +913,11 @@ async function migrationHistoryEntryExists(
 ): Promise<boolean> {
   const predicates: string[] = [];
   if (columnNames.has("hash")) predicates.push(`hash = ${quoteLiteral(hash)}`);
-  if (columnNames.has("name")) predicates.push(`name = ${quoteLiteral(migrationFile)}`);
+  if (columnNames.has("name")) {
+    for (const name of [migrationFile, ...migrationNameAliases(migrationFile)]) {
+      predicates.push(`name = ${quoteLiteral(name)}`);
+    }
+  }
   if (predicates.length === 0) return false;
 
   const rows = await sql.unsafe<{ one: number }[]>(
@@ -1422,7 +1447,7 @@ async function loadAppliedMigrations(
 
   if (columnNames.has("name")) {
     const rows = await sql.unsafe<{ name: string }[]>(`SELECT name FROM ${qualifiedTable} ORDER BY id`);
-    return rows.map((row) => row.name).filter((name): name is string => Boolean(name));
+    return [...new Set(rows.map((row) => canonicalMigrationName(row.name)).filter((name): name is string => Boolean(name)))];
   }
 
   if (columnNames.has("hash")) {

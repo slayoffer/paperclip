@@ -132,7 +132,7 @@ export function interactionResolutionOutboxService(db: Db,
   }
   async function hasPending() {
     return (await db.select({ id: interactionResolutionOutbox.interactionId }).from(interactionResolutionOutbox)
-      .where(isNull(interactionResolutionOutbox.deliveredAt)).limit(1)).length > 0;
+      .where(and(isNull(interactionResolutionOutbox.deliveredAt), isNull(interactionResolutionOutbox.failedAt))).limit(1)).length > 0;
   }
   return { deliver, sweepPending, hasPending };
 }

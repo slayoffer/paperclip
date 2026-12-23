@@ -39,7 +39,8 @@ async function transferSshWorkspaceFiles(spec: SshRemoteExecutionSpec, direction
   if (!Number.isFinite(minimumTimeoutMs) || minimumTimeoutMs <= 0) throw new Error("Invalid SSH transfer timeout");
   const timeoutMs = Math.min(MAX_SANDBOX_SYNC_TIMEOUT_MS, Math.max(300_000, minimumTimeoutMs));
   for (const operation of operations) {
-    if (operation.postUploadCommands?.length || operation.files.some(file => file.kind !== "file")) {
+    if (operation.postUploadCommands?.length || operation.files.some(file =>
+      file.kind !== "file" && !(direction === "out" && file.kind === "directory" && file.followSymlinks !== true))) {
       throw new Error("SSH workspace transport supports archive files only");
     }
   }
@@ -54,6 +55,17 @@ async function transferSshWorkspaceFiles(spec: SshRemoteExecutionSpec, direction
         await streamLocalFileToSsh({ spec, localFile: file.sourcePath, timeoutMs,
           remoteScript: `umask 077; trap ${shellQuote(`rm -f ${shellQuote(temporary)}`)} EXIT; cat > ${shellQuote(temporary)} && mv -f ${shellQuote(temporary)} ${shellQuote(file.targetPath)}` });
         bytesTransferred += source.size;
+      } else if (file.kind === "directory") {
+        const { syncDirectoryFromSsh } = await import("./ssh-sync.js");
+        const preserveSourceEntries = file.preserveSourceEntries === true;
+        await syncDirectoryFromSsh({
+          spec,
+          remoteDir: file.sourcePath,
+          localDir: file.targetPath,
+          ...(preserveSourceEntries
+            ? { literalExclude: file.exclude ?? [], preserveSourceEntries: true }
+            : { exclude: file.exclude ?? [] }),
+        });
       } else {
         await streamSshToLocalFile({ spec, localFile: file.targetPath, timeoutMs, exclusive: true,
           remoteScript: `test -f ${shellQuote(file.sourcePath)} && test ! -L ${shellQuote(file.sourcePath)} && cat ${shellQuote(file.sourcePath)}` });

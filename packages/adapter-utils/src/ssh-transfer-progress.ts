@@ -14,8 +14,8 @@ import { createSshAuthArgs } from "./ssh-auth.js";
 import { runSshScript } from "./ssh-command.js";
 import { isRelativePathOrDescendant } from "./exclude-patterns.js";
 
-export function tarExcludeArgs(exclude: string[] | undefined, literalExclude: string[] = []): string[] {
-  const combined = ["._*", ...(exclude ?? []),
+export function tarExcludeArgs(exclude: string[] | undefined, literalExclude: string[] = [], includeAppleDouble = true): string[] {
+  const combined = [...(includeAppleDouble ? ["._*"] : []), ...(exclude ?? []),
     ...literalExclude.map((entry) => entry === "." ? "." : `./${entry.replace(/[\\*?[\]]/g, "\\$&")}`)];
   return combined.flatMap((entry) => ["--exclude", entry]);
 }
