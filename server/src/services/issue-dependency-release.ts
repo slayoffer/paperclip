@@ -42,8 +42,9 @@ export async function releaseReadyDependencyWait(db: Db, companyId: string, issu
     if (!issue || issue.conversationAgentId || issue.status !== "blocked" ||
       issue.executionRunId || issue.checkoutRunId || issue.monitorNextCheckAt ||
       issue.executionState?.status === "pending") return null;
-    if (issue.unblockDescriptor &&
-      !(await isStaleIssueOnlyWait(tx, issue, issue.unblockDescriptor))) return null;
+    const staleDescriptor = issue.unblockDescriptor &&
+      await isStaleIssueOnlyWait(tx, issue, issue.unblockDescriptor);
+    if (issue.unblockDescriptor && !staleDescriptor) return null;
     const readiness = (await listIssueDependencyReadinessMap(tx, companyId, [issueId])).get(issueId);
     if (!readiness?.isDependencyReady || !readiness.blockerIssueIds.length) return null;
     const [interaction] = await tx.select({ id: issueThreadInteractions.id }).from(issueThreadInteractions)
@@ -63,7 +64,7 @@ export async function releaseReadyDependencyWait(db: Db, companyId: string, issu
     await tx.update(issues).set({ status: "todo", updatedAt: new Date(),
       statusVersion: sql`${issues.statusVersion} + 1`, unblockDescriptor: null,
     }).where(and(eq(issues.companyId, companyId), eq(issues.id, issueId), eq(issues.status, "blocked"),
-      isNull(issues.unblockDescriptor)));
+      staleDescriptor ? undefined : isNull(issues.unblockDescriptor)));
     return persistActivity(tx as unknown as Db, { companyId, actorType: "system", actorId: "dependency_release",
       action: "issue.updated", entityType: "issue", entityId: issueId,
       details: { status: "todo", previousStatus: "blocked", reason: "issue_blockers_resolved",
