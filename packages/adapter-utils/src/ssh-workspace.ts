@@ -260,6 +260,7 @@ async function restoreWorkspaceRootFromSsh(input: {
     const importedRef = restoreGitHistory
       ? `refs/paperclip/ssh-sync/imported/${randomUUID()}`
       : null;
+    let localStagedPatchPath: string | null = null;
     try {
       const importedHead = restoreGitHistory
         ? await exportGitWorkspaceFromSsh({
@@ -277,7 +278,7 @@ async function restoreWorkspaceRootFromSsh(input: {
           maxBuffer: 64 * 1024 * 1024,
         }).then(result => result.stdout, () => "")
         : "";
-      const localStagedPatchPath = path.join(stagingDir, "local-staged.patch");
+      localStagedPatchPath = path.join(os.tmpdir(), `paperclip-ssh-staged-${randomUUID()}.patch`);
       if (localStagedPatch.trim()) await fs.writeFile(localStagedPatchPath, localStagedPatch);
       await syncDirectoryFromSsh({
         spec: input.spec,
@@ -310,7 +311,7 @@ async function restoreWorkspaceRootFromSsh(input: {
           ? async () => {
             await resetLocalGitIndexToHead({ localDir: input.localDir });
             if (localStagedPatch.trim()) {
-              await runLocalGit(input.localDir, ["apply", "--cached", "--binary", "--whitespace=nowarn", localStagedPatchPath], {
+              await runLocalGit(input.localDir, ["apply", "--cached", "--binary", "--whitespace=nowarn", localStagedPatchPath!], {
                 timeout: 60_000,
                 maxBuffer: 1024 * 1024,
               });
@@ -326,6 +327,7 @@ async function restoreWorkspaceRootFromSsh(input: {
         }).catch(() => undefined);
       }
       await fs.rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+      if (localStagedPatchPath) await fs.rm(localStagedPatchPath, { force: true }).catch(() => undefined);
       if (filteredBaseline || !suppliedBaseline) await disposeDirectorySnapshot(baseline);
     }
     return;
