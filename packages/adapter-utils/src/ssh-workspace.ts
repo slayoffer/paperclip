@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { PROJECT_REPOSITORIES_DIR } from "./git-workspace-sync.js";
+import { listProjectRepositoryStagingPaths, PROJECT_REPOSITORIES_DIR } from "./git-workspace-sync.js";
 import type { DirectorySnapshot } from "./workspace-restore-merge.js";
 import { captureDirectorySnapshot, disposeDirectorySnapshot, mergeDirectoryWithBaseline, selectDirectorySnapshot } from "./workspace-restore-merge.js";
 import { scheduleSshWorkspaceOperation, timeWorkspaceStep } from "./workspace-operation-schedule.js";
@@ -24,7 +24,7 @@ import {
   excludeProjectRepositoriesOnSsh,
 } from "./ssh-git.js";
 
-export function prepareWorkspaceForSshExecution(input: Parameters<typeof prepareWorkspaceForSshExecutionInner>[0]): Promise<{ gitBacked: boolean; repositories?: string[] }> {
+export function prepareWorkspaceForSshExecution(input: Parameters<typeof prepareWorkspaceForSshExecutionInner>[0]): Promise<{ gitBacked: boolean; repositories?: string[]; excludedPaths?: string[] }> {
   return scheduleSshWorkspaceOperation(input.onProgress, "prepare", () => prepareWorkspaceForSshExecutionInner(input));
 }
 
@@ -45,9 +45,11 @@ async function prepareWorkspaceForSshExecutionInner(input: {
   workspaceFileMode?: "all";
   workspaceExclude?: string[];
   syncPolicy?: SshWorkspaceSyncPolicy;
-}): Promise<{ gitBacked: boolean; repositories?: string[] }> {
+}): Promise<{ gitBacked: boolean; repositories?: string[]; excludedPaths?: string[] }> {
   const remoteDir = input.remoteDir ?? input.spec.remoteCwd;
   const policy = input.syncPolicy ?? createSshWorkspaceSyncPolicy();
+  const excludedPaths = await listProjectRepositoryStagingPaths(input.localDir);
+  const excludedResult = excludedPaths.length > 0 ? { excludedPaths } : {};
   const gitSnapshot = input.workspaceFileMode === "all" ? null : await timeWorkspaceStep(
     input.onProgress, "Git snapshot", () => readLocalGitWorkspaceSnapshot(input.localDir),
   );
@@ -57,7 +59,7 @@ async function prepareWorkspaceForSshExecutionInner(input: {
       || await hasLocalCacheMarker(path.join(input.localDir, PROJECT_REPOSITORIES_DIR));
     const repositories = taggedAncestor ? [] : await listLocalProjectRepositories(input.localDir);
     const exclude = await sshWorkspaceExcludes({ policy, localDir: input.localDir,
-      exclude: [".paperclip-runtime", ...SSH_WORKSPACE_EXCLUDES, ...(repositories.length > 0 ? [PROJECT_REPOSITORIES_DIR] : [])],
+      exclude: [".paperclip-runtime", ...SSH_WORKSPACE_EXCLUDES, ...(repositories.length > 0 ? [PROJECT_REPOSITORIES_DIR] : excludedPaths)],
       onProgress: input.onProgress });
     await transportGitWorkspaceToSsh({
       spec: input.spec,
@@ -89,11 +91,11 @@ async function prepareWorkspaceForSshExecutionInner(input: {
         progressLabel: relative,
       });
     }
-    return { gitBacked: true, ...(repositories.length > 0 ? { repositories } : {}) };
+    return { gitBacked: true, ...(repositories.length > 0 ? { repositories } : {}), ...excludedResult };
   }
 
   const exclude = await sshWorkspaceExcludes({ policy, localDir: input.localDir,
-    exclude: [".paperclip-runtime", ...SSH_WORKSPACE_EXCLUDES, ...(input.workspaceFileMode === "all" ? input.workspaceExclude ?? [] : [])],
+    exclude: [".paperclip-runtime", ...SSH_WORKSPACE_EXCLUDES, ...excludedPaths, ...(input.workspaceFileMode === "all" ? input.workspaceExclude ?? [] : [])],
     onProgress: input.onProgress });
   await clearRemoteDirectory({
     spec: input.spec,
@@ -110,7 +112,7 @@ async function prepareWorkspaceForSshExecutionInner(input: {
     onProgress: input.onProgress,
     progressLabel: "workspace",
   }));
-  return { gitBacked: false };
+  return { gitBacked: false, ...excludedResult };
 }
 
 export function restoreWorkspaceFromSshExecution(input: Parameters<typeof restoreWorkspaceFromSshExecutionInner>[0]): Promise<void> {

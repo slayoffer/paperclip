@@ -4,7 +4,7 @@ import { unprocessable } from "../errors.js";
 import { type IssueThreadInteractionResolverRestriction } from "./issue-thread-interaction-resolution.js";
 
 export type InteractionActor = {
-  via: import("@paperclipai/shared").ResolutionVia | null;
+  via?: import("@paperclipai/shared").ResolutionVia | null;
   identityContextId?: string | null;
   agentId?: string | null;
   runId?: string | null;
@@ -262,6 +262,9 @@ export function normalizeQuestionAnswers(args: {
     const otherText = args.textQuestionIds?.has(answer.questionId)
       ? answer.otherText ?? ""
       : normalizeEscapedLineBreaks(answer.otherText ?? "").trim();
+    if (otherText && question.allowOther === false && !question.options.some(option => option.freeText)) {
+      throw unprocessable(`Question ${answer.questionId} only allows listed options`);
+    }
     if (!otherText.trim() && question.options.some((option) => option.freeText && uniqueOptionIds.includes(option.id))) {
       throw unprocessable(
         `Question ${answer.questionId} requires text for the selected free-text option. ` +

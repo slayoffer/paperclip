@@ -168,7 +168,11 @@ async function createApp(db: unknown = createEmptyRelationReadDb()) {
   return app;
 }
 
-function makeIssue() {
+function makeIssue(): {
+  id: string; companyId: string; status: string; assigneeAgentId: string; assigneeUserId: null;
+  createdByUserId: string; identifier: string; title: string; description: string | null;
+  priority: string; executionPolicy: null; executionState: null; updatedAt: Date;
+} {
   return {
     id: "11111111-1111-4111-8111-111111111111",
     companyId: "company-1",

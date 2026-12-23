@@ -41,6 +41,7 @@ export function workspacePathWalkScript(input: {
   followSymlinks?: boolean;
   scratchPatterns?: readonly string[];
   pruneTaggedCaches?: boolean;
+  includeAppleDouble?: boolean;
 }): string {
   const literalCases = input.literal.map((entry) => shellQuote(entry)).join("|");
   const scan = input.scratchPatterns !== undefined;
@@ -54,7 +55,7 @@ export function workspacePathWalkScript(input: {
   return `set -e
 workspace_path_excluded() {
   ${literalCases ? `case "\${1#./}" in ${literalCases}) return 0 ;; esac` : ""}
-  ${scan ? "" : 'case "${1##*/}" in ._*) return 0 ;; esac'}
+  ${scan || input.includeAppleDouble === false ? "" : 'case "${1##*/}" in ._*) return 0 ;; esac'}
   ${exclusionCases.length
     ? `case "\${1#./}" in ${exclusionCases.join("|")}) return 0 ;; esac` : ""}
   return 1

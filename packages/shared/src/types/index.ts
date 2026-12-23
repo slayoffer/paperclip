@@ -1,5 +1,15 @@
 export type { LightIssue } from "./issue-light.js";
+export {
+  COMPUTER_FILE_UPLOAD_CONTENT_ENCODINGS,
+  DEFAULT_COMPUTER_FILE_UPLOAD_MAX_BYTES,
+  type ComputerFileUploadContentEncoding,
+  type ComputerFileUploadTarget,
+  type CreateComputerFileUploadSessionResponse,
+  type CommitComputerFileUploadResponse,
+} from "./computer-file-upload.js";
 export { decisionEffectTargetIssueIds } from "./decision.js";
+export { WORKSPACE_SOURCE_VERIFICATION_REASONS, type WorkspaceSourceVerificationFailure,
+  type WorkspaceSourceInspection } from "./workspace-source-verification.js";
 export {
   NATIVE_FINALIZATION_SCHEMA,
   type NativeFinalizationResult,
@@ -13,6 +23,7 @@ export type {
   ConnectionSearchResultItem,
   ConnectionsSearchResult,
   ConnectionRequestResult,
+  ConnectionRequiredUserAction,
   ConnectionIntentSetupOptions,
   ConnectionIntentSetupConnection,
   CompleteConnectionIntentInput,
@@ -20,6 +31,8 @@ export type {
 } from "./connection-intent.js";
 export type {
   Company,
+  CompanyStopStatus,
+  CompanyStopUnconfirmedLease,
   InteractionResolverGovernance,
   InteractionResolverKindGovernance,
 } from "./company.js";
@@ -37,25 +50,70 @@ export type {
   WriteSummarySlotResponse,
 } from "./summary-slot.js";
 export type {
+  AttentionAudience,
+  AttentionAudienceKind,
+  AttentionAudienceReason,
+  AttentionAlreadyClosedDetails,
+  AttentionClaimableSourceKind,
+  AttentionClaimResult,
+  AttentionCloseInput,
+  AttentionCloseMode,
+  AttentionCloseResult,
   AttentionDecisionVerb,
+  AttentionTransferInput,
+  AttentionTransferResult,
+  DecisionHistoryItem,
+  DecisionHistoryOutcomeFilter,
+  DecisionHistoryQuery,
+  DecisionHistoryScope,
+  DecisionHistoryPage,
+  DecisionHistoryResultOutcome,
+  DecisionHistoryAction,
   AttentionDetailImage,
   AttentionFeed,
+  AttentionSummary,
+  AttentionTaskIndex,
+  AttentionFeedView,
   AttentionItem,
+  AttentionProviderLimit,
+  AttentionRunHistoryEntry,
   AttentionItemDetail,
   AttentionItemDismissal,
   AttentionFeedQuery,
+  AttentionPersonalView,
   AttentionProjectRef,
   AttentionQueueRef,
   AttentionResolverAudience,
   AttentionSeverity,
   AttentionSortMode,
   AttentionSourceKind,
+  AttentionStale,
+  AttentionStaleReason,
+  AttentionHandledDetails,
+  AttentionReceipt,
+  AttentionRequester,
+  AttentionCardKind,
+  AttentionCardType,
+  AttentionRequestKind,
+  AttentionReceiptOutcome,
   AttentionSubject,
   AttentionSubjectKind,
   AttentionTriageAttribution,
+  AttentionViewCounts,
   AttentionWorkspaceRef,
 } from "./attention.js";
-export { ATTENTION_SOURCE_KINDS } from "./attention.js";
+export {
+  ATTENTION_CLAIMABLE_SOURCE_KINDS,
+  attentionCardKind,
+  attentionCardType,
+  ATTENTION_CLOSE_MODES,
+  ATTENTION_PERSONAL_VIEWS,
+  ATTENTION_RECEIPT_DAYS,
+  ATTENTION_RECEIPT_OUTCOMES,
+  ATTENTION_SOURCE_KINDS,
+  DECISION_HISTORY_OUTCOME_FILTERS,
+  DECISION_HISTORY_SCOPES,
+} from "./attention.js";
 export type {
   DecisionQueue,
   DecisionQueueItem,
@@ -166,6 +224,7 @@ export type {
   CompanySkillListQuery,
   CompanySkillCategoryCount,
   CompanySkillVersion,
+  CompanySkillVersionSummary,
   CompanySkillVersionCreateRequest,
   CompanySkillStarResult,
   CompanySkillComment,
@@ -281,6 +340,7 @@ export type {
   AgentDetail,
   ClearAgentErrorResponse,
   AgentPermissions,
+  AgentProjectAccess,
   AgentPublicIdentity,
   AgentRuntimeConfig,
   AgentInstructionsBundleMode,
@@ -335,6 +395,8 @@ export type {
   DocumentAnnotationAnchorSelector,
   DocumentAnnotationAnchorSnapshot,
   DocumentAnnotationComment,
+  DocumentAnnotationCommentReactionActor,
+  DocumentAnnotationCommentReactionSummary,
   DocumentAnnotationTextPositionSelector,
   DocumentAnnotationTextQuoteSelector,
   DocumentAnnotationThread,
@@ -357,6 +419,8 @@ export type {
   Project,
   ProjectRepository,
   ProjectRepositoryOptions,
+  ProjectEnvironmentOptions,
+  ProjectGitAuthorization,
   ProjectAccessMember,
   ProjectAccessSubjectType,
   ProjectDiscoverySummary,
@@ -455,6 +519,7 @@ export type {
   WorkspaceFileAvailabilityResult,
   WorkspaceFileContent,
   WorkspaceFileContentEncoding,
+  WorkspaceFileSource,
   WorkspaceFileListDirectoryItem,
   WorkspaceFileListFileItem,
   WorkspaceFileListItem,
@@ -475,6 +540,12 @@ export type {
   ToolAccessSelector,
   ConnectToolAppAuthChallenge,
   ConnectToolAppResult,
+  MachineSignInPublicKey,
+  MachineSignInStatus,
+  AwsConnectionSetup,
+  MachineSignInSetupResult,
+  GenericMcpProbeAuthKind,
+  GenericMcpProbeResult,
   ToolAppMetadataPreflightAttempt,
   ToolAppMetadataPreflightResult,
   FinishToolAppResult,
@@ -491,11 +562,14 @@ export type {
   ToolAuditOutcome,
   ToolCallEvent,
   ToolCatalogEntry,
+  ProviderToolIconEntry,
+  ProviderToolIconsResponse,
   ToolCatalogEntryKind,
   ToolCatalogEntryStatus,
   ToolAppAttentionItem,
   ToolAppAttentionReason,
   ToolAppsAttentionResponse,
+  ToolConnectionReviewCounts,
   ToolActionRequestListItem,
   ToolActionRequestsResponse,
   ToolConnectionActivityResponse,
@@ -506,6 +580,16 @@ export type {
   ToolConnectionInstallTargetType,
   ToolConnectionRemovalResult,
   ToolConnectionRemovalSummary,
+  ManagedGoogleAccessRemoval,
+  AiSignInRemoval,
+  ManagedGoogleRevocationOutcome,
+  ConnectionGrantRevocationResult,
+  ToolConnectionStoredContent,
+  ToolConnectionStoredContentCounts,
+  ToolConnectionContentDeletion,
+  ToolConnectionContentDeletionCounts,
+  ToolConnectionContentDeletionReason,
+  ToolConnectionContentDeletionStatus,
   ConnectionTokenAttribution,
   ConnectionRecoverableErrorCode,
   ConnectionRecoverableErrorPayload,
@@ -589,6 +673,8 @@ export type {
   ToolProfileSummary,
   ToolProfileStatus,
   ToolProfileWithDetails,
+  ToolProfileListItem,
+  ToolProfileConfiguration,
   ToolRateLimitCounter,
   ToolRateLimitRule,
   ToolRateLimitWindowKind,
@@ -663,6 +749,26 @@ export type {
 } from "./external-object.js";
 export type * from "./issue-exports.js";
 export type {
+  IssueInboxArchiveFilter,
+  IssueBlockerStalledWakeContext,
+  RequiredQualityReview,
+  QualityReviewBinding,
+  IssueRecentComments,
+  IssueChatBootstrap,
+  IssueChatBootstrapItem,
+  RequestConfirmationIssueAttachmentTarget,
+  ConversationTaskHandoff,
+  ConversationTaskHandoffPage,
+  SuggestRoutineInteraction,
+  ProposeResponsibilityBarInteraction,
+  ProposeAutomationInteraction,
+  ProposeDashboardChangesInteraction,
+  IssueDocumentBatch,
+  ExactDocumentRevision,
+  IssueParentAdjustment,
+  IssueParentAdjustmentReason,
+} from "./issue.js";
+export type {
   IssueTreeControlPreview,
   IssueTreeHold,
   ReleaseIssueTreeHoldResponse,
@@ -675,8 +781,41 @@ export type {
   IssueTreePreviewWarning,
 } from "./issue-tree-control.js";
 export type { Goal } from "./goal.js";
+export type {
+  Responsibility,
+  ResponsibilityLink,
+  ResponsibilityOverdueProject,
+  ResponsibilityRollup,
+  ResponsibilityWithRollup,
+  ResponsibilityProjectSummary,
+  ResponsibilityProjectProgress,
+  ResponsibilityTaskMembership,
+  ResponsibilityTaskSummary,
+  ResponsibilityRoutineSummary,
+  ResponsibilityRoutineLastRun,
+  ResponsibilityDetail,
+  ResponsibilityOverviewTotals,
+  ResponsibilityOverview,
+  ResponsibilityDelegationResult,
+  ResponsibilityArea,
+  ResponsibilityAreaRef,
+  ResponsibilityMetricSummary,
+  ResponsibilityWorkSignal,
+  ResponsibilityWorkSignalRefType,
+  ResponsibilityOverviewArea,
+  ResponsibilityLooseProject,
+  ResponsibilityLooseTask,
+  ResponsibilityLooseRoutine,
+  ResponsibilityLooseWork,
+  ResponsibilityLinkLookupEntry,
+  ResponsibilityLinkLookupResult,
+  ResponsibilitySkillSummary,
+  ResponsibilitySummary,
+  ResponsibilitySummarySource,
+} from "./responsibility.js";
 export type { Approval, ApprovalComment } from "./approval.js";
 export type {
+  BudgetAttemptBreakdown,
   BudgetPolicy,
   BudgetPolicySummary,
   BudgetIncident,
@@ -764,6 +903,7 @@ export type {
   HeartbeatRun,
   HeartbeatRunEvent,
   HeartbeatRunStatusPhase,
+  HeartbeatRunStartupStageEvent,
   ProviderTraceDebugRequest,
   ProviderTraceDirection,
   ProviderTraceDisposition,
@@ -780,7 +920,7 @@ export type {
   AgentWakeupRequest,
   InstanceSchedulerHeartbeatAgent,
 } from "./heartbeat.js";
-export type { LiveEvent } from "./live.js";
+export type { LiveEvent, LiveDeliveryClientMessage, LiveDeliveryServerMessage } from "./live.js";
 export type { DashboardRunActivityDay, DashboardSummary } from "./dashboard.js";
 export type {
   TimelineActorType,
@@ -805,6 +945,7 @@ export type {
 } from "./user-profile.js";
 export type { SidebarBadges } from "./sidebar-badges.js";
 export type { SidebarOrderPreference } from "./sidebar-preferences.js";
+export { RECENT_TASKS_MAX_ENTRIES, type RecentTaskList, type RecentTaskRecord } from "./recent-tasks.js";
 export type {
   ResourceMembershipResourceType,
   ResourceMembershipState,
@@ -957,3 +1098,5 @@ export * from "./agent-lifecycle.js";
 export * from "./task-workspace.js";
 export type { RunExecutionEvidenceReport } from "./execution-evidence.js";
 export type { RuntimeCap } from "./runtime-cap.js";
+export type { BoardBootstrap, BoardBootstrapSession } from "./board-bootstrap.js";
+export * from "./records.js";

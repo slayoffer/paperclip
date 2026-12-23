@@ -1,16 +1,25 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
-import { caseHandoffs, heartbeatRuns, type Db } from "@paperclipai/db";
+import { and, eq, sql } from "drizzle-orm";
+import { heartbeatRuns, type Db } from "@paperclipai/db";
 import { forbidden } from "./errors.js";
 
-/** Stop revokes write authority before waiting for the executor to settle. */
+/** Stop revokes write authority before waiting for the executor to settle.
+ * A run that a fresh continuation replaced loses it too: its agent may still
+ * be alive in an unreachable sandbox, and only the new run acts on the task. */
 export function agentRunWritesRevoked(run: {
   status: string;
   writesRevoked?: boolean | null;
   resultJson?: Record<string, unknown> | null;
 } | null | undefined): boolean {
   const cancellation = run?.resultJson?.executionCancellation;
-  return run?.writesRevoked === true || run?.status === "cancelled" || Boolean(cancellation && typeof cancellation === "object"
+  return run?.writesRevoked === true || run?.status === "cancelled" || agentRunSupersededByFreshContinuation(run) || Boolean(cancellation && typeof cancellation === "object"
     && "state" in cancellation && cancellation.state === "requested");
+}
+
+/** Recorded by the fresh-continuation fallback on the run it replaced. */
+export const FRESH_CONTINUATION_SUPERSEDED_KEY = "freshContinuationSupersededAt";
+
+export function agentRunSupersededByFreshContinuation(run: { resultJson?: Record<string, unknown> | null } | null | undefined) {
+  return typeof run?.resultJson?.[FRESH_CONTINUATION_SUPERSEDED_KEY] === "string";
 }
 
 /** The caller must supply its write transaction, so Stop and commit serialize. */
@@ -22,6 +31,7 @@ export async function assertAgentRunWriteAllowed(tx: Db, companyId: string, acto
   if (!actor.agentId || !actor.runId) return;
   const [run] = await tx.select({ status: heartbeatRuns.status, writesRevoked: heartbeatRuns.writesRevoked,
     issueMutationStopId: sql<unknown>`case when ${heartbeatRuns.status} = 'cancelled' then ${heartbeatRuns.resultJson}->'issueMutationStopId' else null end`,
+    freshContinuationSupersededAt: sql<string | null>`${heartbeatRuns.resultJson}->>'freshContinuationSupersededAt'`,
     runtimeMode: heartbeatRuns.runtimeMode, companyId: heartbeatRuns.companyId,
     contextSnapshot: sql<Record<string, unknown>>`jsonb_build_object('issueId', ${heartbeatRuns.contextSnapshot}->'issueId')`,
   })
@@ -30,13 +40,11 @@ export async function assertAgentRunWriteAllowed(tx: Db, companyId: string, acto
     .for("share");
   const stoppedForThisMutation = run?.status === "cancelled" && actor.stopId &&
     run.issueMutationStopId === actor.stopId;
+  if (typeof run?.freshContinuationSupersededAt === "string") {
+    throw forbidden("A newer run continues this task. End the turn.", { code: "agent_run_superseded" });
+  }
   if (agentRunWritesRevoked(run) && !stoppedForThisMutation) {
     throw forbidden("This run was cancelled", { code: "agent_run_cancelled" });
   }
-  const [handoff] = await tx.select({ id: caseHandoffs.id }).from(caseHandoffs).where(and(
-    eq(caseHandoffs.companyId, companyId), eq(caseHandoffs.sourceRunId, actor.runId),
-    inArray(caseHandoffs.state, ["awaiting_release", "pending_dispatch", "delivered"]),
-  )).limit(1);
-  if (handoff) throw forbidden("This run handed off its task. End the turn.", { code: "case_handoff_run_yielded", handoffId: handoff.id });
   return run;
 }

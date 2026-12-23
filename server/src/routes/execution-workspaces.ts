@@ -1,3 +1,5 @@
+import { notifyStatusCardIssueChange } from "../services/status-card-notifications.js";
+import { environmentRuntimeService } from "../services/environment-runtime.js";
 import { canActorReadWorkspaceOperation } from "../services/heartbeat-run-privacy.js";
 import { canActorReadExecutionWorkspace, executionWorkspaceReadSqlCondition } from "../services/authorization.js";
 import { spawn } from "node:child_process";
@@ -9,10 +11,13 @@ import type { Db } from "@paperclipai/db";
 import { projects, projectWorkspaces } from "@paperclipai/db";
 import {
   findWorkspaceCommandDefinition,
+  readRemoteWorkspaceAuthority,
   matchWorkspaceRuntimeServiceToCommand,
   reconcileExecutionWorkspaceBranchSchema,
   updateExecutionWorkspaceSchema,
   workspaceOverviewQuerySchema,
+  executionWorkspaceSummaryIdsQuerySchema,
+  executionWorkspaceSummaryPageQuerySchema,
   workspaceRuntimeControlTargetSchema,
 } from "@paperclipai/shared";
 import type { WorkspaceRuntimeDesiredState, WorkspaceRuntimeServiceStateMap } from "@paperclipai/shared";
@@ -55,6 +60,7 @@ import { appendWithCap } from "../adapters/utils.js";
 import { closeExecutionWorkspace } from "../services/execution-workspace-close.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import { runExclusiveWorkspaceRuntimeControl } from "../services/workspace-operations.js";
+import { withExecutionWorkspaceLifecycleLock } from "../services/execution-workspace-lifecycle-lock.js";
 import { resolveManagedWorkspaceInstanceId } from "../services/managed-workspace-identity.js";
 import { isVerifiedWorktreeSeedManifest } from "../worktree-seed-manifest.js";
 import {
@@ -86,7 +92,9 @@ function resolveFallbackSeedSourceConfigPath(baseWorkspaceCwd: string): string |
 
 export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: PluginWorkerManager } = {}) {
   const router = Router();
-  const svc = executionWorkspaceService(db, { pluginWorkerManager: opts.pluginWorkerManager });
+  const environmentRuntime = environmentRuntimeService(db, { pluginWorkerManager: opts.pluginWorkerManager });
+  const svc = executionWorkspaceService(db, { pluginWorkerManager: opts.pluginWorkerManager,
+    destroyRemoteWorkspaceLease: input => environmentRuntime.destroyRemoteWorkspaceLease(input) });
   const access = accessService(db);
   const workspaceOperationsSvc = workspaceOperationService(db);
   const runtimeLeases = workspaceRuntimeLeaseService(db);
@@ -126,7 +134,17 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
     const companyId = req.params.companyId as string;
     assertCompanyAccess(req, companyId);
     if (!(await assertExecutionWorkspaceReadAllowed(req, res, companyId))) return;
+    let ids: string[] | undefined;
+    if (req.query.ids !== undefined) {
+      const parsedIds = executionWorkspaceSummaryIdsQuerySchema.safeParse(req.query.ids);
+      if (!parsedIds.success) {
+        res.status(422).json({ error: "Invalid workspace ids", details: parsedIds.error.flatten() });
+        return;
+      }
+      ids = parsedIds.data;
+    }
     const filters = {
+      ids,
       readCondition: await executionWorkspaceReadSqlCondition(db, req.actor),
       projectId: req.query.projectId as string | undefined,
       projectWorkspaceId: req.query.projectWorkspaceId as string | undefined,
@@ -135,6 +153,15 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
       reuseEligible: req.query.reuseEligible === "true",
       selectableForTask: req.query.selectableForTask === "true",
     };
+    if (req.query.summary === "true" && (req.query.limit !== undefined || req.query.cursor !== undefined)) {
+      const pagination = executionWorkspaceSummaryPageQuerySchema.safeParse({ limit: req.query.limit, cursor: req.query.cursor });
+      if (!pagination.success) {
+        res.status(422).json({ error: "Invalid workspace summary pagination", details: pagination.error.flatten() });
+        return;
+      }
+      res.json(await svc.listSummaries(companyId, filters, pagination.data));
+      return;
+    }
     const workspaces = req.query.summary === "true"
       ? await svc.listSummaries(companyId, filters)
       : await svc.list(companyId, filters);
@@ -296,6 +323,10 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
       executionWorkspaceId: existing.id,
       sourceIssueId: existing.sourceIssueId,
     });
+    if (readRemoteWorkspaceAuthority(existing.metadata)) {
+      throw unprocessable("Workspace commands are not supported for remote workspaces yet. Run the command through an agent task.",
+        { code: "remote_workspace_runtime_commands_unsupported" });
+    }
 
     const workspaceCwd = existing.cwd;
     if (!workspaceCwd) {
@@ -473,6 +504,8 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
     let runtimeServiceCount = existing.runtimeServices?.length ?? 0;
     let stdout = "";
     let stderr = "";
+    let leaseClaimResult: WorkspaceRuntimeLeaseClaim | null = null;
+    let runtimeControlAdmitted = false;
 
     /**
      * Bring runtime rows, local listeners and the recorded desired state back to a consistent
@@ -525,6 +558,32 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
     }
 
     const recordRuntimeControlOperation = () => recorder.recordOperation({
+      admit: async (publish) => {
+        await withExecutionWorkspaceLifecycleLock(db, existing.id, async () => {
+          const fresh = await svc.getById(existing.id);
+          if (!fresh || fresh.companyId !== existing.companyId) throw conflict("Execution workspace changed before command admission.");
+          if (readRemoteWorkspaceAuthority(fresh.metadata)) {
+            throw unprocessable("Workspace commands are not supported for remote workspaces yet. Run the command through an agent task.",
+              { code: "remote_workspace_runtime_commands_unsupported" });
+          }
+          if (fresh.metadata?.remoteWorkspaceMigration) {
+            throw conflict("The workspace is being moved to remote storage. Retry after migration completes.",
+              { code: "workspace_runtime_migration_in_progress" });
+          }
+          if (fresh.cwd !== existing.cwd || fresh.providerRef !== existing.providerRef || fresh.providerType !== existing.providerType) {
+            throw conflict("Execution workspace changed before command admission.", { code: "workspace_runtime_authority_changed" });
+          }
+          if (LEASED_WORKSPACE_RUNTIME_ACTIONS.includes(action)) {
+            leaseClaimResult = await runtimeLeases.claim({ companyId: existing.companyId,
+              executionWorkspaceId: existing.id, action, owner: authorization });
+          }
+          await workspaceOperationsSvc.assertRuntimeControlAvailable({ executionWorkspaceId: existing.id, action });
+          // Migration uses this lifecycle fence and refuses every running operation.
+          // Publish before unlocking; host I/O starts only after the row is visible.
+          await publish();
+        });
+        runtimeControlAdmitted = true;
+      },
       phase: action === "stop"
         ? "workspace_teardown"
         : action === "repair"
@@ -543,7 +602,7 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
       },
       run: async (reportProgress) => {
         const ensureWorkspaceAvailable = async () =>
-          await ensurePersistedExecutionWorkspaceAvailable({
+          await withExecutionWorkspaceLifecycleLock(db, existing.id, () => ensurePersistedExecutionWorkspaceAvailable({
             base: {
               baseCwd: projectWorkspace?.cwd ?? workspaceCwd,
               source: existing.mode === "shared_workspace" ? "project_primary" : "task_session",
@@ -581,11 +640,11 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
               : null,
             agent: {
               id: actor.agentId ?? null,
-              name: actor.actorType === "user" ? "Board" : "Agent",
+              name: actor.actorType === "user" ? "User" : "Agent",
               companyId: existing.companyId,
             },
             recorder,
-          });
+          }));
 
         if (action === "run") {
           if (!workspaceCommand || workspaceCommand.kind !== "job") {
@@ -598,7 +657,7 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
           return await runWorkspaceJobForControl({
             actor: {
               id: actor.agentId ?? null,
-              name: actor.actorType === "user" ? "Board" : "Agent",
+              name: actor.actorType === "user" ? "User" : "Agent",
               companyId: existing.companyId,
             },
             issue: existing.sourceIssueId
@@ -830,7 +889,7 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
                 db,
                 actor: {
                   id: actor.agentId ?? null,
-                  name: actor.actorType === "user" ? "Board" : "Agent",
+                  name: actor.actorType === "user" ? "User" : "Agent",
                   companyId: existing.companyId,
                 },
                 issue: existing.sourceIssueId
@@ -888,7 +947,7 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
               db,
               actor: {
                 id: actor.agentId ?? null,
-                name: actor.actorType === "user" ? "Board" : "Agent",
+                name: actor.actorType === "user" ? "User" : "Agent",
                 companyId: existing.companyId,
               },
               issue: existing.sourceIssueId
@@ -984,25 +1043,6 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
       executionWorkspaceId: existing.id,
       action,
       run: async () => {
-        // Claim the durable exclusivity lease before anything mutates the workspace or
-        // its runtime services. A competing issue/run throws 409 here, leaving no
-        // workspace operation row and no runtime-service change behind.
-        let leaseClaimResult: WorkspaceRuntimeLeaseClaim | null = null;
-        if (LEASED_WORKSPACE_RUNTIME_ACTIONS.includes(action)) {
-          leaseClaimResult = await runtimeLeases.claim({
-            companyId: existing.companyId,
-            executionWorkspaceId: existing.id,
-            action,
-            owner: authorization,
-          });
-        }
-        // Re-check inside the claim: recovery of stranded operations plus a refusal if one
-        // is genuinely still live. The same assertion ran before the lease was taken, but a
-        // row can be stranded in that window, and only the recovering path may proceed.
-        await workspaceOperationsSvc.assertRuntimeControlAvailable({
-          executionWorkspaceId: existing.id,
-          action,
-        });
         try {
           return {
             operation: await recordRuntimeControlOperation(),
@@ -1012,7 +1052,7 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
           // The operation is already terminal here. This also catches the recorder's own time
           // budget expiring on a start that never settles, which is the one failure the inner
           // handler cannot see — reconcile there too so no listener or desired state is left over.
-          if (action === "start" || action === "restart" || action === "repair") {
+          if (runtimeControlAdmitted && (action === "start" || action === "restart" || action === "repair")) {
             await reconcileFailedRuntimeStart(error);
           }
           throw error;
@@ -1209,6 +1249,12 @@ export function executionWorkspaceRoutes(db: Db, opts: { pluginWorkerManager?: P
       }
       workspace = result.workspace;
       cleanupWarnings = result.cleanupWarnings;
+      if (existing.mode === "shared_workspace") {
+        // The close unlinked the workspace from its issues; trigger status card evaluation.
+        await db.transaction(async (tx) => {
+          await notifyStatusCardIssueChange(tx, existing.companyId);
+        });
+      }
     } else {
       const updatedWorkspace = await svc.update(id, patch);
       if (!updatedWorkspace) {

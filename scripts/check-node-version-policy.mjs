@@ -2,11 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isNode24ImageTag } from "./node-image-policy.mjs";
+import { applicationNodePolicy, applicationNodeWorkflows } from "./application-node-policy.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const piDistributionManifest = path.join(
-  repoRoot, "packages/paperclip-runner/scripts/pi-distribution/package.json",
-);
+const pinnedDistributionManifests = new Set([
+  path.join(repoRoot, "packages/paperclip-runner/scripts/pi-distribution/package.json"),
+  path.join(repoRoot, "packages/paperclip-runner/scripts/kimi-distribution/package.json"),
+]);
 const expectedEngine = ">=24.22.1";
 const expectedTypes = "^24.0.0";
 const failures = [];
@@ -34,9 +36,10 @@ walk(repoRoot, (filePath) => {
       failures.push(`${relative(filePath)}: ${section}.@types/node must be ${expectedTypes}, found ${specifier}`);
     }
   }
-  // This isolated manifest is hashed into Pi's trusted closure. Its runtime
-  // uses pi-node-pins.ts, independently of the application's Node requirement.
-  const manifestEngine = filePath === piDistributionManifest
+  // These isolated manifests are hashed into their provider runtime closures.
+  // Their runtimes use pinned provider Node releases, independently of the
+  // application's Node requirement.
+  const manifestEngine = pinnedDistributionManifests.has(filePath)
     ? ">=24.11.0"
     : expectedEngine;
   if (manifest.engines?.node !== manifestEngine) {
@@ -48,10 +51,22 @@ const workflowRoot = path.join(repoRoot, ".github", "workflows");
 walk(workflowRoot, (filePath) => {
   if (!/\.ya?ml$/.test(filePath)) return;
   const source = fs.readFileSync(filePath, "utf8");
+  if (applicationNodeWorkflows.includes(relative(filePath))) return;
   for (const match of source.matchAll(/node-version:\s*["']?([^\s"'#]+)/g)) {
-    if (match[1] !== "24.22.1") failures.push(`${relative(filePath)}: node-version must be 24.22.1, found ${match[1]}`);
+    const selected = match[1];
+    const pinned = /^24\.(\d+)\.(\d+)$/.exec(selected);
+    const securePin = pinned && (Number(pinned[1]) > 22 || (Number(pinned[1]) === 22 && Number(pinned[2]) >= 1));
+    if (selected !== "24" && !securePin) {
+      failures.push(`${relative(filePath)}: node-version must be 24 or a pinned Node >= 24.22.1, found ${selected}`);
+    }
   }
 });
+
+failures.push(...applicationNodePolicy({
+  version: fs.readFileSync(path.join(repoRoot, ".nvmrc"), "utf8").trim(),
+  dockerfile: fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8"),
+  workflows: Object.fromEntries(applicationNodeWorkflows.map(file => [file, fs.readFileSync(path.join(repoRoot, file), "utf8")])),
+}));
 
 walk(repoRoot, (filePath) => {
   if (!path.basename(filePath).startsWith("Dockerfile")) return;
@@ -65,7 +80,7 @@ walk(repoRoot, (filePath) => {
 });
 
 const requiredSourceFragments = [
-  [".nvmrc", "24.22.1"],
+  [".nvmrc", "24"],
   ["packages/shared/src/node-version.ts", 'MINIMUM_NODE_VERSION = "24.22.1"'],
   ["scripts/install.sh", "MIN_NODE_VERSION=\"${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.${MIN_NODE_PATCH}\""],
   ["scripts/install.sh", "MIN_NODE_MAJOR=24"],
@@ -84,6 +99,13 @@ const requiredSourceFragments = [
 for (const [filePath, fragment] of requiredSourceFragments) {
   const source = fs.readFileSync(path.join(repoRoot, filePath), "utf8");
   if (!source.includes(fragment)) failures.push(`${filePath}: missing Node 24 policy fragment ${JSON.stringify(fragment)}`);
+}
+{
+  const pinnedVersion = fs.readFileSync(path.join(repoRoot, ".nvmrc"), "utf8").trim();
+  const match = /^24\.(\d+)\.(\d+)$/.exec(pinnedVersion);
+  if (!match || Number(match[1]) < 22 || (Number(match[1]) === 22 && Number(match[2]) < 1)) {
+    failures.push(`.nvmrc: must pin Node 24.22.1 or newer, found ${pinnedVersion}`);
+  }
 }
 
 if (failures.length > 0) {

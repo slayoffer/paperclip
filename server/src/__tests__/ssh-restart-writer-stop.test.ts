@@ -45,11 +45,12 @@ it.skipIf(!support.supported || !containmentSupported)("stops a live SSH writer 
   await mkdir(worktree);
   const fixture = await startSshEnvLabFixture({ statePath: path.join(root, "ssh", "state.json") });
   const config = await buildSshEnvLabFixtureConfig(fixture);
-  const environment = { id: randomUUID(), companyId: randomUUID(), driver: "ssh", config } as unknown as Environment;
+  const environmentCompanyId = randomUUID();
+  const environment = { id: randomUUID(), companyId: environmentCompanyId, driver: "ssh", config } as unknown as Environment;
   vi.stubEnv(SSH_IN_PLACE_ENVIRONMENTS_ENV, environment.id);
   vi.stubEnv(SSH_IN_PLACE_LOCK_WAIT_MS_ENV, "0");
   getById.mockResolvedValue(environment);
-  let stored = { id: randomUUID(), companyId: environment.companyId, environmentId: environment.id,
+  let stored = { id: randomUUID(), companyId: environmentCompanyId, environmentId: environment.id,
     heartbeatRunId: randomUUID(), issueId: null, provider: "ssh",
     providerLeaseId: `ssh://${config.username}@${config.host}:${config.port}${config.remoteWorkspacePath}`,
     status: "active", releasedAt: null, cleanupStatus: null,
@@ -69,7 +70,8 @@ it.skipIf(!support.supported || !containmentSupported)("stops a live SSH writer 
   const target = await buildSshSpawnTarget({ spec: { ...config, remoteCwd: worktree }, command: "sh",
     args: ["-c", 'printf ready > "$1"; exec sleep 300', "sh", ready],
     env: { PAPERCLIP_RUN_ID: run.id } });
-  const child = spawn(target.command, target.args, { stdio: "ignore" });
+  const child = spawn(target.command, target.args, { stdio: ["pipe", "ignore", "ignore"] });
+  child.stdin.end(target.stdinPrefix);
   const exited = once(child, "exit");
   try {
     // The writer marker exists before systemd starts its scope and the provider.

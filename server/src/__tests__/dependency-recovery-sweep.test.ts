@@ -46,7 +46,9 @@ suite("historical dependency recovery sweep", () => {
     for (let n = 1; n < 140; n++) {
       await db.insert(issueRecoveryActions).values({ ...f.action, id: randomUUID(), fingerprint: randomUUID() });
     }
-    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).not.toBeNull();
+    // Upstream excludes never-started legacy cancellations from blocker reads;
+    // the sweep still settles the historical holds.
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
     const enqueueWakeup = vi.fn();
     const sweep = recoveryService(db, { enqueueWakeup });
     const first = await sweep.reconcileResolvedDependencyWakeBackstop({ companyId: f.companyId });

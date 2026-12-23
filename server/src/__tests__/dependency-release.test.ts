@@ -41,6 +41,11 @@ suite("dependency release", () => {
     return { companyId, agentId, blockerId, dependentId, workspaceId, runId };
   }
   type Fixture = Awaited<ReturnType<typeof fixture>>;
+  async function wakeRun(f: Fixture, id = randomUUID()) {
+    await db.insert(heartbeatRuns).values({ id, companyId: f.companyId, agentId: f.agentId,
+      status: "queued", invocationSource: "automation", runtimeMode: "legacy" });
+    return id;
+  }
   async function stoppedRun(f: Fixture, status: string) {
     const [run] = await db.insert(heartbeatRuns).values({ id: f.runId, companyId: f.companyId, agentId: f.agentId,
       status, invocationSource: "assignment", runtimeMode: "legacy",
@@ -142,7 +147,8 @@ suite("dependency release", () => {
 
   it.each([false, true])("releases and wakes once after a completion event, with an old wake: %s", async oldWake => {
     const f = await fixture("cancelled");
-    const enqueueWakeup = vi.fn(async () => ({ id: randomUUID() }));
+    const wakeId = await wakeRun(f);
+    const enqueueWakeup = vi.fn(async () => ({ id: wakeId }) as never);
     const recovery = recoveryService(db, { enqueueWakeup });
     if (oldWake) await db.insert(agentWakeupRequests).values({ companyId: f.companyId, agentId: f.agentId,
       status: "completed", source: "automation", reason: "issue_blockers_resolved", payload: { issueId: f.dependentId },
@@ -183,7 +189,9 @@ suite("dependency release", () => {
     const f = await fixture("cancelled");
     await suppressedRun(f);
     for (let i = 0; i < 139; i++) await falseHold(f);
-    expect(await getExecutionBlocker(db, f.companyId, f.dependentId)).not.toBeNull();
+    // Upstream excludes never-started legacy cancellations from blocker reads;
+    // the release still settles the historical holds and keeps them settled.
+    expect(await getExecutionBlocker(db, f.companyId, f.dependentId)).toBeNull();
     expect(await releaseReadyDependencyWait(db, f.companyId, f.dependentId)).toBe(true);
     expect(await getExecutionBlocker(db, f.companyId, f.dependentId)).toBeNull();
     expect(await resolveSuppressedDependencyRecoveries(db, f.companyId, f.dependentId)).toBe(0);
@@ -208,8 +216,9 @@ suite("dependency release", () => {
   });
   it("retries dependency wake after enqueue failure and service restart", async () => {
     const f = await fixture("cancelled");
+    const wakeId = await wakeRun(f);
     const enqueueWakeup = vi.fn().mockRejectedValueOnce(new Error("queue temporarily unavailable"))
-      .mockResolvedValue({ id: randomUUID() });
+      .mockResolvedValue({ id: wakeId });
     const recovery = recoveryService(db, { enqueueWakeup });
     const first = await recovery.reconcileResolvedDependencyWakeBackstop({ companyId: f.companyId, blockerIssueId: f.blockerId });
     const status = (await issueService(db).getById(f.dependentId))?.status;
@@ -240,9 +249,22 @@ suite("dependency release", () => {
     expect(await releaseReadyDependencyWait(db, f.companyId, f.dependentId)).toBe(false);
   });
 
+  it("keeps a live blocker gated after another issue finalizes the shared workspace", async () => {
+    const f = await fixture();
+    await stoppedRun(f, "running");
+    const otherIssueId = randomUUID();
+    await db.insert(issues).values({ id: otherIssueId, companyId: f.companyId, title: "Other issue",
+      status: "done", executionWorkspaceId: f.workspaceId });
+    await db.insert(workspaceOperations).values({ companyId: f.companyId, issueId: otherIssueId,
+      executionWorkspaceId: f.workspaceId, heartbeatRunId: null, phase: "workspace_finalize",
+      status: "succeeded", startedAt: new Date(Date.now() + 1000), finishedAt: new Date(Date.now() + 1500) });
+    expect(await releaseReadyDependencyWait(db, f.companyId, f.dependentId)).toBe(false);
+  });
+
   it("retries a deferred enqueue without repeating a delivered wake", async () => {
     const f = await fixture("cancelled");
-    const enqueueWakeup = vi.fn().mockResolvedValueOnce(null).mockResolvedValue({ id: randomUUID() });
+    const wakeId = await wakeRun(f);
+    const enqueueWakeup = vi.fn().mockResolvedValueOnce(null).mockResolvedValue({ id: wakeId } as never);
     const recovery = recoveryService(db, { enqueueWakeup });
     expect((await recovery.reconcileResolvedDependencyWakeBackstop({ companyId: f.companyId })).deferredOrFailed).toBe(1);
     const restarted = recoveryService(db, { enqueueWakeup });

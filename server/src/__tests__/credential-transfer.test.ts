@@ -32,18 +32,18 @@ describe("bounded credential transfer", () => {
 
   it.each([
     ["incomplete inventory", (f: ReturnType<typeof transferFixture>) => { f.inventory.complete = false; }],
-    ["bucket owner", f => { f.inventory.bucketOwned = false; }],
-    ["jurisdiction", f => { f.inventory.jurisdiction = "eu"; }],
-    ["shared identity", f => { f.inventory.identityExclusive = false; }],
-    ["collision", f => { f.inventory.destinationCount = 1; }],
-    ["unsafe removal", f => { f.inventory.safeAutomaticRemoval = false; }],
-    ["company", f => { f.operation.companyId = f.request.issueId; }],
-    ["actor", f => { f.operation.userId = "other-person"; }],
-    ["binding", f => { f.operation.source.connectionVersion = "2025-10-18T12:00:00.000Z"; }],
-    ["scope", f => { Object.assign(f.operation, { permission: "Object Write" }); }],
-    ["operation kind", f => { f.operation.operation = "r2_permission_window"; }],
-    ["expiry", f => { f.operation.credentialExpiresAt = "2027-10-18T12:00:00.000Z"; }],
-    ["window", f => { f.operation.grantDeadline = "2026-10-18T13:00:01.000Z"; }],
+    ["bucket owner", (f: ReturnType<typeof transferFixture>) => { f.inventory.bucketOwned = false; }],
+    ["jurisdiction", (f: ReturnType<typeof transferFixture>) => { f.inventory.jurisdiction = "eu"; }],
+    ["shared identity", (f: ReturnType<typeof transferFixture>) => { f.inventory.identityExclusive = false; }],
+    ["collision", (f: ReturnType<typeof transferFixture>) => { f.inventory.destinationCount = 1; }],
+    ["unsafe removal", (f: ReturnType<typeof transferFixture>) => { f.inventory.safeAutomaticRemoval = false; }],
+    ["company", (f: ReturnType<typeof transferFixture>) => { f.operation.companyId = f.request.issueId; }],
+    ["actor", (f: ReturnType<typeof transferFixture>) => { f.operation.userId = "other-person"; }],
+    ["binding", (f: ReturnType<typeof transferFixture>) => { f.operation.source.connectionVersion = "2025-10-18T12:00:00.000Z"; }],
+    ["scope", (f: ReturnType<typeof transferFixture>) => { Object.assign(f.operation, { permission: "Object Write" }); }],
+    ["operation kind", (f: ReturnType<typeof transferFixture>) => { f.operation.operation = "r2_permission_window"; }],
+    ["expiry", (f: ReturnType<typeof transferFixture>) => { f.operation.credentialExpiresAt = "2027-10-18T12:00:00.000Z"; }],
+    ["window", (f: ReturnType<typeof transferFixture>) => { f.operation.grantDeadline = "2026-10-18T13:00:01.000Z"; }],
   ] as const)("rejects invalid %s before activation", async (_name, mutate) => {
     const f = transferFixture();
     // Separate request bindings from the approved document.

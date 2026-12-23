@@ -51,6 +51,7 @@ export interface PreparedRemoteManagedRuntime {
    * absent (per-project failure isolation).
    */
   additionalSourceDirs: Record<string, string>;
+  disposeRuntime(): Promise<void>;
   restoreWorkspace(onProgress?: RuntimeProgressSink): Promise<void>;
 }
 
@@ -73,16 +74,30 @@ function shellQuote(value: string): string {
 }
 
 async function readRemoteFile(spec: SshRemoteExecutionSpec, remotePath: string): Promise<Buffer> {
-  const result = await runSshCommand(spec, `base64 < ${shellQuote(remotePath)}`, {
-    maxBuffer: 1024 * 1024,
-  });
-  return Buffer.from(result.stdout.replace(/\s+/g, ""), "base64");
+  const missingMarker = "paperclip:remote-file-missing";
+  const missingExitCode = 44;
+  const file = shellQuote(remotePath);
+  const parent = shellQuote(path.posix.dirname(remotePath));
+  /* Confirm the parent is searchable so a permission error cannot masquerade as absence. */
+  const command = `if [ -d ${parent} ] && [ -x ${parent} ] && [ ! -e ${file} ]; then printf '%s\\n' '${missingMarker}'; exit ${missingExitCode}; fi; base64 < ${file}`;
+  try {
+    const result = await runSshCommand(spec, command, { maxBuffer: 1024 * 1024 });
+    return Buffer.from(result.stdout.replace(/\s+/g, ""), "base64");
+  } catch (error) {
+    const failure = error as { code?: unknown; stdout?: unknown } | null;
+    if (failure?.code === missingExitCode && typeof failure.stdout === "string" && failure.stdout.trim() === missingMarker) {
+      throw Object.assign(new Error("Remote runtime file does not exist"), { code: "ENOENT" });
+    }
+    throw error;
+  }
 }
 
 export function buildRemoteExecutionSessionIdentity(spec: SshRemoteExecutionSpec | null) {
   if (!spec) return null;
   return {
     transport: "ssh",
+    ...(typeof spec.useHostAuth === "boolean" ? { useHostAuth: spec.useHostAuth } : {}),
+    ...(spec.tailscaleIdentity ? { tailscaleIdentity: spec.tailscaleIdentity } : {}),
     host: spec.host,
     port: spec.port,
     username: spec.username,
@@ -95,8 +110,11 @@ export function remoteExecutionSessionMatches(saved: unknown, current: SshRemote
   if (!currentIdentity) return false;
 
   const parsedSaved = asObject(saved);
+  const useHostAuth = (value: unknown) => typeof value === "boolean" ? value : true;
   return (
     asString(parsedSaved.transport) === currentIdentity.transport &&
+    useHostAuth(parsedSaved.useHostAuth) === useHostAuth(currentIdentity.useHostAuth) &&
+    asString(parsedSaved.tailscaleIdentity) === asString(currentIdentity.tailscaleIdentity) &&
     asString(parsedSaved.host) === currentIdentity.host &&
     asNumber(parsedSaved.port) === currentIdentity.port &&
     asString(parsedSaved.username) === currentIdentity.username &&
@@ -124,6 +142,8 @@ async function prepareRemoteManagedRuntimeInner(input: {
    */
   runtimeRootDir?: string | null;
   providerSessionRoot?: string;
+  privateRuntime?: boolean;
+  retainRuntime?: boolean;
   workspaceFileMode?: "all";
   workspaceExclude?: string[];
   assets?: RemoteManagedRuntimeAsset[];
@@ -149,8 +169,14 @@ async function prepareRemoteManagedRuntimeInner(input: {
   if (explicitRuntimeRootDir && !path.posix.isAbsolute(explicitRuntimeRootDir)) {
     throw new Error(`Remote runtime root is not an absolute path: ${explicitRuntimeRootDir}`);
   }
-  const runtimeRootDir = explicitRuntimeRootDir ??
+  let runtimeRootDir = explicitRuntimeRootDir ??
     path.posix.join(workspaceRemoteDir, ".paperclip-runtime", input.adapterKey);
+  let privateRuntimeDir: string | null = null;
+  const cleanupPrivateRuntime = async () => {
+    if (!privateRuntimeDir) return;
+    await runSshCommand(input.spec, `rm -rf -- ${shellQuote(privateRuntimeDir)}`, { timeoutMs: 15_000 });
+    privateRuntimeDir = null;
+  };
   const providerSessions = explicitRuntimeRootDir || input.providerSessionRoot ? sshProviderSessionDirectories({
     runtimeRoot: runtimeRootDir,
     providerSessionRoot: input.providerSessionRoot,
@@ -199,9 +225,9 @@ async function prepareRemoteManagedRuntimeInner(input: {
               ...GIT_ARCHIVE_EXCLUDES,
               ...SSH_WORKSPACE_EXCLUDES,
               ".paperclip-runtime",
-              ...(projectRepositories.length > 0 ? [PROJECT_REPOSITORIES_DIR] : []),
+              ...(projectRepositories.length > 0 ? [PROJECT_REPOSITORIES_DIR] : preparedWorkspace.excludedPaths ?? []),
             ]
-          : [".paperclip-runtime", ...SSH_WORKSPACE_EXCLUDES, ...(input.workspaceFileMode === "all" ? input.workspaceExclude ?? [] : [])],
+          : [".paperclip-runtime", ...SSH_WORKSPACE_EXCLUDES, ...(preparedWorkspace.excludedPaths ?? []), ...(input.workspaceFileMode === "all" ? input.workspaceExclude ?? [] : [])],
       }))
     : null;
   const repositoryBaselines: Array<{ path: string; baselineSnapshot: DirectorySnapshot }> = [];
@@ -217,7 +243,14 @@ async function prepareRemoteManagedRuntimeInner(input: {
 
   const assetDirs: Record<string, string> = {};
   try {
+    if (input.privateRuntime) {
+      const result = await runSshCommand(input.spec, "umask 077; mktemp -d /tmp/paperclip-ssh-runtime.XXXXXXXXXX", { timeoutMs: 15_000 });
+      const directory = result.stdout.trim();
+      if (!/^\/tmp\/paperclip-ssh-runtime\.[A-Za-z0-9]+$/.test(directory)) throw new Error("SSH private runtime directory unavailable");
+      runtimeRootDir = privateRuntimeDir = directory;
+    }
     for (const asset of input.assets ?? []) {
+      if (input.privateRuntime && !/^[A-Za-z0-9_-]+$/.test(asset.key)) throw new Error("Invalid SSH runtime asset key");
       const remoteDir = path.posix.join(runtimeRootDir, asset.key);
       const sessionExcludes = providerSessions.filter((session) => session.assetKey === asset.key)
         .flatMap((session) => [session.name, `${session.name}/*`]);
@@ -238,8 +271,8 @@ async function prepareRemoteManagedRuntimeInner(input: {
       }
     }
   } catch (error) {
-    if (preparedWorkspace && baselineSnapshot) {
-      await restoreWorkspaceFromSshExecution({
+    try {
+      if (preparedWorkspace && baselineSnapshot) await restoreWorkspaceFromSshExecution({
         spec: input.spec,
         localDir: input.workspaceLocalDir,
         remoteDir: workspaceRemoteDir,
@@ -249,8 +282,10 @@ async function prepareRemoteManagedRuntimeInner(input: {
         repositories: repositoryBaselines,
         syncPolicy,
       });
+    } finally {
+      await removeExplicitRuntimeRoot().catch(() => undefined);
+      await cleanupPrivateRuntime();
     }
-    await removeExplicitRuntimeRoot().catch(() => undefined);
     throw error;
   }
 
@@ -305,6 +340,41 @@ async function prepareRemoteManagedRuntimeInner(input: {
     }
   }
 
+  const scheduleRestore = (onProgress?: RuntimeProgressSink) => scheduleSshWorkspaceOperation(onProgress, "restore", async () => {
+    let failure: unknown;
+    try {
+      if (preparedWorkspace && baselineSnapshot) await restoreWorkspaceFromSshExecution({
+        spec: input.spec,
+        localDir: input.workspaceLocalDir,
+        remoteDir: workspaceRemoteDir,
+        baselineSnapshot,
+        restoreGitHistory: preparedWorkspace.gitBacked,
+        onProgress,
+        repositories: repositoryBaselines,
+        syncPolicy,
+      });
+    } catch (error) { failure = error; }
+    try {
+      for (const asset of input.assets ?? []) {
+        if (!asset.restore) continue;
+        try { await asset.restore({
+          assetDir: path.posix.join(runtimeRootDir, asset.key),
+          readFile: (remotePath) => readRemoteFile(input.spec, remotePath),
+        }); } catch (error) { failure ??= error; }
+      }
+    } finally {
+      // Cleanup is best effort: a stale run folder must not fail the run.
+      await removeExplicitRuntimeRoot().catch((error) => {
+        console.warn(`[paperclip] Failed to remove run runtime folder ${explicitRuntimeRootDir}: ${String(error)}`);
+      });
+    }
+    if (!input.retainRuntime) {
+      try { await cleanupPrivateRuntime(); } catch (error) { failure ??= error; }
+    }
+    if (failure) throw failure;
+  });
+  let privateRestore: Promise<void> | undefined;
+
   return {
     spec: input.spec,
     workspaceLocalDir: input.workspaceLocalDir,
@@ -312,33 +382,10 @@ async function prepareRemoteManagedRuntimeInner(input: {
     runtimeRootDir,
     assetDirs,
     additionalSourceDirs,
-    restoreWorkspace: (onProgress?: RuntimeProgressSink) => scheduleSshWorkspaceOperation(onProgress, "restore", async () => {
-      if (preparedWorkspace && baselineSnapshot) {
-        await restoreWorkspaceFromSshExecution({
-          spec: input.spec,
-          localDir: input.workspaceLocalDir,
-          remoteDir: workspaceRemoteDir,
-          baselineSnapshot,
-          restoreGitHistory: preparedWorkspace.gitBacked,
-          onProgress,
-          repositories: repositoryBaselines,
-          syncPolicy,
-        });
-      }
-      try {
-        for (const asset of input.assets ?? []) {
-          if (!asset.restore) continue;
-          await asset.restore({
-            assetDir: path.posix.join(runtimeRootDir, asset.key),
-            readFile: (remotePath) => readRemoteFile(input.spec, remotePath),
-          });
-        }
-      } finally {
-        // Cleanup is best effort: a stale run folder must not fail the run.
-        await removeExplicitRuntimeRoot().catch((error) => {
-          console.warn(`[paperclip] Failed to remove run runtime folder ${explicitRuntimeRootDir}: ${String(error)}`);
-        });
-      }
-    }),
+    disposeRuntime: cleanupPrivateRuntime,
+    restoreWorkspace: (onProgress?: RuntimeProgressSink) => {
+      if (!input.privateRuntime || input.retainRuntime) return scheduleRestore(onProgress);
+      return privateRestore ??= scheduleRestore(onProgress);
+    },
   };
 }

@@ -6,7 +6,6 @@ import { createDb, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS, issueThreadInteractions,
   chatActions, chatConversations, chatEndpoints, chatExternalPrincipals, chatPublications,
   toolApplications, toolConnections } from "@paperclipai/db";
 import { issueThreadInteractionService } from "../services/issue-thread-interactions.js";
-import { createTelegramConfirmationActions } from "../services/chat-channels/telegram/confirmation-actions.js";
 import { projectSafeChatPublication } from "../services/chat-publication-projection.js";
 import { startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { resolutionFixture } from "./helpers/resolution-v2.js";
@@ -52,53 +51,6 @@ describe("resolution channel and board key identity", () => {
       const replay = await request(f.server).post(`${endpoint}/accept`).send(body);
       expect(replay.status, JSON.stringify(replay.body)).toBe(200);
       expect(replay.body).toMatchObject(attribution);
-    } finally { await f.close(); }
-  });
-
-  it("records a native Telegram confirmation as chat_channel", async () => {
-    const f = await resolutionFixture(db);
-    try {
-      const card = await f.card();
-      const companyId = f.issue.companyId;
-      const [application] = await db.insert(toolApplications).values({ companyId, name: "Chat", type: "chat" }).returning();
-      const [connection] = await db.insert(toolConnections).values({ companyId, applicationId: application.id,
-        name: "Telegram", uid: randomUUID(), transport: "chat_sdk", connectionPurpose: "channel" }).returning();
-      const [endpoint] = await db.insert(chatEndpoints).values({ companyId, connectionId: connection.id,
-        provider: "telegram", publicId: randomUUID(), assignedAgentId: f.agent.id }).returning();
-      const [conversation] = await db.insert(chatConversations).values({ companyId, endpointId: endpoint.id,
-        issueId: f.issue.id, externalConversationId: randomUUID(), externalLabel: "Telegram" }).returning();
-      const [principal] = await db.insert(chatExternalPrincipals).values({ companyId, provider: "telegram",
-        providerAccountId: "account", externalId: "person" }).returning();
-      const [publication] = await db.insert(chatPublications).values({ companyId, endpointId: endpoint.id,
-        conversationId: conversation.id, issueId: f.issue.id, idempotencyKey: randomUUID(),
-        payload: projectSafeChatPublication({ classification: "external", source: "issue_interaction", text: "Continue?",
-          interaction: { id: card.id, card: { kind: "confirmation", title: "Continue?", body: "Continue?", actions: [] } } }),
-      }).returning();
-      const actionId = randomUUID();
-      await db.insert(chatActions).values({ companyId, endpointId: endpoint.id, conversationId: conversation.id,
-        kind: "confirmation_response", providerActionId: actionId, status: "issued",
-        payload: { version: 1, publicationId: publication.id, interactionId: card.id, decision: "accept",
-          expiresAt: new Date(Date.now() + 60_000).toISOString() } });
-      const handler = createTelegramConfirmationActions(db, {
-        requireCurrentExternalActionAuthorization: async () => {},
-        isExternalActionAuthorizationChange: () => false,
-        scheduleMessageProcessing: () => {}, processPendingPublications: async () => {},
-      });
-      const [interaction] = await issueThreadInteractionService(db).listForIssue(f.issue.id);
-      type Input = Parameters<typeof handler.handleTelegramConfirmation>[0];
-      await handler.handleTelegramConfirmation({
-        record: { endpoint, assignedAgentName: f.agent.name, connectionName: connection.name,
-          applicationId: application.id, credentialSecretRefs: [] },
-        event: { endpointId: endpoint.id, provider: "telegram",
-          event: { actionId, messageId: "message" } } as Input["event"],
-        runtimeContext: { credentialFingerprint: "fixture", generation: 1, localEpoch: 1, version: "fixture" },
-        conversation, principal: { principal, userId: "same-user" }, issued: { publication }, interaction,
-        deny: async () => { throw new Error("Unexpected Telegram denial"); },
-        safelyKnown: { conversationId: conversation.id, principalId: principal.id },
-      });
-      const [saved] = await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.id, card.id));
-      expect(saved).toMatchObject({ status: "accepted", resolvedVia: "chat_channel", resolvedViaKeyId: null,
-        resolvedByUserId: "same-user", resolvedByAgentId: null });
     } finally { await f.close(); }
   });
 

@@ -10,7 +10,7 @@ import type { issueService } from "../issues.js";
 export async function hasStandingTimerContinuation(
   db: Db,
   issuesSvc: Pick<ReturnType<typeof issueService>, "listDependencyReadiness">,
-  issue: typeof issues.$inferSelect,
+  issue: Omit<typeof issues.$inferSelect, "description">,
 ): Promise<boolean> {
   if (issue.status !== "in_progress" || !issue.assigneeAgentId) return false;
   const [agent] = await db.select().from(agents).where(and(
@@ -24,7 +24,7 @@ export async function hasStandingTimerContinuation(
 
 export async function resolveDispositionRepairActionAsCovered(
   db: Db,
-  issue: typeof issues.$inferSelect,
+  issue: Omit<typeof issues.$inferSelect, "description">,
   reason: string,
 ) {
   const recoveryActionsSvc = issueRecoveryActionService(db);

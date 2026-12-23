@@ -1,15 +1,17 @@
 import { createHash, randomBytes } from "node:crypto";
 import { and, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { agents, costEvents, type Db } from "@paperclipai/db";
+import { canonicalJson } from "@paperclipai/shared/portability-hash";
 import {
   agentAppearanceSchema, resolveAgentAppearance, agentAvatarUrl,
   AGENT_DEFAULT_MAX_CONCURRENT_RUNS, agentRuntimeConfigSchema, getAgentWorkEligibility,
   normalizeAgentUrlKey, type AgentEligibilityAgent, type AgentRunnerChoice,
 } from "@paperclipai/shared";
 import { conflict, notFound, unprocessable } from "../errors.js";
-import { createAgentReadById } from "../services/agent-read-by-id.js";
+import { readBatchedAgent } from "../services/agent-read-batch.js";
 import { REDACTED_EVENT_VALUE, sanitizeRecord } from "../redaction.js";
 import { normalizeAgentPermissions } from "./agent-permissions.js";
+import { readAgentReportingChain } from "./agent-reporting-chain.js";
 import { builtInAgentMarkersEqual, readBuiltInAgentMarker } from "./built-in-agent-metadata.js";
 
 export function hashToken(token: string) {
@@ -20,7 +22,7 @@ export function createToken() {
   return `pcp_${randomBytes(24).toString("hex")}`;
 }
 
-const CONFIG_REVISION_FIELDS = [
+export const CONFIG_REVISION_FIELDS = [
   "name",
   "role",
   "title",
@@ -75,6 +77,8 @@ export interface ClaudeLoginContext {
 }
 
 export interface UpdateAgentOptions {
+  responsibleUserId?: string | null;
+  expectedConfigurationRevision?: string;
   expectedConfiguration?: Pick<AgentConfigurationRecord, "adapterType" | "adapterConfig" | "runtimeConfig" | "defaultEnvironmentId">;
   recordRevision?: RevisionMetadata;
   allowBuiltInAgentMetadata?: boolean;
@@ -89,6 +93,10 @@ export type AgentConfigurationPatch = Partial<Pick<typeof agents.$inferInsert, t
 export type AgentHireRecord = Pick<typeof agents.$inferSelect, "id" | "companyId" | "adapterType" | "adapterConfig" | "permissions" | "metadata" | "status">;
 
 export interface CreateAgentOptions {
+  createdByAgentId?: string | null;
+  createdByAgentCompanyId?: string;
+  interactionTexts?: readonly string[];
+  initialBudgetPolicyUserId?: string;
   setupOnly?: boolean;
   setupAgentId?: string;
   runnerResolved?: boolean;
@@ -98,6 +106,8 @@ export interface CreateAgentOptions {
   allowBuiltInAgentMetadata?: boolean;
   claudeLogin?: ClaudeLoginContext;
 }
+
+type AgentEligibilityRow = Pick<typeof agents.$inferSelect, "id" | "companyId" | "name" | "status" | "reportsTo">;
 
 interface AgentShortnameRow {
   id: string;
@@ -114,7 +124,23 @@ export function isPlainRecord(value: unknown): value is Record<string, unknown> 
 }
 
 export function jsonEqual(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
+  return canonicalJson(left) === canonicalJson(right);
+}
+
+const INSTRUCTION_CONFIGURATION_KEYS = [
+  "instructionsBundleMode",
+  "instructionsRootPath",
+  "instructionsEntryFile",
+  "instructionsFilePath",
+  "agentsMdPath",
+  "promptTemplate",
+  "bootstrapPromptTemplate",
+];
+
+export function adapterConfigWithoutInstructions(adapterConfig: unknown) {
+  return adapterConfig && typeof adapterConfig === "object" && !Array.isArray(adapterConfig)
+    ? Object.fromEntries(Object.entries(adapterConfig).filter(([key]) => !INSTRUCTION_CONFIGURATION_KEYS.includes(key)))
+    : adapterConfig;
 }
 
 export function buildConfigSnapshot(
@@ -161,7 +187,7 @@ export function hasConfigPatchFields(data: Partial<typeof agents.$inferInsert>) 
 }
 
 export function changedPendingApprovalConfigFields(
-  existing: Omit<typeof agents.$inferSelect, "lifecycleOperation" | "lifecycleRequiredPluginIds">,
+  existing: Omit<typeof agents.$inferSelect, "lifecycleOperation" | "lifecycleRequiredPluginIds" | "harnessVerifiedDigest" | "harnessVerifiedAt">,
   data: Partial<typeof agents.$inferInsert>,
 ) {
   return CONFIG_REVISION_FIELDS.filter((field) =>
@@ -212,13 +238,13 @@ function parseFiniteNumberLike(value: unknown): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-export function normalizeRuntimeConfigForNewAgent(runtimeConfig: unknown): Record<string, unknown> {
+export function normalizeRuntimeConfigForNewAgent(runtimeConfig: unknown, defaultMaxConcurrentRuns = AGENT_DEFAULT_MAX_CONCURRENT_RUNS): Record<string, unknown> {
   const normalizedRuntimeConfig = isPlainRecord(runtimeConfig) ? { ...runtimeConfig } : {};
   const heartbeat = isPlainRecord(normalizedRuntimeConfig.heartbeat)
     ? { ...normalizedRuntimeConfig.heartbeat }
     : {};
   if (parseFiniteNumberLike(heartbeat.maxConcurrentRuns) == null) {
-    heartbeat.maxConcurrentRuns = AGENT_DEFAULT_MAX_CONCURRENT_RUNS;
+    heartbeat.maxConcurrentRuns = defaultMaxConcurrentRuns;
   }
   normalizedRuntimeConfig.heartbeat = heartbeat;
   return normalizedRuntimeConfig;
@@ -253,10 +279,14 @@ export function configPatchFromSnapshot(snapshot: unknown): Partial<typeof agent
     throw unprocessable("Invalid revision snapshot: runtimeConfig");
   }
 
+  const appearance = agentAppearanceSchema.safeParse(snapshot.appearance);
+
   return {
     name: snapshot.name,
     role: snapshot.role,
     title: typeof snapshot.title === "string" || snapshot.title === null ? snapshot.title : null,
+    ...(typeof snapshot.icon === "string" || snapshot.icon === null ? { icon: snapshot.icon } : {}),
+    ...(appearance.success ? { appearance: appearance.data } : {}),
     reportsTo:
       typeof snapshot.reportsTo === "string" || snapshot.reportsTo === null ? snapshot.reportsTo : null,
     capabilities:
@@ -324,10 +354,11 @@ export function agentRecordQueries(db: Db) {
   }
 
   function normalizeAgentBaseRow(row: typeof agents.$inferSelect) {
-    const { lifecycleOperation, lifecycleRequiredPluginIds, ...publicRow } = row;
+    // The harness verification digest is server-only reuse state, never an API field.
+    const { lifecycleOperation, lifecycleRequiredPluginIds, harnessVerifiedDigest, harnessVerifiedAt, ...publicRow } = row;
     return withUrlKey({
       ...publicRow,
-      permissions: normalizeAgentPermissions(row.permissions),
+      permissions: normalizeAgentPermissions(row.permissions, { role: row.role }),
     });
   }
 
@@ -341,7 +372,7 @@ export function agentRecordQueries(db: Db) {
     };
   }
 
-  function normalizeAgentRows(rows: (typeof agents.$inferSelect)[], allCompanyRows = rows) {
+  function normalizeAgentRows(rows: (typeof agents.$inferSelect)[], allCompanyRows: AgentEligibilityRow[] = rows) {
     const eligibilityAgents = allCompanyRows.map(toEligibilityAgent);
     return rows.map((row) => {
       const base = normalizeAgentBaseRow(row);
@@ -358,12 +389,17 @@ export function agentRecordQueries(db: Db) {
     });
   }
 
-  function normalizeAgentRow(row: typeof agents.$inferSelect, allCompanyRows?: (typeof agents.$inferSelect)[]) {
+  function normalizeAgentRow(row: typeof agents.$inferSelect, allCompanyRows?: AgentEligibilityRow[]) {
     return normalizeAgentRows([row], allCompanyRows)[0]!;
   }
 
   async function listCompanyAgentRows(companyId: string) {
     return db.select().from(agents).where(eq(agents.companyId, companyId));
+  }
+
+  async function listCompanyAgentEligibilityRows(companyId: string): Promise<AgentEligibilityRow[]> {
+    return db.select({ id: agents.id, companyId: agents.companyId, name: agents.name,
+      status: agents.status, reportsTo: agents.reportsTo }).from(agents).where(eq(agents.companyId, companyId));
   }
 
   async function getMonthlySpendByAgentIds(companyId: string, agentIds: string[]) {
@@ -398,9 +434,47 @@ export function agentRecordQueries(db: Db) {
     }));
   }
 
-  const getById = createAgentReadById(db, {
-    listCompanyAgentRows, hydrateAgentSpend, normalizeAgentRows,
-  });
+  async function getById(id: string) {
+    const batched = await readBatchedAgent(db, id, async (companyId) => {
+      const rows = await listCompanyAgentRows(companyId);
+      return normalizeAgentRows(await hydrateAgentSpend(rows), rows);
+    });
+    if (batched) return batched.row;
+    const row = await db
+      .select()
+      .from(agents)
+      .where(eq(agents.id, id))
+      .then((rows) => rows[0] ?? null);
+    if (!row) return null;
+    const [chainRows, hydrated] = await Promise.all([
+      readAgentReportingChain(db, row),
+      hydrateAgentSpend([row]).then((rows) => rows[0]!),
+    ]);
+    return normalizeAgentRow(hydrated, chainRows);
+  }
+
+  async function getIdentityById(id: string) {
+    const row = await db
+      .select({
+        id: agents.id,
+        name: agents.name,
+        appearance: agents.appearance,
+        adapterType: agents.adapterType,
+      })
+      .from(agents)
+      .where(eq(agents.id, id))
+      .limit(1)
+      .then((rows) => rows[0] ?? null);
+    if (!row) return null;
+    const appearance = resolveAgentAppearance(row.appearance, row.id);
+    return {
+      id: row.id,
+      name: row.name,
+      appearance,
+      avatarUrl: agentAvatarUrl(appearance),
+      adapterType: row.adapterType,
+    };
+  }
 
   async function ensureManager(companyId: string, managerId: string) {
     const manager = await getById(managerId);
@@ -463,6 +537,6 @@ export function agentRecordQueries(db: Db) {
     });
   }
 
-  return { normalizeAgentRows, normalizeAgentRow, listCompanyAgentRows, hydrateAgentSpend,
-    getById, ensureManager, assertNoCycle, assertCompanyShortnameAvailable, assertBuiltInAgentMetadataMutationAllowed };
+  return { normalizeAgentRows, normalizeAgentRow, listCompanyAgentRows, listCompanyAgentEligibilityRows, hydrateAgentSpend,
+    getById, getIdentityById, ensureManager, assertNoCycle, assertCompanyShortnameAvailable, assertBuiltInAgentMetadataMutationAllowed };
 }

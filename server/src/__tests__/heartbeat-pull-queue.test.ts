@@ -21,11 +21,11 @@ describe("pull queue monitor and event contracts", () => {
   });
 
   it.each(["issue.updated", "issue.created", "issue.thread_interaction_answered", "issue.thread_interaction_accepted"])("selects work after %s", (action) => {
-    expect(isPullQueueSignal({ type: "activity.logged", payload: { entityType: "issue", action } } as LiveEvent)).toBe(true);
+    expect(isPullQueueSignal({ type: "activity.logged", payload: { entityType: "issue", action } } as unknown as LiveEvent)).toBe(true);
   });
   it("selects work after a terminal run and ignores run output", () => {
-    expect(isPullQueueSignal({ type: "heartbeat.run.status", payload: { status: "succeeded" } } as LiveEvent)).toBe(true);
-    expect(isPullQueueSignal({ type: "heartbeat.run.status", payload: { status: "running" } } as LiveEvent)).toBe(false);
-    expect(isPullQueueSignal({ type: "heartbeat.run.event", payload: {} } as LiveEvent)).toBe(false);
+    expect(isPullQueueSignal({ type: "heartbeat.run.status", payload: { status: "succeeded" } } as unknown as LiveEvent)).toBe(true);
+    expect(isPullQueueSignal({ type: "heartbeat.run.status", payload: { status: "running" } } as unknown as LiveEvent)).toBe(false);
+    expect(isPullQueueSignal({ type: "heartbeat.run.event", payload: {} } as unknown as LiveEvent)).toBe(false);
   });
 });

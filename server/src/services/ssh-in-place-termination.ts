@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { and, eq, gte, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
 import { environmentLeases, environments, heartbeatRuns, type Db } from "@paperclipai/db";
 import type { Environment, EnvironmentLease } from "@paperclipai/shared";
 import { runSshCommand } from "@paperclipai/adapter-utils/ssh";
@@ -20,7 +20,11 @@ export async function confirmSshInPlaceTermination(
   if (!tracking?.remoteCwd ||
       !lease.heartbeatRunId || lease.provider !== "ssh" || lease.environmentId !== environment.id) return null;
   try {
-    const key = await realpath(tracking.key);
+    // A separate SSH host has no local workspace path and no local worktree lock.
+    let key: string | null = null;
+    try { key = await realpath(tracking.key); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
+    }
     const parsed = await resolveEnvironmentDriverConfigForRuntime(db, lease.companyId, environment, {
       issueId: lease.issueId, heartbeatRunId: lease.heartbeatRunId,
     });
@@ -40,7 +44,7 @@ export async function confirmSshInPlaceTermination(
     const released = await environmentService(db).releaseLease(lease.id, status, {
       cleanupStatus: "success", remoteExecutionTermination: receipt,
     });
-    if (released) releaseConfirmedSshInPlaceWorktreeLock(key, lease.id);
+    if (released && key) releaseConfirmedSshInPlaceWorktreeLock(key, lease.id);
     return released;
   } catch {
     // A failed probe or database write preserves durable ownership.
@@ -74,12 +78,16 @@ export async function confirmClosedSshLeaseStops(db: Db, agentIds: string[], his
  * client proves nothing about the remote provider, so without this a restart can never resume an SSH run
  * (restart_remote_stop_unverified). Returns true only on the "stopped" receipt. The lease stays held. */
 export async function stopSshInPlaceWritersForRestart(
-  db: Db, run: { id: string; companyId: string }, graceSec = 20,
+  db: Db, run: { id: string; companyId: string }, graceSec = 20, includeReleased = false,
 ): Promise<boolean> {
   try {
     const [row] = await db.select().from(environmentLeases).where(and(
       eq(environmentLeases.companyId, run.companyId), eq(environmentLeases.heartbeatRunId, run.id),
-      eq(environmentLeases.provider, "ssh"), eq(environmentLeases.status, "active"), isNull(environmentLeases.releasedAt),
+      eq(environmentLeases.provider, "ssh"),
+      includeReleased
+        ? or(and(eq(environmentLeases.status, "active"), isNull(environmentLeases.releasedAt)),
+            inArray(environmentLeases.status, ["released", "expired", "failed"]))
+        : and(eq(environmentLeases.status, "active"), isNull(environmentLeases.releasedAt)),
     )).limit(1);
     if (!row) return false;
     const lease = row as unknown as EnvironmentLease;

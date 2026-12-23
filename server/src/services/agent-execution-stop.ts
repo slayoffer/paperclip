@@ -1,4 +1,5 @@
 import { readProcessStartedAt } from "./hot-restart.js";
+import { readLeaseReleaseDeferral } from "./environment-lease-release-deferral.js";
 import { runUsedConversationAdapter, type HeartbeatRunStopEvidence } from "./conversation-continuation.js";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { environmentLeases, heartbeatRuns, nativeRunFinalizations, type Db } from "@paperclipai/db";
@@ -57,7 +58,6 @@ const stopEvidenceColumns = {
 } as const;
 
 /** Cancellation changes admission. Process and lease evidence controls cleanup. */
-/** Cancellation changes admission. Process and lease evidence controls cleanup. */
 export async function agentExecutionsHaveStopped(
   db: Db, agentIds: string[], options: StopProofOptions = {},
 ) {
@@ -65,7 +65,11 @@ export async function agentExecutionsHaveStopped(
 }
 
 /** Test seam for the c3 liveness probe; production uses the SSH probe the lease's environment resolves. */
-export type StopProofOptions = { probeRemote?: (lease: { id: string; environmentId: string | null; companyId: string; metadata: Record<string, unknown> | null }) => Promise<SshRemoteLivenessProbe> };
+export type StopProofOptions = {
+  probeRemote?: (lease: { id: string; environmentId: string | null; companyId: string; metadata: Record<string, unknown> | null }) => Promise<SshRemoteLivenessProbe>;
+  /** Caller already holds proof for this lease (for example a recorded cleanup receipt). */
+  leaseProven?: (lease: typeof environmentLeases.$inferSelect) => boolean;
+};
 
 /** A check never runs more than this many liveness probes (each is one SSH round trip with a
  * 10 s timeout); over budget the cure is a refusal, never a pass. */
@@ -88,6 +92,8 @@ export async function agentExecutionStopBlocker(
     inArray(environmentLeases.heartbeatRunId, runIds),
     inArray(sql`${environmentLeases.metadata}->>'agentId'`, agentIds),
   ));
+  const deferred = leases.find(lease => lease.status === "active" && readLeaseReleaseDeferral(lease.metadata));
+  if (deferred) return `environment_lease_release_deferred:${readLeaseReleaseDeferral(deferred.metadata)!.reason}`;
   if (leases.some(lease => (!lease.releasedAt && !(lease.status === "retained" && lease.cleanupStatus === "success")) || lease.status === "pending_cleanup" || lease.cleanupStatus === "failed")) return "environment_lease_unreleased";
   const coordinators = await db.select().from(nativeRunFinalizations)
     .where(inArray(nativeRunFinalizations.runId, runIds));
@@ -120,6 +126,7 @@ export async function agentExecutionStopBlocker(
       // Execution leases keep the receipt requirement.
       if (run.status === "cancelled") {
         for (const lease of runLeases) {
+          if (options.leaseProven?.(lease)) continue;
           if (hasRemoteTerminationReceipt(lease)) continue;
           // The SSH driver releases without a cleanup status, so a workspace lease's bound receipt
           // is its stop proof on its own (the resource requirement is the release itself).

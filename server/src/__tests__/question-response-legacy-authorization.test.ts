@@ -109,7 +109,7 @@ describe("legacy question response authorization", () => {
     });
     await db.insert(chatEndpoints).values({
       id: endpointId, connectionId, companyId: fixture.companyId, provider: "github", publicId: randomUUID(),
-      assignedAgentId: fixture.agentId, status: "active", setup: { runtimeGeneration: 1 },
+      assignedAgentId: fixture.agentId, status: "active", setup: { runtimeGeneration: 1 } as never,
     });
     await db.insert(chatConversations).values({
       id: conversationId, companyId: fixture.companyId, endpointId,
@@ -140,7 +140,7 @@ describe("legacy question response authorization", () => {
       companyId: fixture.companyId, endpointId, conversationId, issueId: fixture.issueId,
       state: "published", providerMessageId: "test-question",
       idempotencyKey: `interaction:${fixture.interaction.id}:${endpointId}`,
-      publishedAt: new Date(fixture.interaction.resolvedAt!.getTime() - 1000),
+      publishedAt: new Date(new Date(fixture.interaction.resolvedAt!).getTime() - 1000),
       payload: {
         interactionId: fixture.interaction.id, progressState: "waiting_for_input",
         card: { kind: "question", actions: [{ type: "link", url: "https://board.example" }] },

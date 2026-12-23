@@ -26,7 +26,8 @@ const ISSUE_REFERENCE = /\b[A-Z][A-Z0-9]*-\d+\b/g;
 /** Words that only frame issue references, for example "Wait for SYNA-1780 and SYNA-1781 to finish". */
 const ISSUE_REFERENCE_FRAME = new Set(["wait", "waits", "waiting", "for", "on", "until", "after", "blocked", "blocker",
   "blockers", "by", "issue", "issues", "task", "tasks", "and", "or", "the", "to", "be", "is", "are", "of", "complete",
-  "completed", "completion", "finish", "finishes", "finished", "done", "resolve", "resolved", "close", "closed"]);
+  "completed", "completion", "finish", "finishes", "finished", "done", "resolve", "resolved", "close", "closed",
+  "workspace", "finalization"]);
 
 export function issueReferences(action: string | null | undefined): string[] {
   return action?.match(ISSUE_REFERENCE) ?? [];
@@ -43,7 +44,7 @@ export function namesOnlyIssueReferences(action: string): boolean {
  * A typed wait whose action names only other issues is stale when all of them are complete.
  * Cancelled issues count as complete under the same rules as dependency readiness.
  */
-async function isStaleIssueOnlyWait(db: Pick<Db, "select">, issue: WaitIssue, descriptor: IssueUnblockDescriptor) {
+export async function isStaleIssueOnlyWait(db: Pick<Db, "select">, issue: WaitIssue, descriptor: IssueUnblockDescriptor) {
   if (descriptor.kind === "date" || !namesOnlyIssueReferences(descriptor.action)) return false;
   const references = [...new Set(issueReferences(descriptor.action))].filter(identifier => identifier !== issue.identifier);
   if (!references.length) return false;

@@ -15,6 +15,7 @@ import * as heartbeats from "../services/heartbeat.js";
 import * as interactions from "../services/issue-thread-interactions.js";
 import { interactionResolutionOutboxService } from "../services/interaction-resolution-outbox.js";
 import { issueRoutes } from "../routes/issues.js";
+import type { RequestConfirmationPayload } from "@paperclipai/shared";
 import { errorHandler } from "../middleware/index.js";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 
@@ -55,13 +56,14 @@ describe("binding recovery with PostgreSQL", () => {
       proposedByAgentId: agent.id, originIssueId: issue.id, originRunId: run.id,
       bindingTargetPolicySnapshot: "self_and_reports", targetAncestorIdsSnapshot: [],
       expiresAt: new Date(Date.now() + 600_000) }).returning();
+    const payload: RequestConfirmationPayload = { version: 1, prompt: "Bind the fixture reference?",
+      secretProposal: { version: 1, proposalId: proposal.id, configPath: proposal.configPath!, targetAgentId: agent.id,
+        targetAgentName: agent.name, sourceSecretLabel: secret.name, justification: "Fixture",
+        expiresAt: proposal.expiresAt.toISOString() } };
     const [card] = await db.insert(issueThreadInteractions).values({ companyId, issueId: issue.id,
       kind: "request_confirmation", status: "pending", continuationPolicy,
       requestedResolverPolicy: "human_only", effectiveResolverPolicy: "human_only", resolverPolicyProvenance: "explicit",
-      effectiveResolverPolicySource: "governed_action", payload: { version: 1, prompt: "Bind the fixture reference?",
-        secretProposal: { version: 1, proposalId: proposal.id, configPath: proposal.configPath, targetAgentId: agent.id,
-          targetAgentName: agent.name, sourceSecretLabel: secret.name, justification: "Fixture",
-          expiresAt: proposal.expiresAt.toISOString() } } }).returning();
+      effectiveResolverPolicySource: "governed_action", payload }).returning();
     await db.update(companySecretProposals).set({ interactionId: card.id }).where(eq(companySecretProposals.id, proposal.id));
     const realService = interactions.issueThreadInteractionService;
     let interrupt = options.interrupt ?? true;
@@ -87,7 +89,7 @@ describe("binding recovery with PostgreSQL", () => {
     };
     const app = express(); app.use(express.json());
     app.use((req, _res, next) => {
-      req.actor = structuredClone(actor); next();
+      req.actor = structuredClone(actor) as Express.Request["actor"]; next();
     });
     app.use("/api", issueRoutes(db, {} as never, {})); app.use(errorHandler);
     const server = app.listen(0, "127.0.0.1");

@@ -27,6 +27,7 @@ describePostgres("shared connection credential synchronization", () => {
     const company = existingCompany ?? await db.insert(companies).values({
       name: "Credential synchronization", issuePrefix: `RC${randomUUID().slice(0, 6).toUpperCase()}`,
     }).returning().then((rows) => rows[0]!);
+    if (!company) throw new Error("fixture company missing");
     const [agent] = await db.insert(agents).values({
       companyId: company.id, name: "Caller", role: "engineer", adapterType: "process",
     }).returning();
@@ -142,8 +143,8 @@ describePostgres("shared connection credential synchronization", () => {
       let connection = await context.access.getConnection(context.connection.id);
       if (field === "reference order") {
         await context.access.updateConnection(connection.id, { credentialRefs: [
-          ...connection.credentialRefs,
-          { ...connection.credentialRefs[0], name: "credentials.secondary", key: "X-Secondary" },
+          ...(connection.credentialRefs ?? []),
+          { ...(connection.credentialRefs ?? [])[0]!, name: "credentials.secondary", key: "X-Secondary" },
         ] });
         connection = await context.access.getConnection(connection.id);
       }
@@ -159,20 +160,20 @@ describePostgres("shared connection credential synchronization", () => {
       await context.access.updateConnection(context.connection.id, {
         name: "Renamed connection",
         ...(field === "policy" || field === "policy transition" ? { credentialPolicy: "shared" as const } : {}),
-        ...(field === "placements" ? { credentialRefs: connection.credentialRefs } : {}),
+        ...(field === "placements" ? { credentialRefs: connection.credentialRefs ?? [] } : {}),
         ...(field === "secret references" ? { credentialSecretRefs: connection.credentialSecretRefs } : {}),
         ...(field === "reference labels" ? {
           credentialSecretRefs: connection.credentialSecretRefs.map((ref) => ({ ...ref, label: "New label" })),
         } : {}),
         ...(field === "default version" ? {
-          credentialRefs: connection.credentialRefs.map(({ version: _version, ...ref }) => ref),
+          credentialRefs: (connection.credentialRefs ?? []).map(({ version: _version, ...ref }) => ref),
         } : {}),
         ...(field === "reference order" ? {
-          credentialRefs: [...connection.credentialRefs].reverse(),
+          credentialRefs: [...(connection.credentialRefs ?? [])].reverse(),
           credentialSecretRefs: [...connection.credentialSecretRefs].reverse(),
         } : {}),
         ...(field === "reference path" ? {
-          credentialRefs: connection.credentialRefs.map((ref) => ({ ...ref, name: "credentials.renamed" })),
+          credentialRefs: (connection.credentialRefs ?? []).map((ref) => ({ ...ref, name: "credentials.renamed" })),
           credentialSecretRefs: connection.credentialSecretRefs.map((ref) => ({ ...ref, configPath: "credentials.renamed" })),
         } : {}),
         ...(field === "credential removal" ? { credentialRefs: [] } : {}),

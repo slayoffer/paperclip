@@ -9,8 +9,11 @@ export async function streamSshToLocalFile(input: {
   remoteScript: string;
   localFile: string;
   progress?: { counter: Transform };
+  timeoutMs?: number;
+  exclusive?: boolean;
 }): Promise<void> {
   const auth = await createSshAuthArgs(input.spec);
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await new Promise<void>((resolve, reject) => {
       const ssh = spawn("ssh", [
@@ -18,7 +21,7 @@ export async function streamSshToLocalFile(input: {
         `${input.spec.username}@${input.spec.host}`,
         `sh -c ${shellQuote(input.remoteScript)}`,
       ], { stdio: ["ignore", "pipe", "pipe"] });
-      const sink = createWriteStream(input.localFile, { mode: 0o600 });
+      const sink = createWriteStream(input.localFile, { mode: 0o600, ...(input.exclusive ? { flags: "wx" } : {}) });
       let stderr = "";
       let settled = false;
       let sshClosed = false;
@@ -27,9 +30,12 @@ export async function streamSshToLocalFile(input: {
         if (settled) return;
         settled = true;
         ssh.kill("SIGTERM");
+        ssh.stdout?.destroy();
+        input.progress?.counter.destroy();
         sink.destroy();
         reject(error);
       };
+      if (input.timeoutMs) timer = setTimeout(() => fail(new Error("SSH archive download timed out")), input.timeoutMs);
       const complete = () => {
         if (settled || !sshClosed || !sinkFinished) return;
         settled = true;
@@ -56,6 +62,7 @@ export async function streamSshToLocalFile(input: {
       else pipeline(ssh.stdout, sink, onPipeComplete);
     });
   } finally {
+    clearTimeout(timer);
     await auth.cleanup();
   }
 }

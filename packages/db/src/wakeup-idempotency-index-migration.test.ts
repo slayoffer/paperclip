@@ -55,7 +55,7 @@ describePostgres("wake idempotency lookup index migration", () => {
         AND status NOT IN ('skipped', 'failed', 'cancelled')`);
     expect(before.map((row) => row["QUERY PLAN"]).join("\n")).toContain("Seq Scan");
 
-    const migration = await readFile(new URL("./migrations/0380_shocking_ultron.sql", import.meta.url), "utf8");
+    const migration = await readFile(new URL("./migrations/0538_shocking_ultron.sql", import.meta.url), "utf8");
     await sql.begin(async (tx) => { await tx.unsafe(migration); });
     await sql.begin(async (tx) => { await tx.unsafe(migration); });
     const [definition] = await sql`
@@ -91,6 +91,6 @@ describePostgres("wake idempotency lookup index migration", () => {
       WHERE tablename = 'agent_wakeup_requests' AND indexdef LIKE 'CREATE UNIQUE INDEX%'
         AND indexdef LIKE '% WHERE %'
     `;
-    expect(partialIndexes[0]?.count).toBe(7);
+    expect(partialIndexes[0]?.count).toBe(9);
   }, 240_000);
 });

@@ -48,7 +48,7 @@ it.skipIf(!supported).each([
     for (const name of fs.readdirSync('/proc').filter(name => /^\\d+$/.test(name))) {
       try { commands.push(fs.readFileSync('/proc/' + name + '/cmdline', 'utf8')); } catch {}
     }
-    const ps = cp.execFileSync('ps', ['-ef'], { encoding: 'utf8' });
+    const ps = cp.execFileSync('ps', ['-ef'], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
     const input = fs.readFileSync(0, 'utf8');
     fs.writeFileSync(${JSON.stringify(output)}, JSON.stringify({ value, input, cwd: process.cwd(),
       custom: process.env.CUSTOM_BINDING, exposed: commands.some(c => c.includes(value)) || ps.includes(value) }));
@@ -63,7 +63,8 @@ it.skipIf(!supported).each([
     env: { PAPERCLIP_API_KEY: sentinel, GH_TOKEN: sentinel, CUSTOM_BINDING: sentinel, PAPERCLIP_RUN_ID: `${mode}-${exitCode}` },
   });
   expect(target.args.join(" ")).not.toContain(sentinel);
-  const script = target.args.at(-1)!;
+  const script = Buffer.from(target.stdinPrefix.trim(), "base64").toString("utf8");
+  expect(script).toContain("Paperclip SSH writer");
   const directory = script.match(/\/tmp\/paperclip-ssh-env\.[0-9a-f-]+/)![0];
   const unit = script.match(/paperclip-writer-[0-9a-f-]+\.scope/)![0];
   const child = spawn(target.command, target.args, { stdio: ["pipe", "pipe", "pipe"], env: managerEnv });
@@ -71,7 +72,7 @@ it.skipIf(!supported).each([
   let stderr = "";
   child.stderr.on("data", data => { stderr += data; });
   child.stdout.resume();
-  child.stdin.end("provider input\n");
+  child.stdin.end(target.stdinPrefix + "provider input\n");
   try {
     await expect.poll(() => readFile(output, "utf8").then(JSON.parse, () => null), { timeout: 10_000 }).toEqual({
       value: sentinel, custom: sentinel, input: "provider input\n", cwd, exposed: false,

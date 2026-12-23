@@ -67,7 +67,7 @@ describe("issue activity event routes", () => {
     const issue = makeIssue();
     mockIssueService.getById.mockResolvedValue(issue);
     mockIssueService.update.mockImplementation(async (_id: string, patch: Record<string, unknown>) =>
-      issueUpdateWithReceipt(issue, patch));
+      issueUpdateWithReceipt(issue as ReturnType<typeof makeIssue>, patch));
 
     const changed = await request(await createApp())
       .patch(`/api/issues/${issue.id}`)

@@ -1,10 +1,11 @@
 import { boundRunIssueId } from "./run-task-binding.js";
-import { agentWakeupRequests, heartbeatRuns, issues, type Db } from "@paperclipai/db";
+import { agentWakeupRequests, budgetRunAttempts, heartbeatRuns, issues, type Db } from "@paperclipai/db";
 import { and, eq, ne } from "drizzle-orm";
+import { queueBudgetEvaluation } from "./budget-evaluation-work.js";
 import { logger } from "../middleware/logger.js";
 import type { NativeRestartRecoveryClaim } from "./native-runtime/native-restart-recovery.js";
 
-type Recovery = { nativeLeaseOwner?: string; nativeRestartRecovery?: NativeRestartRecoveryClaim };
+type Recovery = { nativeLeaseOwner?: string; nativeRestartRecovery?: NativeRestartRecoveryClaim; legacyRestartRecovery?: unknown };
 type Suppression = { suppressed: boolean; reason: string | null };
 
 export function isRunnerReattachment(recovery?: NativeRestartRecoveryClaim) {
@@ -16,7 +17,7 @@ export async function suppressRunAdmission(db: Db, runId: string, recovery: Reco
   // Reattachment observes admitted work. The executor still verifies runner
   // ownership. A drain must not release that work's run or issue claim.
   if (suppression.suppressed && !(reattachingRunner && suppression.reason === "task_drain")) {
-    if (!recovery.nativeLeaseOwner && !recovery.nativeRestartRecovery) {
+    if (!recovery.nativeLeaseOwner && !recovery.nativeRestartRecovery && !recovery.legacyRestartRecovery) {
       try {
         await releaseRunClaimedJustBeforeSuppression(db, runId);
       } catch (err) {
@@ -51,6 +52,23 @@ export async function releaseRunClaimedJustBeforeSuppression(db: Db, runId: stri
       .returning()
       .then((rows) => rows[0] ?? null);
     if (!released) return;
+
+    const [releasedAttempt] = await tx
+      .update(budgetRunAttempts)
+      .set({ outcome: "blocked" })
+      .where(and(
+        eq(budgetRunAttempts.companyId, released.companyId),
+        eq(budgetRunAttempts.heartbeatRunId, released.id),
+        eq(budgetRunAttempts.outcome, "admitted"),
+      ))
+      .returning({ projectId: budgetRunAttempts.projectId, agentId: budgetRunAttempts.agentId });
+    if (releasedAttempt) {
+      await queueBudgetEvaluation(tx as unknown as Db, {
+        companyId: released.companyId,
+        agentId: releasedAttempt.agentId,
+        projectId: releasedAttempt.projectId,
+      });
+    }
 
     if (released.wakeupRequestId) {
       await tx

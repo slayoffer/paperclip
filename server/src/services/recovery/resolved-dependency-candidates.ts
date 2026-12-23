@@ -6,7 +6,7 @@ import { visibleIssueCondition } from "../issue-visibility.js";
 export const RESOLVED_DEPENDENCY_WAKE_BACKSTOP_CANDIDATE_LIMIT = 500;
 
 export function queryResolvedDependencyCandidates(db: Db,
-  opts: { companyId?: string | null; blockerIssueId?: string | null } | undefined,
+  opts: { companyId?: string | null; blockerIssueId?: string | null; issueId?: string | null } | undefined,
   afterIssueId: string | null,
 ) {
   const filters = [
@@ -26,6 +26,7 @@ export function queryResolvedDependencyCandidates(db: Db,
     sql`${issues.assigneeAgentId} is not null`,
   ];
   if (opts?.companyId) filters.push(eq(issues.companyId, opts.companyId));
+  if (opts?.issueId) filters.push(eq(issues.id, opts.issueId));
   if (afterIssueId) filters.push(gt(issues.id, afterIssueId));
 
   if (opts?.blockerIssueId) {

@@ -1,8 +1,10 @@
-import { supportsLocalAiLogin } from "../services/local-ai-login-policy.js";
+import { markCloudBootstrapReady, measureCloudBootstrapPhase, observeCloudBootstrapHealth } from "../services/cloud-bootstrap-diagnostics.js";
+import { supportsHostedGoogleAiLogin, supportsLocalAiLogin } from "../services/local-ai-login-policy.js";
 import { getProcessRunningRunsCap } from "../services/instance-run-cap.js";
 import { getRuntimeCap, type RuntimeCap } from "../services/runtime-cap.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { Router } from "express";
+import { onboardingModels } from "../services/onboarding-models.js";
 import type { Db } from "@paperclipai/db";
 import { and, count, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { heartbeatRuns, instanceUserRoles, invites } from "@paperclipai/db";
@@ -22,6 +24,8 @@ import {
 } from "../services/cloud-instance.js";
 import { getCloudRuntimeIdentity } from "../services/cloud-runtime-identity.js";
 import { getHiddenSettings } from "../services/settings-visibility.js";
+import { getAvailableHarnesses } from "../services/harness-availability.js";
+import { getNativeConnectorYieldOverrides } from "../services/connection-native-yield.js";
 import {
   inspectDatabaseBackupHealth,
   type DatabaseBackupHealthStatus,
@@ -104,12 +108,16 @@ function getCloudHealthStatus(env: CloudInstanceEnv) {
   const context = getCloudStackContext(env);
   if (!context) return undefined;
   const runtimeIdentity = env === process.env ? getCloudRuntimeIdentity() : null;
+  const availableHarnesses = getAvailableHarnesses(env);
+  const nativeConnectorYieldOverrides = getNativeConnectorYieldOverrides(env);
 
   return {
     managed: true as const,
     managedBy: "paperclip-cloud" as const,
     stackSlug: context.stackSlug,
     cloudBaseUrl: context.cloudOrigin,
+    ...(availableHarnesses !== undefined ? { availableHarnesses } : {}),
+    ...(nativeConnectorYieldOverrides !== undefined ? { nativeConnectorYieldOverrides } : {}),
     ...(runtimeIdentity ? {
       runtimeIdentity: {
         canonicalOrigin: runtimeIdentity.canonicalOrigin,
@@ -233,7 +241,7 @@ export function healthRoutes(
     });
   });
 
-  router.get("/", async (req, res) => {
+  router.get("/", observeCloudBootstrapHealth(async (req, res) => {
     let runtimeCap: RuntimeCap | undefined;
     if (req.query.capNonce !== undefined) {
       res.set("Cache-Control", "no-store");
@@ -268,6 +276,7 @@ export function healthRoutes(
     const healthStatus =
       startupRecovery.phase === "ready" ? "ok" : "starting";
     const cloud = getCloudHealthStatus(runtimeEnv);
+    const preferredOnboardingModels = onboardingModels(runtimeEnv);
     // Operator-hidden settings ride every response (like `cloud`): the list
     // holds UI surface names only, and the settings nav needs it before any
     // fuller-detail fetch. Omitted entirely when nothing is hidden, so
@@ -308,6 +317,7 @@ export function healthRoutes(
               commit,
               serverInfo,
               ...(runtimeCap ? { runtimeCap } : {}),
+              ...(Object.keys(preferredOnboardingModels).length ? { onboardingModels: preferredOnboardingModels } : {}),
               ...(cloud ? { cloud } : {}),
               ...(hiddenSettings.length ? { hiddenSettings } : {}),
             }
@@ -342,14 +352,14 @@ export function healthRoutes(
     }
 
     try {
-      await db.execute(sql`SELECT 1`);
+      await measureCloudBootstrapPhase("health.database_probe", () => db.execute(sql`SELECT 1`));
     } catch (error) {
       logger.warn({ err: error }, "Health check database probe failed");
       // Carry readiness on the unhealthy response too: the seed phase recorded on
       // disk is exactly what tells an operator whether this is a half-finished
       // restore or a database that died after being verified.
       const workspace = exposeWorkspaceReadiness
-        ? await resolveWorkspaceReadiness({ db, handoffSubject }).catch(() => null)
+        ? await measureCloudBootstrapPhase("health.details", () => resolveWorkspaceReadiness({ db, handoffSubject })).catch(() => null)
         : null;
       res.status(503).json({
         status: "unhealthy",
@@ -403,7 +413,7 @@ export function healthRoutes(
     let devServer: ReturnType<typeof toDevServerHealthStatus> | undefined;
     if (exposeDevServerDetails && persistedDevServerStatus && typeof (db as { select?: unknown }).select === "function") {
       const instanceSettings = instanceSettingsService(db);
-      const experimentalSettings = await instanceSettings.getExperimental();
+      const experimentalSettings = await measureCloudBootstrapPhase("health.details", () => instanceSettings.getExperimental());
       const activeRunCount = await db
         .select({ count: count() })
         .from(heartbeatRuns)
@@ -417,23 +427,24 @@ export function healthRoutes(
     }
 
     const workspaceReadiness = exposeWorkspaceReadiness
-      ? await resolveWorkspaceReadiness({ db, handoffSubject }).catch((error) => {
+      ? await measureCloudBootstrapPhase("health.details", () => resolveWorkspaceReadiness({ db, handoffSubject })).catch((error) => {
           logger.warn({ err: error }, "workspace readiness probe failed");
           return null;
         })
       : null;
 
     const databaseBackup = opts.databaseBackupHealth
-      ? inspectDatabaseBackupHealth(opts.databaseBackupHealth)
+      ? await measureCloudBootstrapPhase("health.details", () => inspectDatabaseBackupHealth(opts.databaseBackupHealth!))
       : undefined;
     const warnings = databaseBackup?.warnings.length ? databaseBackup.warnings : undefined;
     const nativeRecovery = exposeFullDetails
-      ? await nativeRestartRecoverySummary(db).catch((error) => {
+      ? await measureCloudBootstrapPhase("health.details", () => nativeRestartRecoverySummary(db)).catch((error) => {
           logger.warn({ err: error }, "native recovery health summary failed");
           return {};
         })
       : undefined;
 
+    markCloudBootstrapReady(healthStatus === "ok" && bootstrapStatus === "ready");
     if (!exposeFullDetails) {
       const redactedDatabaseBackup = databaseBackup ? redactedDatabaseBackupHealth(databaseBackup) : undefined;
       const redactedWarnings = redactedDatabaseBackup?.warnings.length ? redactedDatabaseBackup.warnings : undefined;
@@ -442,6 +453,7 @@ export function healthRoutes(
         deploymentMode: opts.deploymentMode,
         deploymentExposure: opts.deploymentExposure,
         localAiLoginSupported: supportsLocalAiLogin(opts),
+        hostedGoogleAiLoginSupported: supportsHostedGoogleAiLogin(opts),
         commit,
         bootstrapStatus,
         bootstrapInviteActive,
@@ -462,11 +474,13 @@ export function healthRoutes(
     res.json({
       status: healthStatus,
       version: serverVersion,
+      ...(Object.keys(preferredOnboardingModels).length ? { onboardingModels: preferredOnboardingModels } : {}),
       serverVersion,
       commit,
       deploymentMode: opts.deploymentMode,
       deploymentExposure: opts.deploymentExposure,
-        localAiLoginSupported: supportsLocalAiLogin(opts),
+      localAiLoginSupported: supportsLocalAiLogin(opts),
+      hostedGoogleAiLoginSupported: supportsHostedGoogleAiLogin(opts),
       authReady: opts.authReady,
       bootstrapStatus,
       bootstrapInviteActive,
@@ -484,7 +498,7 @@ export function healthRoutes(
       ...(cloud ? { cloud } : {}),
       ...(hiddenSettings.length ? { hiddenSettings } : {}),
     });
-  });
+  }));
 
   return router;
 }

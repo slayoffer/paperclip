@@ -3,14 +3,10 @@ import { syncRemoteTextFile, syncRemoteTextFiles, type RemoteTextFileSyncInput, 
 import { sandboxCallbackFileGatewaySource } from "./sandbox-callback-file-gateway.js";
 import { sandboxCallbackQueuePolicy, SANDBOX_CALLBACK_QUEUE_V2_ENV } from "./sandbox-callback-queue-policy.js";
 import {
-  DEFAULT_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST,
+  DEFAULT_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST as FORK_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST,
   type SandboxCallbackBridgeRouteRule,
 } from "./sandbox-callback-bridge-routes.js";
-export {
-  DEFAULT_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST,
-  HTTP2_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST,
-  type SandboxCallbackBridgeRouteRule,
-} from "./sandbox-callback-bridge-routes.js";
+export type { SandboxCallbackBridgeRouteRule } from "./sandbox-callback-bridge-routes.js";
 
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -129,6 +125,60 @@ const CALLBACK_BRIDGE_WORKER_FAILED_SPAN = "sandbox.callbackBridge.workerFailed"
 
 export const DEFAULT_SANDBOX_CALLBACK_BRIDGE_MAX_BODY_BYTES = DEFAULT_BRIDGE_MAX_BODY_BYTES;
 
+// Routes added upstream after the allowlist moved to its own module.
+const UPSTREAM_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST: readonly SandboxCallbackBridgeRouteRule[] = [
+  { method: "GET", path: /^\/api\/companies\/[^/]+\/summary-slots\/[^/]+\/[^/]+$/ },
+  { method: "GET", path: /^\/api\/companies\/[^/]+\/summary-slots\/[^/]+\/[^/]+\/revisions$/ },
+  { method: "PUT", path: /^\/api\/companies\/[^/]+\/summary-slots\/[^/]+\/[^/]+$/ },
+  // Supporting files of approved skills from connected apps (MCP Skills). The
+  // controller checks the run, the app grant and the approved file manifest.
+  { method: "GET", path: /^\/api\/agents\/me\/mcp-skills\/[^/]+\/files$/ },
+  { method: "POST", path: /^\/api\/companies\/[^/]+\/slack\/tasks\/[^/]+\/tools$/ },
+  // Record Databases & Company Records (company access and per-database permissions enforced by controller)
+  { method: "GET", path: /^\/api\/companies\/[^/]+\/record-databases$/ },
+  { method: "POST", path: /^\/api\/companies\/[^/]+\/record-databases$/ },
+  { method: "POST", path: /^\/api\/companies\/[^/]+\/record-databases\/folders\/rename$/ },
+  { method: "GET", path: /^\/api\/companies\/[^/]+\/record-databases\/[^/]+$/ },
+  { method: "PATCH", path: /^\/api\/companies\/[^/]+\/record-databases\/[^/]+$/ },
+  { method: "POST", path: /^\/api\/companies\/[^/]+\/record-databases\/[^/]+\/columns$/ },
+  { method: "PATCH", path: /^\/api\/companies\/[^/]+\/record-databases\/[^/]+\/columns\/[^/]+$/ },
+  { method: "GET", path: /^\/api\/companies\/[^/]+\/record-databases\/[^/]+\/views$/ },
+  { method: "POST", path: /^\/api\/companies\/[^/]+\/record-databases\/[^/]+\/views$/ },
+  { method: "PATCH", path: /^\/api\/companies\/[^/]+\/record-databases\/[^/]+\/views\/[^/]+$/ },
+  { method: "DELETE", path: /^\/api\/companies\/[^/]+\/record-databases\/[^/]+\/views\/[^/]+$/ },
+  { method: "GET", path: /^\/api\/companies\/[^/]+\/record-databases\/[^/]+\/permissions$/ },
+  { method: "PUT", path: /^\/api\/companies\/[^/]+\/record-databases\/[^/]+\/permissions$/ },
+  { method: "GET", path: /^\/api\/companies\/[^/]+\/record-databases\/[^/]+\/records$/ },
+  { method: "POST", path: /^\/api\/companies\/[^/]+\/record-databases\/[^/]+\/records\/query$/ },
+  { method: "POST", path: /^\/api\/companies\/[^/]+\/record-databases\/[^/]+\/records$/ },
+  { method: "POST", path: /^\/api\/companies\/[^/]+\/record-databases\/[^/]+\/records\/upsert$/ },
+  { method: "GET", path: /^\/api\/companies\/[^/]+\/record-databases\/[^/]+\/records\/[^/]+$/ },
+  { method: "GET", path: /^\/api\/companies\/[^/]+\/records\/[^/]+$/ },
+  { method: "PATCH", path: /^\/api\/companies\/[^/]+\/records\/[^/]+$/ },
+  { method: "PUT", path: /^\/api\/companies\/[^/]+\/records\/[^/]+\/document$/ },
+  { method: "POST", path: /^\/api\/companies\/[^/]+\/records\/[^/]+\/relations$/ },
+  { method: "DELETE", path: /^\/api\/companies\/[^/]+\/records\/[^/]+\/relations$/ },
+  { method: "POST", path: /^\/api\/companies\/[^/]+\/records\/[^/]+\/issues$/ },
+  { method: "DELETE", path: /^\/api\/companies\/[^/]+\/records\/[^/]+\/issues\/[^/]+$/ },
+  { method: "POST", path: /^\/api\/companies\/[^/]+\/records\/[^/]+\/attachments$/ },
+  { method: "DELETE", path: /^\/api\/companies\/[^/]+\/records\/[^/]+\/attachments\/[^/]+$/ },
+  { method: "GET", path: /^\/api\/issues\/[^/]+\/records$/ },
+];
+
+export const DEFAULT_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST: readonly SandboxCallbackBridgeRouteRule[] = [
+  ...FORK_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST,
+  ...UPSTREAM_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST,
+];
+
+// Keep the public alias for callers selecting the HTTP/2 transport.
+export const HTTP2_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST = DEFAULT_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST;
+
+function sandboxFileGatewaySource(): string {
+  return sandboxCallbackFileGatewaySource().replace(
+    String.raw`/^\/api\/companies\/[^/]+\/issues\/[^/]+\/attachments$/`,
+    String.raw`/^\/api\/companies\/[^/]+\/(?:issues|records)\/[^/]+\/attachments$/`,
+  );
+}
 export const DEFAULT_SANDBOX_CALLBACK_BRIDGE_HEADER_ALLOWLIST = [
   "accept",
   "content-type",
@@ -2277,7 +2327,7 @@ function writeJsonResponse(res, status, body) {
   res.end(JSON.stringify(body));
 }
 
-${sandboxCallbackFileGatewaySource()}
+${sandboxFileGatewaySource()}
 
 // ---------------------------------------------------------------------------
 // http2_v1: run one Node HTTP/2 client session directly on stdin/stdout.

@@ -11,7 +11,7 @@ export const upsertBudgetPolicySchema = z.object({
   scopeType: z.enum(BUDGET_SCOPE_TYPES),
   scopeId: z.string().guid(),
   metric: z.enum(BUDGET_METRICS).optional().default("billed_cents"),
-  windowKind: z.enum(BUDGET_WINDOW_KINDS).optional().default("calendar_month_utc"),
+  windowKind: z.enum(BUDGET_WINDOW_KINDS).optional(),
   amount: z.number().int().nonnegative().max(2_147_483_647).optional(),
   reservationCents: exactCentsSchema.optional(),
   warnPercent: z.number().int().min(1).max(99).optional(),

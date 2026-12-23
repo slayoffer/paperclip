@@ -21,7 +21,7 @@ function fixture(actorOverrides: Record<string, unknown> = {}, issueCompany = co
   const app = express();
   const storage = { provider: "local_disk" as const, putFile: vi.fn(), getObject: vi.fn(), headObject: vi.fn(), deleteObject: vi.fn() };
   const getIssue = vi.fn(async () => ({ id: issueId, companyId: issueCompany }));
-  const authorize = vi.fn(async () => true);
+  const authorize = vi.fn(async (_req: unknown, _res: { sendStatus: (code: number) => void }, _issue: unknown) => true);
   app.use((req, _res, next) => {
     req.actor = { type: "board", userId: "operator", companyIds: [companyId], source: "session", ...actorOverrides } as typeof req.actor;
     next();

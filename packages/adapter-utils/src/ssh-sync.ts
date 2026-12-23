@@ -238,17 +238,21 @@ export async function syncDirectoryFromSsh(input: {
   excludedCacheDirectories?: string[];
   literalExclude?: string[];
   preserveLocalEntries?: string[];
+  /** Keep exact entry names and permissions (for preserved-source outbound copies). */
+  preserveSourceEntries?: boolean;
+  timeoutMs?: number;
   onProgress?: RuntimeProgressSink;
   progressLabel?: string;
 }): Promise<void> {
   const auth = await createSshAuthArgs(input.spec);
   const literalExclude = [...(input.literalExclude ?? []), ...(input.excludedCacheDirectories ?? [])];
   const stagingDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-ssh-sync-back-"));
+  const includeAppleDouble = input.preserveSourceEntries !== true;
   const remoteTarScript = needsWorkspacePathFile(input.exclude, literalExclude)
-    ? workspaceTarScript({ root: input.remoteDir, exclude: input.exclude ?? [], literal: literalExclude })
+    ? workspaceTarScript({ root: input.remoteDir, exclude: input.exclude ?? [], literal: literalExclude, includeAppleDouble })
     : [
     `cd ${shellQuote(input.remoteDir)}`,
-    `tar ${[...tarExcludeArgs(input.exclude, literalExclude).map(shellQuote), "-cf", "-", "."].join(" ")}`,
+    `tar ${[...tarExcludeArgs(input.exclude, literalExclude, includeAppleDouble).map(shellQuote), "-cf", "-", "."].join(" ")}`,
   ].join(" && ");
   const sshArgs = [
     ...auth.args,
@@ -278,7 +282,7 @@ export async function syncDirectoryFromSsh(input: {
       const ssh = spawn("ssh", sshArgs, {
         stdio: ["pipe", "pipe", "pipe"],
       });
-      const tar = spawn("tar", ["-xf", "-", "-C", stagingDir], {
+      const tar = spawn("tar", [...(input.preserveSourceEntries === true ? ["-p"] : []), "-xf", "-", "-C", stagingDir], {
         stdio: ["pipe", "ignore", "pipe"],
         env: tarSpawnEnv(),
       });
@@ -291,10 +295,12 @@ export async function syncDirectoryFromSsh(input: {
       let tarExited = false;
       let sshExitCode: number | null = null;
       let tarExitCode: number | null = null;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
 
       const maybeFinish = () => {
         if (settled || !sshExited || !tarExited) return;
         settled = true;
+        if (timeout) clearTimeout(timeout);
         if ((sshExitCode ?? 0) !== 0) {
           reject(new Error(sshStderr.trim() || `ssh exited with code ${sshExitCode ?? -1}`));
           return;
@@ -309,11 +315,16 @@ export async function syncDirectoryFromSsh(input: {
       const fail = (error: Error) => {
         if (settled) return;
         settled = true;
+        if (timeout) clearTimeout(timeout);
         ssh.stdout?.destroy();
         progress?.counter.destroy();
         tar.stdin?.destroy();
         void stopChildren().then(() => reject(error), reject);
       };
+
+      if (input.timeoutMs !== undefined && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0) {
+        timeout = setTimeout(() => fail(new Error("SSH directory download timed out")), input.timeoutMs);
+      }
 
       ssh.stdout?.on("error", fail);
       ssh.stdin?.on("error", fail);

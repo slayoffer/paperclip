@@ -5,6 +5,7 @@ import { listIssueDependencyReadinessMap } from "./issue-dependency-readiness.js
 import { resolveSuppressedDependencyRecoveries } from "./dependency-recovery-resolution.js";
 import { persistActivity, publishActivity } from "./activity-log.js";
 import { isAutomaticRecoverySuppressedByPauseHold } from "./recovery/pause-hold-guard.js";
+import { isStaleIssueOnlyWait } from "./blocked-state-integrity.js";
 
 /** The release audit row commits with the status change and survives enqueue failure. */
 export function dependencyReleaseRetryCondition() {
@@ -38,9 +39,12 @@ export async function releaseReadyDependencyWait(db: Db, companyId: string, issu
     const [issue] = await tx.select().from(issues).where(and(eq(issues.companyId, companyId),
       eq(issues.id, issueId))).for("update");
     if (issue && ["todo", "in_progress", "in_review"].includes(issue.status)) return true;
-    if (!issue || issue.conversationAgentId || issue.status !== "blocked" || issue.unblockDescriptor ||
+    if (!issue || issue.conversationAgentId || issue.status !== "blocked" ||
       issue.executionRunId || issue.checkoutRunId || issue.monitorNextCheckAt ||
       issue.executionState?.status === "pending") return null;
+    const staleDescriptor = issue.unblockDescriptor &&
+      await isStaleIssueOnlyWait(tx, issue, issue.unblockDescriptor);
+    if (issue.unblockDescriptor && !staleDescriptor) return null;
     const readiness = (await listIssueDependencyReadinessMap(tx, companyId, [issueId])).get(issueId);
     if (!readiness?.isDependencyReady || !readiness.blockerIssueIds.length) return null;
     const [interaction] = await tx.select({ id: issueThreadInteractions.id }).from(issueThreadInteractions)
@@ -60,7 +64,7 @@ export async function releaseReadyDependencyWait(db: Db, companyId: string, issu
     await tx.update(issues).set({ status: "todo", updatedAt: new Date(),
       statusVersion: sql`${issues.statusVersion} + 1`, unblockDescriptor: null,
     }).where(and(eq(issues.companyId, companyId), eq(issues.id, issueId), eq(issues.status, "blocked"),
-      isNull(issues.unblockDescriptor)));
+      staleDescriptor ? undefined : isNull(issues.unblockDescriptor)));
     return persistActivity(tx as unknown as Db, { companyId, actorType: "system", actorId: "dependency_release",
       action: "issue.updated", entityType: "issue", entityId: issueId,
       details: { status: "todo", previousStatus: "blocked", reason: "issue_blockers_resolved",

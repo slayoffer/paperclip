@@ -150,12 +150,13 @@ describe("owner parking execution authority", () => {
       await db.update(issues).set({ executionRunId: pending.id }).where(eq(issues.id, f.issueId));
       const adapter = createPostgresRunDispatchAdapter(db);
       const input = { companyId: f.companyId, runId: pending.id, expectedStatus: status, now: new Date() };
+      const dispatchInput = { ...input, reservationId: randomUUID() };
       if (status === "queued") {
         expect(await adapter.cancelStaleQueuedRun(input))
           .toMatchObject({ outcome: "cancelled", errorCode: "issue_owner_parked" });
       } else {
         const dispatch = vi.fn(async () => undefined);
-        expect(await adapter.dispatchResolvedInteractionIfCurrent({ ...input, dispatch }))
+        expect(await adapter.dispatchResolvedInteractionIfCurrent({ ...dispatchInput, dispatch }))
           .toMatchObject({ dispatched: false, cancellation: { errorCode: "issue_owner_parked" } });
         expect(dispatch).not.toHaveBeenCalled();
       }

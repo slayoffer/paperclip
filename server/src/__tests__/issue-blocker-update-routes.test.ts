@@ -62,7 +62,7 @@ describeDatabase("atomic blocker changes in issue follow-ups", () => {
     };
     const block = async (...blockerIds: string[]) => {
       await db.insert(issueRelations).values(blockerIds.map((id) => ({
-        companyId: company!.id, issueId: id, relatedIssueId: issue!.id, type: "blocks",
+        companyId: company!.id, issueId: id, relatedIssueId: issue!.id, type: "blocks" as const,
       })));
     };
     const state = async () => ({

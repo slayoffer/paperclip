@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { interactionResolutionOutbox, issues, issueThreadInteractions, type Db } from "@paperclipai/db";
 import type { RequestConfirmationPayload } from "@paperclipai/shared";
 import { notFound } from "../errors.js";
@@ -9,7 +9,7 @@ type CardInput = Pick<typeof issueThreadInteractions.$inferInsert,
   connectionId: string;
   addresseeUserId: string;
   continuationPolicy?: "wake_assignee";
-  payload: RequestConfirmationPayload & { target: NonNullable<RequestConfirmationPayload["target"]> };
+  payload: RequestConfirmationPayload;
 };
 
 type Transaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -55,12 +55,16 @@ export async function requestConnectionAuthorizationCard(
       continuationPolicy: issueThreadInteractions.continuationPolicy,
       kind: issueThreadInteractions.kind,
       addresseeUserId: issueThreadInteractions.addresseeUserId,
-      matchesTarget: sql<boolean>`${issueThreadInteractions.payload}->'target'->>'key' = ${card.payload.target.key}`,
-      hasAnswer: sql<boolean>`${issueThreadInteractions.resolutionRequest} IS NOT NULL OR EXISTS (
-        SELECT 1 FROM ${interactionResolutionOutbox}
-        WHERE ${interactionResolutionOutbox.interactionId} = ${issueThreadInteractions.id}
-      )`,
-    }).from(issueThreadInteractions).where(scope).limit(1);
+      hasAnswer: sql<boolean>`${issueThreadInteractions.resolutionRequest} IS NOT NULL
+        OR ${issueThreadInteractions.resolvedAt} IS NOT NULL
+        OR ${issueThreadInteractions.result} IS NOT NULL
+        OR ${issueThreadInteractions.resolvedByUserId} IS NOT NULL
+        OR ${issueThreadInteractions.resolvedByAgentId} IS NOT NULL
+        OR EXISTS (
+          SELECT 1 FROM ${interactionResolutionOutbox}
+          WHERE ${interactionResolutionOutbox.interactionId} = ${issueThreadInteractions.id}
+        )`,
+    }).from(issueThreadInteractions).where(scope).limit(1).for("update");
 
     if (!existing) {
       const [created] = await db.insert(issueThreadInteractions).values({
@@ -82,8 +86,7 @@ export async function requestConnectionAuthorizationCard(
     }
 
     if (existing.kind !== "request_confirmation" ||
-      existing.addresseeUserId !== card.addresseeUserId ||
-      !existing.matchesTarget) {
+      existing.addresseeUserId !== card.addresseeUserId) {
       // An unrelated interaction can already own this idempotency key.
       key = `${retryKeyPrefix}${existing.id}`;
       continue;
@@ -95,7 +98,16 @@ export async function requestConnectionAuthorizationCard(
       eq(issueThreadInteractions.status, "pending"),
       isNull(issueThreadInteractions.resolvedAt),
     );
-    if (existing.status !== "pending" || existing.resolvedAt !== null || existing.hasAnswer) {
+    const reopenable = and(
+      scope,
+      eq(issueThreadInteractions.id, existing.id),
+      inArray(issueThreadInteractions.status, ["pending", "accepted"]),
+      isNull(issueThreadInteractions.resolvedAt),
+    );
+    const canReopen = (existing.status === "pending" || existing.status === "accepted")
+      && existing.resolvedAt === null
+      && !existing.hasAnswer;
+    if (!canReopen) {
       if (existing.status === "pending" && existing.resolvedAt === null) {
         // Older writers cleared the result but left the answer receipt or outbox entry.
         const now = new Date();
@@ -112,12 +124,20 @@ export async function requestConnectionAuthorizationCard(
     }
 
     const [updated] = await db.update(issueThreadInteractions).set({
+      status: "pending",
       ...policy,
-      continuationPolicy: requestedContinuation,
+      ...(requestedContinuation === undefined ? {} : { continuationPolicy: requestedContinuation }),
       addresseeUserId: card.addresseeUserId,
       payload: card.payload,
+      result: null,
+      resolvedAt: null,
+      resolvedByUserId: null,
+      resolvedByAgentId: null,
+      resolvedByRunId: null,
+      resolvedVia: null,
+      resolvedViaKeyId: null,
       updatedAt: new Date(),
-    }).where(pending).returning({ id: issueThreadInteractions.id });
+    }).where(reopenable).returning({ id: issueThreadInteractions.id });
     // An OAuth callback can finish the card without acquiring the issue lock.
     if (updated) return updated;
   }

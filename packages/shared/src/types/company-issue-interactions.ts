@@ -1,4 +1,8 @@
 import type { IssueThreadInteraction, SuggestTasksPayload, AskUserQuestionsPayload, RequestConfirmationPayload, RequestCheckboxConfirmationPayload, RequestItemVerdictsPayload, ConnectionIntentPayload, SuggestTasksResult, AskUserQuestionsResult, RequestConfirmationResult, RequestCheckboxConfirmationResult, RequestItemVerdictsResult, ConnectionIntentResult } from "./issue.js";
+import type { SuggestRoutinePayload, SuggestRoutineResult } from "../routine-suggestions.js";
+import type { ProposeResponsibilityBarPayload, ProposeResponsibilityBarResult } from "../responsibility-bars.js";
+import type { ProposeAutomationPayload, ProposeAutomationResult } from "../responsibility-automation.js";
+import type { ProposeDashboardChangesPayload, ProposeDashboardChangesResult } from "../responsibility-dashboard.js";
 
 export type CompanyIssueThreadInteraction = IssueThreadInteraction & {
   issueIdentifier: string | null;
@@ -16,7 +20,11 @@ export type IssueThreadInteractionPayload =
   | RequestConfirmationPayload
   | RequestCheckboxConfirmationPayload
   | RequestItemVerdictsPayload
-  | ConnectionIntentPayload;
+  | ConnectionIntentPayload
+  | SuggestRoutinePayload
+  | ProposeResponsibilityBarPayload
+  | ProposeAutomationPayload
+  | ProposeDashboardChangesPayload;
 
 export type IssueThreadInteractionResult =
   | SuggestTasksResult
@@ -24,4 +32,8 @@ export type IssueThreadInteractionResult =
   | RequestConfirmationResult
   | RequestCheckboxConfirmationResult
   | RequestItemVerdictsResult
-  | ConnectionIntentResult;
+  | ConnectionIntentResult
+  | SuggestRoutineResult
+  | ProposeResponsibilityBarResult
+  | ProposeAutomationResult
+  | ProposeDashboardChangesResult;
