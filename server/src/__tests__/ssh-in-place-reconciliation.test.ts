@@ -100,7 +100,8 @@ describe.skipIf(!sshSupport.supported || !pgSupport.supported)("SSH ownership re
     const target = await buildSshSpawnTarget({ spec: { ...config, remoteCwd: f.cwd }, command: "true",
       args: [], env: { PAPERCLIP_RUN_ID: f.run.id } });
     try {
-      const child = spawn(target.command, target.args, { stdio: "ignore" });
+      const child = spawn(target.command, target.args, { stdio: ["pipe", "ignore", "ignore"] });
+      child.stdin.end(target.stdinPrefix);
       expect((await once(child, "exit"))[0]).toBe(0);
     } finally { await target.cleanup(); }
   }
@@ -235,7 +236,7 @@ describe.skipIf(!sshSupport.supported || !pgSupport.supported)("SSH ownership re
     const launcher = "const { spawn } = require('node:child_process'); const child = spawn(process.execPath, ['-e', process.argv[1], process.argv[2], process.argv[3]], { detached: true, stdio: 'ignore' }); child.unref();";
     const target = await buildSshSpawnTarget({ spec: { ...config, remoteCwd: f.cwd }, command: "node",
       args: ["-e", launcher, detached, stop, ready], env: { PAPERCLIP_RUN_ID: f.run.id } });
-    const child = spawn(target.command, target.args, { stdio: "ignore" }); const exit = once(child, "exit");
+    const child = spawn(target.command, target.args, { stdio: ["pipe", "ignore", "ignore"] }); child.stdin.end(target.stdinPrefix); const exit = once(child, "exit");
     try {
       expect((await exit)[0]).toBe(0);
       await expect.poll(() => readFile(ready, "utf8").then(Number, () => 0)).toBeGreaterThan(0);

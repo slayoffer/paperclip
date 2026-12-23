@@ -9,6 +9,11 @@ import { createPostgresRunDispatchAdapter } from "../modules/run-dispatch/adapte
 import { legacyExecutionNeedsReconciliationWithEvidence, terminalizeLegacyExecution } from "../services/legacy-execution-recovery.js";
 import { getExecutionBlocker } from "../services/execution-blocker.js";
 
+function writableRun<T extends Record<string, unknown>>(value: T): Omit<T, "contextTaskIdentity" | "writesRevoked" | "conversationMode" | "contextIssueId" | "contextTaskId"> {
+  const { contextTaskIdentity: _cti, writesRevoked: _wr, conversationMode: _cm, contextIssueId: _ci, contextTaskId: _ct, ...writable } = value;
+  return writable;
+}
+
 describe("legacy continuation persisted authority", () => {
   let temporary: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
   let db: ReturnType<typeof createDb>;
@@ -55,7 +60,7 @@ describe("legacy continuation persisted authority", () => {
       "issue_dependencies_blocked", "issue_blocked",
       "issue_execution_lock_changed", "issue_terminal_status", "issue_review_participant_changed"]) {
       const changed = { ...run, errorCode };
-      await db.update(heartbeatRuns).set(changed).where(eq(heartbeatRuns.id, run.id));
+      await db.update(heartbeatRuns).set(writableRun(changed)).where(eq(heartbeatRuns.id, run.id));
       expect(await legacyExecutionNeedsReconciliationWithEvidence(db, changed)).toBe(false);
       expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
     }
@@ -63,7 +68,7 @@ describe("legacy continuation persisted authority", () => {
       stopReason: "issue_continuation_waiting_on_review", timeoutSource: "stale_queued_run_gate",
     } };
     await db.update(issues).set({ assigneeAgentId: f.agentId }).where(eq(issues.id, f.issueId));
-    await db.update(heartbeatRuns).set(reviewWait).where(eq(heartbeatRuns.id, run.id));
+    await db.update(heartbeatRuns).set(writableRun(reviewWait)).where(eq(heartbeatRuns.id, run.id));
     expect(await legacyExecutionNeedsReconciliationWithEvidence(db, reviewWait)).toBe(false);
     expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toMatchObject({ canRetry: true });
     for (const patch of [{ finishedAt: null }, { startedAt: new Date() }, { runtimeModeResolvedAt: new Date() },
@@ -75,11 +80,11 @@ describe("legacy continuation persisted authority", () => {
       ...["nativeExecutionInput", "nativeWorkspaceSync", "remoteWorkspace", "nativeWorkspaceFinalizationOwner", "sessionCheckpoint"]
         .map(key => ({ runnerProfileJson: { [key]: { retained: true } } }))]) {
       const changed = { ...run, ...patch };
-      await db.update(heartbeatRuns).set(changed).where(eq(heartbeatRuns.id, run.id));
+      await db.update(heartbeatRuns).set(writableRun(changed)).where(eq(heartbeatRuns.id, run.id));
       expect(await legacyExecutionNeedsReconciliationWithEvidence(db, changed)).toBe(true);
       expect(await getExecutionBlocker(db, f.companyId, f.issueId)).not.toBeNull();
     }
-    await db.update(heartbeatRuns).set(run).where(eq(heartbeatRuns.id, run.id));
+    await db.update(heartbeatRuns).set(writableRun(run)).where(eq(heartbeatRuns.id, run.id));
     await db.insert(heartbeatRunEvents).values({ companyId: f.companyId, runId: run.id, agentId: f.agentId,
       seq: 2, eventType: "adapter.invoke" });
     await db.update(heartbeatRuns).set({ nextEventSeq: 3 }).where(eq(heartbeatRuns.id, run.id));

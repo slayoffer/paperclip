@@ -76,7 +76,8 @@ it.skipIf(!support.supported)("keeps ownership after SSH disconnect while its wr
       spec: { ...config, remoteCwd: worktree }, command: process.execPath, args: [source], env: {},
     });
     cleanupTarget = target.cleanup;
-    ssh = spawn(target.command, target.args, { stdio: "ignore" });
+    ssh = spawn(target.command, target.args, { stdio: ["pipe", "ignore", "ignore"] });
+    ssh.stdin.end(target.stdinPrefix);
     const sshExit = once(ssh, "exit");
     await expect.poll(async () => {
       try { return (await readFile(output, "utf8")).length; } catch { return 0; }

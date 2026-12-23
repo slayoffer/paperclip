@@ -1,3 +1,4 @@
+import { requestConnectionAuthorizationCard } from "../../connection-authorization-card.js";
 import { notifyIssueReviewState } from "../../issue-review-state-notifications.js";
 import { vercelConnectHttpError, vercelCredentialFor, vercelConnectResourcesFor } from "../vercel-credentials.js";
 import { credentialScope, managedConnectorIssuer, managedConnectorProfile } from "./client-settings.js";
@@ -12,7 +13,7 @@ import { GOOGLE_SIGN_IN_CLOUD_ONLY_MESSAGE, googleWorkspaceDraftRequestedScopes,
 import { paperclipGoogleSignInAvailable } from "../../google-sign-in-availability.js";
 import { and, eq, lt } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
-import { companies, agents, connectionGrants, issueThreadInteractions, toolConnectionInstalls, toolConnections, toolOauthStates } from "@paperclipai/db";
+import { companies, agents, connectionGrants, interactionResolutionOutbox, issueThreadInteractions, toolConnectionInstalls, toolConnections, toolOauthStates } from "@paperclipai/db";
 import type { ConnectionGrantKind, ToolOAuthStartResult } from "@paperclipai/shared";
 import { getConnectableAppDefinition } from "@paperclipai/shared";
 import { badRequest, conflict, forbidden, notFound, tooManyRequests, unprocessable } from "../../../errors.js";
@@ -753,7 +754,16 @@ export function createOAuthAuthorizationStart(db: Db, dependencies: Dependencies
             ),
           )
           .limit(1);
-        const [interaction] = existingInteraction
+        const existingHasAnswer = existingInteraction ? (
+          existingInteraction.resolutionRequest !== null ||
+          (await tx.select({ id: interactionResolutionOutbox.id })
+            .from(interactionResolutionOutbox)
+            .where(eq(interactionResolutionOutbox.interactionId, existingInteraction.id))
+            .limit(1)).length > 0
+        ) : false;
+        const canReopen = Boolean(existingInteraction && !existingHasAnswer &&
+          (existingInteraction.status === "pending" || existingInteraction.status === "accepted"));
+        const [interaction] = canReopen
           ? await tx
               .update(issueThreadInteractions)
               .set({
@@ -768,33 +778,19 @@ export function createOAuthAuthorizationStart(db: Db, dependencies: Dependencies
                 resolvedAt: null,
                 updatedAt: new Date(),
               })
-              .where(eq(issueThreadInteractions.id, existingInteraction.id))
+              .where(eq(issueThreadInteractions.id, existingInteraction!.id))
               .returning()
-          : await tx
-              .insert(issueThreadInteractions)
-              .values({
-                companyId,
-                issueId: issueId,
-                kind: "request_confirmation",
-                status: "pending",
-                continuationPolicy: "none",
-                requestedResolverPolicy: "human_only",
-                effectiveResolverPolicy: "human_only",
-                resolverPolicyProvenance: "explicit",
-                effectiveResolverPolicySource: "requested",
-                addresseeUserId: authorizationSubjectUserId,
-                idempotencyKey,
-                sourceRunId:
-                  binding.actorType === "agent"
-                    ? (input.actor.sessionId ?? null)
-                    : null,
-                title: `Connect your ${providerName} to continue`,
-                summary: `${requestingAgent?.name ?? "An agent"} needs your ${providerName} identity for work running as you.`,
-                createdByAgentId:
-                  binding.actorType === "agent" ? binding.actorId : null,
-                payload,
-              })
-              .returning();
+          : [await requestConnectionAuthorizationCard(tx, {
+              companyId,
+              issueId,
+              connectionId: connection.id,
+              addresseeUserId: authorizationSubjectUserId,
+              sourceRunId: binding.actorType === "agent" ? (input.actor.sessionId ?? null) : null,
+              title: `Connect your ${providerName} to continue`,
+              summary: `${requestingAgent?.name ?? "An agent"} needs your ${providerName} identity for work running as you.`,
+              createdByAgentId: binding.actorType === "agent" ? binding.actorId : null,
+              payload,
+            })];
         if (interaction) {
           await tx
             .update(toolOauthStates)
