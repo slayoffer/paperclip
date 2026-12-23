@@ -592,6 +592,7 @@ describe("ssh env-lab fixture", () => {
         await mkdir(binDir, { recursive: true });
         // Route the wrapper's `sh -c` through dash, as on a Debian/Ubuntu host.
         await symlink(dashPath!, path.join(binDir, "sh"));
+        await writeFile(path.join(binDir, "ssh"), '#!/bin/sh\nfor arg do command=$arg; done\nexec /bin/sh -c "$command"\n', { mode: 0o700 });
         await writeFile(
           path.join(homeDir, ".bash_profile"),
           'if [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi\n',
@@ -606,32 +607,41 @@ describe("ssh env-lab fixture", () => {
           ].join("\n"),
         );
 
-        const target = await buildSshSpawnTarget({
-          spec: {
-            host: "ssh.example.test",
-            port: 22,
-            username: "ssh-user",
-            remoteCwd: rootDir,
-            remoteWorkspacePath: rootDir,
-            privateKey: null,
-            knownHosts: null,
-            strictHostKeyChecking: true,
-          },
-          command: "sh",
-          args: ["-c", 'printf "%s" "$PATH"'],
-          env: { FOO: "bar" },
-        });
-        await target.cleanup();
+        const previousPath = process.env.PATH;
+        process.env.PATH = `${binDir}:${previousPath ?? ""}`;
+        let target: Awaited<ReturnType<typeof buildSshSpawnTarget>>;
+        try {
+          target = await buildSshSpawnTarget({
+            spec: {
+              host: "ssh.example.test",
+              port: 22,
+              username: "ssh-user",
+              remoteCwd: rootDir,
+              remoteWorkspacePath: rootDir,
+              privateKey: null,
+              knownHosts: null,
+              strictHostKeyChecking: true,
+            },
+            command: "sh",
+            args: ["-c", 'printf "%s" "$PATH"'],
+            env: { FOO: "bar" },
+          });
+        } finally {
+          process.env.PATH = previousPath;
+        }
+        try {
+          // The last ssh argument is the command line the remote login shell runs.
+          const remoteCommandLine = String(target.args.at(-1) ?? "");
+          const output = execFileSync(dashPath!, ["-c", remoteCommandLine], {
+            encoding: "utf8",
+            input: target.stdinPrefix,
+            env: { HOME: homeDir, PATH: `${binDir}:/usr/bin:/bin` },
+          });
 
-        // The last ssh argument is the command line the remote login shell runs.
-        const remoteCommandLine = String(target.args.at(-1) ?? "");
-        const output = execFileSync(dashPath!, ["-c", remoteCommandLine], {
-          encoding: "utf8",
-          input: target.stdinPrefix,
-          env: { HOME: homeDir, PATH: `${binDir}:/usr/bin:/bin` },
-        });
-
-        expect(output.split(":")[0]).toBe("/opt/from-bashrc/bin");
+          expect(output.split(":")[0]).toBe("/opt/from-bashrc/bin");
+        } finally {
+          await target.cleanup();
+        }
       } finally {
         await rm(rootDir, { recursive: true, force: true });
       }
