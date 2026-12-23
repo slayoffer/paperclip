@@ -38,8 +38,6 @@ export async function requestConnectionAuthorizationCard(
     resolverPolicyProvenance: "explicit",
     effectiveResolverPolicySource: "requested",
   } as const;
-  const cardTarget = card.payload.target;
-  const targetKey = cardTarget && "key" in cardTarget ? cardTarget.key : null;
   let key = `${authorizationKeyPrefix}${connectionId}:${card.addresseeUserId}`;
   let previousContinuation = "none";
 
@@ -57,7 +55,6 @@ export async function requestConnectionAuthorizationCard(
       continuationPolicy: issueThreadInteractions.continuationPolicy,
       kind: issueThreadInteractions.kind,
       addresseeUserId: issueThreadInteractions.addresseeUserId,
-      matchesTarget: sql<boolean>`${issueThreadInteractions.payload}->'target'->>'key' = ${targetKey}`,
       hasAnswer: sql<boolean>`${issueThreadInteractions.resolutionRequest} IS NOT NULL
         OR ${issueThreadInteractions.resolvedAt} IS NOT NULL
         OR ${issueThreadInteractions.result} IS NOT NULL
@@ -89,8 +86,7 @@ export async function requestConnectionAuthorizationCard(
     }
 
     if (existing.kind !== "request_confirmation" ||
-      existing.addresseeUserId !== card.addresseeUserId ||
-      !existing.matchesTarget) {
+      existing.addresseeUserId !== card.addresseeUserId) {
       // An unrelated interaction can already own this idempotency key.
       key = `${retryKeyPrefix}${existing.id}`;
       continue;
