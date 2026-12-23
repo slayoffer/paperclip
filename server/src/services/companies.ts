@@ -331,6 +331,10 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         const { logoAssetId, ...companyPatch } = data;
         const willReactivate = existing.status !== "active" && companyPatch.status === "active";
         const willArchive = existing.status !== "archived" && companyPatch.status === "archived";
+        // Emergency STOP records pause and stop fields. Ordinary reactivation without them
+        // leaves an active company that budget admission still treats as paused.
+        const clearsEmergencyStop = willReactivate &&
+          (existing.pauseReason === "emergency_stop" || existing.stopReason !== null || existing.stoppedAt !== null);
 
         if (logoAssetId !== undefined && logoAssetId !== null) {
           const nextLogoAsset = await tx
@@ -370,6 +374,7 @@ export function companyService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
           .update(companies)
           .set({
             ...companyPatch,
+            ...(clearsEmergencyStop ? { pauseReason: null, pausedAt: null, stopReason: null, stoppedAt: null } : {}),
             ...(renamedPrefix ? { issuePrefix: renamedPrefix.toPrefix } : {}),
             updatedAt: new Date(),
           })

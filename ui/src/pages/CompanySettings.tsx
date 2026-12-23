@@ -494,6 +494,9 @@ export function CompanySettings() {
         error={aiBillingPolicyMutation.error ? describeError(aiBillingPolicyMutation.error).body : null}
       />
 
+      {stopStatusQuery.isError && !stopStatusQuery.data ? (
+        <QueryErrorState error={stopStatusQuery.error} onRetry={() => stopStatusQuery.refetch()} />
+      ) : null}
       {stopStatusQuery.data && (
         <CompanyEmergencyStopCard
           companyName={selectedCompany.name}
@@ -509,7 +512,9 @@ export function CompanySettings() {
               ? describeError(emergencyStopMutation.error).body
               : emergencyResumeMutation.error
                 ? describeError(emergencyResumeMutation.error).body
-                : null
+                : stopStatusQuery.isError
+                  ? `Stop status could not be refreshed: ${describeError(stopStatusQuery.error).body}. The verification below may be stale.`
+                  : null
           }
         />
       )}

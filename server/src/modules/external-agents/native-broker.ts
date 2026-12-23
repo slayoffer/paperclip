@@ -83,12 +83,10 @@ export function createNativeExternalBroker<S>(db:Db,provider:Provider,identity:I
         .where(and(eq(heartbeatRuns.id,runId),eq(heartbeatRuns.companyId,b.companyId))).limit(1);
       const snapshot=run?.contextSnapshot&&typeof run.contextSnapshot==="object"?(run.contextSnapshot as Record<string,unknown>):null;
       const snapshotProject=typeof snapshot?.projectId==="string"&&snapshot.projectId.trim()?snapshot.projectId.trim():null;
-      projectId=snapshotProject;
-      if(!projectId&&run?.nativeIssueId){
-        const [issue]=await database.select({projectId:issues.projectId}).from(issues)
-          .where(and(eq(issues.id,run.nativeIssueId),eq(issues.companyId,b.companyId))).limit(1);
-        projectId=issue?.projectId??null;
-      }
+      const [issue]=run?.nativeIssueId?await database.select({projectId:issues.projectId}).from(issues)
+        .where(and(eq(issues.id,run.nativeIssueId),eq(issues.companyId,b.companyId))).limit(1):[];
+      // The task's current project is authoritative; the saved snapshot can name the old project after a move.
+      projectId=issue?(issue.projectId??null):snapshotProject;
     }
     if(await budgetServiceInTransaction(database as Db).getInvocationBlock(b.companyId,b.agentId,{ runId: runId ?? null, projectId, admittedRecovery: Boolean(runId) }))throw forbidden("External execution budget is exhausted.");
   }

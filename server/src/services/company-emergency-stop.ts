@@ -22,6 +22,7 @@ import { environmentService } from "./environments.js";
 import { sharesRemoteWorkspaceInsteadOfSandbox } from "./environment-run-lease-settlement.js";
 import { isWorkspaceLease } from "./remote-execution-termination.js";
 import { confirmSshInPlaceTermination, stopSshInPlaceWritersForRestart } from "./ssh-in-place-termination.js";
+import { readSshInPlaceWriterTracking } from "./ssh-in-place-writer-tracking.js";
 import { notifyExternalObjectRefresh } from "./external-object-refresh-notifications.js";
 import { notifyGitHubCompanyChange } from "./github-connection-notifications.js";
 import { notifyCompanyRetentionWork } from "./retention-work-notifications.js";
@@ -422,7 +423,10 @@ export async function emergencyStopCompany(
       if ((current.status !== "retained" && current.cleanupStatus === "success")
           || termination?.state === "destroyed") continue;
       if (sharesRemoteWorkspaceInsteadOfSandbox({ provider: lease.provider, metadata: lease.metadata })) {
-        if (isWorkspaceLease({ metadata: current.metadata })) {
+        // A workspace lease with writer tracking had a tracked remote process. It confirms
+        // termination like any other SSH lease; only an untracked one runs nothing.
+        const writerTracking = readSshInPlaceWriterTracking(current);
+        if (isWorkspaceLease({ metadata: current.metadata }) && !writerTracking) {
           await releaseLease(lease.id, "released", {
             failureReason: "company_emergency_stop",
             cleanupStatus: "success",

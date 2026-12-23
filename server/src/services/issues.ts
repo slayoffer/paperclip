@@ -4147,6 +4147,7 @@ async function readIssueBlockerAttentionBatch(
   const expanded = new Set<string>();
   const queried = new Set<string>();
   const pendingFinalizeBlockerIssueIds = new Set<string>();
+  const resolvedBlockerStatuses = blockedStateIntegrityEnabled() ? ["done", "cancelled"] : ["done"];
   for (let depth = 0; depth < BLOCKER_ATTENTION_MAX_DEPTH; depth += 1) {
     const active = [...traversals.values()].filter(traversal => !traversal.truncated && traversal.frontier.length > 0);
     if (active.length === 0) break;
@@ -4189,7 +4190,8 @@ async function readIssueBlockerAttentionBatch(
           and workspace_relation.type = 'blocks'
           and workspace_relation.related_issue_id in (${sql.join(chunk.map(id => sql`${id}::uuid`), sql`, `)})
           and candidate.company_id = ${companyId}::uuid
-          and candidate.status = 'done' and candidate.execution_workspace_id is not null`;
+          and candidate.status in (${sql.join(resolvedBlockerStatuses.map(status => sql`${status}`), sql`, `)})
+          and candidate.execution_workspace_id is not null`;
       const explicitBlockerRowsPromise: Promise<
         IssueBlockerAttentionQueryRow[]
       > = dbOrTx
@@ -4217,7 +4219,7 @@ async function readIssueBlockerAttentionBatch(
             eq(issueRelations.type, "blocks"),
             inArray(issueRelations.relatedIssueId, chunk),
             eq(explicitBlocker.companyId, companyId),
-            or(ne(explicitBlocker.status, "done"), pendingFinalizeBlockerCondition(companyId, sql`${explicitBlocker.id}`, sql`${explicitBlocker.executionWorkspaceId}`)),
+            or(notInArray(explicitBlocker.status, resolvedBlockerStatuses), pendingFinalizeBlockerCondition(companyId, sql`${explicitBlocker.id}`, sql`${explicitBlocker.executionWorkspaceId}`)),
           ),
         ).limit(rowLimit);
       const childRowsPromise: Promise<IssueBlockerAttentionQueryRow[]> = blockedStateIntegrityEnabled() ? Promise.resolve([]) : dbOrTx
@@ -4253,7 +4255,7 @@ async function readIssueBlockerAttentionBatch(
       for (const id of chunk) queried.add(id);
       fetchedRows += explicitBlockerRows.length + childRows.length;
       const pendingFinalize = await listPendingFinalizeBlockerIssueIds(dbOrTx, companyId,
-        explicitBlockerRows.flatMap(row => row.status === "done" && row.executionWorkspaceId
+        explicitBlockerRows.flatMap(row => blockerIsResolved(row.status) && row.executionWorkspaceId
           ? [{ blockerIssueId: row.blockerIssueId, executionWorkspaceId: row.executionWorkspaceId }] : []));
       for (const id of pendingFinalize) pendingFinalizeBlockerIssueIds.add(id);
       let complete = explicitBlockerRows.length < rowLimit && childRows.length < rowLimit;
