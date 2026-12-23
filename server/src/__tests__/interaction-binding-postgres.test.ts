@@ -57,7 +57,7 @@ describe("binding recovery with PostgreSQL", () => {
       bindingTargetPolicySnapshot: "self_and_reports", targetAncestorIdsSnapshot: [],
       expiresAt: new Date(Date.now() + 600_000) }).returning();
     const payload: RequestConfirmationPayload = { version: 1, prompt: "Bind the fixture reference?",
-      secretProposal: { version: 1, proposalId: proposal.id, configPath: proposal.configPath, targetAgentId: agent.id,
+      secretProposal: { version: 1, proposalId: proposal.id, configPath: proposal.configPath!, targetAgentId: agent.id,
         targetAgentName: agent.name, sourceSecretLabel: secret.name, justification: "Fixture",
         expiresAt: proposal.expiresAt.toISOString() } };
     const [card] = await db.insert(issueThreadInteractions).values({ companyId, issueId: issue.id,
