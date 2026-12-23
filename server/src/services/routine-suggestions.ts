@@ -510,13 +510,13 @@ export function routineSuggestionService(
       issueRef: { id: string; companyId: string },
       interactionId: string,
       input: AcceptRoutineSuggestion,
-      actor: { userId: string; runId?: string | null },
+      actor: { userId: string; runId?: string | null; via?: import("@paperclipai/shared").ResolutionVia | null },
     ): Promise<AcceptedRoutineSuggestion> {
       await assertEnabled();
       const issue = await loadIssue(issueRef.id, issueRef.companyId);
       await assertNotPrivate(issue);
       const timezone = await resolveTimeZone(input.timezone, actor.userId);
-      const claimed = await interactions.claimRoutineSuggestion(issue, interactionId, "accepted", { userId: actor.userId });
+      const claimed = await interactions.claimRoutineSuggestion(issue, interactionId, "accepted", { userId: actor.userId, via: actor.via ?? null });
       const claim = claimed.claim!;
       const { payload } = claimed;
       const routineActor = { userId: actor.userId, runId: actor.runId ?? null };
@@ -587,7 +587,7 @@ export function routineSuggestionService(
         const pending = (await interactions.routineSuggestionsForIssues(issue.companyId, [issue.id]))
           .find((offer) => offer.status === "pending");
         if (pending) {
-          claimedOffer = await interactions.claimRoutineSuggestion(issue, pending.id, "accepted", { userId: actor.userId })
+          claimedOffer = await interactions.claimRoutineSuggestion(issue, pending.id, "accepted", { userId: actor.userId, via: actor.via ?? null })
             .catch((error) => {
               logger.info({ err: error, issueId: issue.id, interactionId: pending.id }, "Left a task's routine offer as it was");
               return null;
@@ -653,11 +653,11 @@ export function routineSuggestionService(
     async decline(
       issueRef: { id: string; companyId: string },
       interactionId: string,
-      actor: { userId: string },
+      actor: { userId: string; via?: import("@paperclipai/shared").ResolutionVia | null },
     ): Promise<SuggestRoutineInteraction> {
       await assertEnabled();
       const issue = await loadIssue(issueRef.id, issueRef.companyId);
-      return interactions.claimRoutineSuggestion(issue, interactionId, "declined", { userId: actor.userId });
+      return interactions.claimRoutineSuggestion(issue, interactionId, "declined", { userId: actor.userId, via: actor.via ?? null });
     },
   };
 }

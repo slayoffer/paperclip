@@ -12,7 +12,6 @@ import { publishLiveEvent } from "../live-events.js";
 import { isRunLogStoreType, type RunLogHandle, type RunLogStore } from "../run-log-store.js";
 import { appendExcerpt, canonicalNativeRunLogRedactionForms, compactRunLogChunk, redactCanonicalNativeRunLogChunk } from "./run-log.js";
 import { createNativeRunLogExporter, nativeRunLogPrefixCursor } from "../native-runtime/native-run-log-export.js";
-import { createRunSecretRedactionRegistry } from "../run-secret-redaction.js";
 import {
   isHeartbeatRunRuntimeStatusActive,
   publishHeartbeatRunRuntimeProgress,

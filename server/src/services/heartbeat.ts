@@ -3481,7 +3481,7 @@ export function heartbeatService(
         })
         .where(eq(heartbeatRuns.id, run.id));
       if (ownerSession) {
-        if (!["local", "ssh"].includes(selectedEnvironment.driver)) {
+        if (!selectedEnvironment || !["local", "ssh"].includes(selectedEnvironment.driver)) {
           throw new Error("Owner sessions require a local or SSH environment");
         }
         const previousOwnerRun = taskSession?.lastRunId

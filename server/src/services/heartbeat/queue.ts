@@ -3125,9 +3125,9 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       if (receipt && durableRequest && receipt.status === "deferred_issue_execution" && !receipt.runId &&
           ((durableRequest.failedRunRetry && opts.taskRetryRequestId &&
             receipt.payload?.taskRetryRequestId === opts.taskRetryRequestId) ||
-           (durableRequest.resumeDeferred && !durableRequest.failedRunRetry &&
-            receipt.payload?.issueId === durableRequest.issueId &&
-            queuedCommentIdsFromWakePayload(receipt.payload).includes(durableRequest.commentId)))) {
+           (opts.durableChatRequest?.resumeDeferred && !opts.durableChatRequest.failedRunRetry &&
+            receipt.payload?.issueId === opts.durableChatRequest.issueId &&
+            queuedCommentIdsFromWakePayload(receipt.payload).includes(opts.durableChatRequest.commentId)))) {
         // The live inbound owner or a bound Retry may reconsider the same saved receipt.
         // The issue lock, live chat authority and execution holds below still
         // decide whether it can dispatch; this never creates another wake.
@@ -3650,7 +3650,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       const issuePostCommitActions: IssuePostCommitAction[] = [];
 
       return recheckUsageWaitOnReply(await wakeQueue.admitIssueWake(
-        { companyId: agent.companyId, issueId, durableChatRequest: durableRequest },
+        { companyId: agent.companyId, issueId, durableChatRequest: opts.durableChatRequest },
         async (tx, { lockedIssue, lockIssue, prepareRecovery }) => {
           // Producers can race after their optimistic readiness checks. The
           // issue lock makes this receipt check atomic with wake insertion.
@@ -4203,7 +4203,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             queuedCommentInterruptId: opts.queuedCommentInterruptId,
             queuedCommentRequestId: opts.queuedCommentRequestId,
             taskRetryRequestId: opts.taskRetryRequestId,
-            ...(durableRequest?.resumeDeferred && !failedChatRetry ? { durableChatRequest: durableRequest } : {}),
+            ...(opts.durableChatRequest?.resumeDeferred && !failedChatRetry ? { durableChatRequest: opts.durableChatRequest } : {}),
             interactionPayload: payload,
             reconciliation: reconciledSourceRunId && reconciledRecoveryActionId ? {
               sourceRunId: reconciledSourceRunId, actionId: reconciledRecoveryActionId,
@@ -5334,7 +5334,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                     ? durableRequest!.failedRunRetry!.failedRunId
                     : opts.failedRunId ?? automaticParentRunId,
                   contextSnapshot: enrichedContextSnapshot,
-                  sessionIdBefore: explicitContinuation ? null : sessionBefore,
+                  sessionIdBefore: explicitContinuation ? null : await resolveSessionBefore(tx),
                   continuationAttempt,
                   ...(reconciledSourceRunId ? { retryOfRunId: reconciledSourceRunId } : {}),
                   ...(reconciledRestoreRetryCount !== null ? {

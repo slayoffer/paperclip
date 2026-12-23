@@ -10,6 +10,7 @@ import {
 } from "@paperclipai/shared";
 import { forbidden } from "../errors.js";
 import { validate } from "../middleware/validate.js";
+import { resolutionViaFromActor } from "../services/interaction-resolution-attribution.js";
 import { accessService, issueService, logActivity, routineService } from "../services/index.js";
 import {
   routineSuggestionService,
@@ -115,6 +116,7 @@ export function routineSuggestionRoutes(
       const accepted = await svc.accept(issue, req.params.interactionId as string, req.body, {
         userId: boardUserId(req),
         runId: req.actor.runId ?? null,
+        via: resolutionViaFromActor(req.actor),
       });
       await log(req, {
         companyId: issue.companyId,
@@ -234,7 +236,7 @@ export function routineSuggestionRoutes(
       const issue = await getReadableIssue(access, req, res, issues.getById(req.params.id as string), ISSUE_NOT_FOUND);
       if (!issue) return;
       assertBoard(req);
-      const interaction = await svc.decline(issue, req.params.interactionId as string, { userId: boardUserId(req) });
+      const interaction = await svc.decline(issue, req.params.interactionId as string, { userId: boardUserId(req), via: resolutionViaFromActor(req.actor) });
       await log(req, {
         companyId: issue.companyId,
         action: "issue.thread_interaction_rejected",

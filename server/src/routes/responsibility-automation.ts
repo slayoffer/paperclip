@@ -14,6 +14,7 @@ import {
 import { forbidden, unprocessable } from "../errors.js";
 import { responsibilitiesDisabledError } from "../services/responsibilities-disabled.js";
 import { validate } from "../middleware/validate.js";
+import { resolutionViaFromActor } from "../services/interaction-resolution-attribution.js";
 import {
   authorizationDeniedDetails,
   issueReadSqlCondition,
@@ -260,6 +261,7 @@ export function responsibilityAutomationRoutes(
       const accepted = await conversations.accept(issue, req.params.interactionId as string, req.body, {
         userId: boardUserId(req),
         runId: req.actor.runId ?? null,
+        via: resolutionViaFromActor(req.actor),
       });
       const sourceIssueId = accepted.interaction.payload.sourceIssueId;
       await log(req, {
@@ -330,7 +332,7 @@ export function responsibilityAutomationRoutes(
       const issue = await getReadableIssue(access, req, res, issues.getById(req.params.id as string), ISSUE_NOT_FOUND);
       if (!issue) return;
       assertBoard(req);
-      const interaction = await conversations.decline(issue, req.params.interactionId as string, { userId: boardUserId(req) });
+      const interaction = await conversations.decline(issue, req.params.interactionId as string, { userId: boardUserId(req), via: resolutionViaFromActor(req.actor) });
       await log(req, {
         companyId: issue.companyId,
         action: "issue.thread_interaction_rejected",

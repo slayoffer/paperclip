@@ -87,6 +87,7 @@ const RESERVATION_RUN_COLUMNS = {
   costAccountedAt: heartbeatRuns.costAccountedAt,
   resultJson: heartbeatRuns.resultJson,
   runtimeMode: heartbeatRuns.runtimeMode,
+  controllerBootId: heartbeatRuns.controllerBootId,
   usageJson: heartbeatRuns.usageJson,
 };
 

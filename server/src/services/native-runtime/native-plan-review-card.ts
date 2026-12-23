@@ -195,7 +195,7 @@ export async function ensureNativePlanReviewCard(db: Db, binding: Binding): Prom
       await issueThreadInteractionService(savepoint as unknown as Db).expireStaleRequestConfirmationsForIssueDocument(
         { id: binding.issueId, companyId: binding.companyId },
         { id: plan.id, key: "plan", latestRevisionId: current.latestRevisionId, latestRevisionNumber: current.latestRevisionNumber },
-        { agentId: binding.agentId, runId: binding.runId });
+        { agentId: binding.agentId, runId: binding.runId, via: null });
     }).catch((error: unknown) => logger.warn({ issueId: binding.issueId, error }, "Could not withdraw stale plan review cards"));
     let inserted = false;
     try {
@@ -205,7 +205,7 @@ export async function ensureNativePlanReviewCard(db: Db, binding: Binding): Prom
           issueId: binding.issueId, documentId: plan.id, revisionId: revision.id, revisionNumber: revision.revisionNumber,
           sourceRunId: binding.runId, source: "plan_document", idempotencyKey,
         }) as never,
-        { agentId: binding.agentId, runId: binding.runId },
+        { agentId: binding.agentId, runId: binding.runId, via: null },
         {
           // Leave the agent's other pending cards answerable. Only cards bound
           // to an older plan revision were withdrawn above; an unbound card is

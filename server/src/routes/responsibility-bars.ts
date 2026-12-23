@@ -10,6 +10,7 @@ import {
 } from "@paperclipai/shared";
 import { forbidden } from "../errors.js";
 import { validate } from "../middleware/validate.js";
+import { resolutionViaFromActor } from "../services/interaction-resolution-attribution.js";
 import { authorizationDeniedDetails, issueReadSqlCondition, projectReadSqlCondition } from "../services/authorization.js";
 import { accessService, heartbeatService, issueReferenceService, issueService, logActivity } from "../services/index.js";
 import { queueIssueAssignmentWakeup, type IssueAssignmentWakeupDeps } from "../services/issue-assignment-wakeup.js";
@@ -200,7 +201,7 @@ export function responsibilityBarRoutes(db: Db, opts: { heartbeat?: IssueAssignm
       assertBoard(req);
       const { responsibility } = await svc.responsibilityForConversation(issue);
       assertWriter(req, responsibility);
-      const accepted = await svc.accept(issue, req.params.interactionId as string, { userId: boardUserId(req) }, {
+      const accepted = await svc.accept(issue, req.params.interactionId as string, { userId: boardUserId(req), via: resolutionViaFromActor(req.actor) }, {
         keepMetrics: req.body.keepMetrics,
       });
       const { before, after } = accepted;
@@ -273,7 +274,7 @@ export function responsibilityBarRoutes(db: Db, opts: { heartbeat?: IssueAssignm
       assertBoard(req);
       const { responsibility } = await svc.responsibilityForConversation(issue);
       assertWriter(req, responsibility);
-      const interaction = await svc.decline(issue, req.params.interactionId as string, { userId: boardUserId(req) });
+      const interaction = await svc.decline(issue, req.params.interactionId as string, { userId: boardUserId(req), via: resolutionViaFromActor(req.actor) });
       await log(req, {
         companyId: issue.companyId,
         action: "issue.thread_interaction_rejected",

@@ -133,13 +133,13 @@ export function rejectedResolutionMatches(current: IssueThreadInteraction, reaso
 }
 
 /** Whether stored answers record exactly these answers. */
-export function answeredResolutionMatches(current: IssueThreadInteraction, answers: AskUserQuestionsAnswer[]): boolean {
+export function answeredResolutionMatches(current: IssueThreadInteraction, answers: Array<{ questionId: string; optionIds?: string[]; otherText?: string | null }>): boolean {
   if (current.status !== "answered" || current.kind !== "ask_user_questions") return false;
   const saved = current.result?.answers ?? [];
   if (saved.length !== answers.length) return false;
   return answers.every((answer) => {
     const match = saved.find((row) => row.questionId === answer.questionId);
-    return Boolean(match && sameSet(match.optionIds, answer.optionIds) && sameText(match.otherText, answer.otherText));
+    return Boolean(match && sameSet(match.optionIds, answer.optionIds ?? []) && sameText(match.otherText, answer.otherText));
   });
 }
 

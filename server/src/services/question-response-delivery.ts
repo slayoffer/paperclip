@@ -341,7 +341,6 @@ export function questionResponseDeliveryService(
     }
     return exhausted;
   }
-  }
 
   async function withClaimLease<T>(
     delivery: DeliveryRow,

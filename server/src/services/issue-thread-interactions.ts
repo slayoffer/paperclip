@@ -1026,7 +1026,7 @@ export async function assertInteractionRoutingRecipientAllowed(
   await assertInteractionAddresseeUserAvailable(db, issue, issue, userId);
   await assertRequestConfirmationResolutionAllowedUnderLock(db, issue, {
     ...interaction, addresseeUserId: userId, addresseeAgentId: null,
-  }, { userId });
+  }, { userId, via: null });
 }
 
 /**
@@ -2066,14 +2066,13 @@ async function expireStaleRequestConfirmationTarget(
     issueId: args.row.issueId,
     target,
     lockForUpdate: isInteractionRevisionTransaction(db),
-  }) : target.type === "issue_attachment"
-    ? await getIssueAttachmentTargetSnapshot(db, { companyId: args.row.companyId, issueId: args.row.issueId, target })
-    : null;
-  const isCurrent =
-    snapshot &&
-    snapshot.latestRevisionId === target.revisionId &&
-    (!target.revisionNumber ||
-      snapshot.latestRevisionNumber === target.revisionNumber);
+  }) : null;
+  const isCurrent = target.type === "issue_attachment"
+    ? Boolean(await getIssueAttachmentTargetSnapshot(db, { companyId: args.row.companyId, issueId: args.row.issueId, target }))
+    : snapshot &&
+      snapshot.latestRevisionId === target.revisionId &&
+      (!target.revisionNumber ||
+        snapshot.latestRevisionNumber === target.revisionNumber);
   if (isCurrent) return null;
 
   const now = new Date();

@@ -16,6 +16,7 @@ import { AGENT_DIRECTORY_BUSY_RETRY_REASON } from "../modules/run-dispatch/index
 export const INTERRUPTED_PREPARATION_RETRY_REASON = "interrupted_preparation";
 export const INTERRUPTED_PREPARATION_RETRY_MAX_ATTEMPTS = PROVIDER_ATTEMPT_CREDIT_GENERATION_LIMIT;
 export const AGENT_DIRECTORY_WAIT_RETRY_REASON = AGENT_DIRECTORY_BUSY_RETRY_REASON;
+export const SSH_TRANSPORT_WAIT = "ssh_transport_wait";
 
 /**
  * A run that ended only because its server process was replaced or restarted
@@ -43,8 +44,6 @@ type RetryRun = {
   scheduledRetryReason?: string | null;
   contextSnapshot?: Record<string, unknown> | null;
 };
-
-export const SSH_TRANSPORT_WAIT = "ssh_transport_wait";
 
 /** Server-owned counts for one automatic continuation chain. Repair slots live
  * in legacyDispositionEpisode and are never charged to either counter here. */

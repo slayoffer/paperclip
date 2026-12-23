@@ -545,7 +545,7 @@ export function responsibilityDashboardService(db: Db) {
             idempotencyKey: `responsibility-dashboard:${issue.id}:interview`,
             continuationPolicy: "wake_assignee",
             payload: buildDashboardInterviewQuestions(),
-          }, { agentId });
+          }, { agentId, via: null });
           interviewPosted = true;
         } catch {
           // The agent asks the questions itself when woken.
@@ -591,7 +591,7 @@ export function responsibilityDashboardService(db: Db) {
     async accept(
       issueRef: { id: string; companyId: string },
       interactionId: string,
-      actor: { userId: string },
+      actor: { userId: string; via?: import("@paperclipai/shared").ResolutionVia | null },
       options: { keep?: readonly number[] } = {},
     ) {
       await assertEnabled();
@@ -601,7 +601,7 @@ export function responsibilityDashboardService(db: Db) {
         issue,
         interactionId,
         "accepted",
-        { userId: actor.userId },
+        { userId: actor.userId, via: actor.via ?? null },
         async (tx, current) => {
           if (current.payload.ownerUserId !== ownerUserId) throw notFound("Interaction not found");
           const all = current.payload.changes.map((change) => change.index);
@@ -659,7 +659,7 @@ export function responsibilityDashboardService(db: Db) {
     async decline(issueRef: { id: string; companyId: string }, interactionId: string, actor: { userId: string }) {
       await assertEnabled();
       const issue = await loadConversationIssue(issueRef);
-      const { interaction } = await interactions.resolveDashboardChangesProposal(issue, interactionId, "declined", { userId: actor.userId });
+      const { interaction } = await interactions.resolveDashboardChangesProposal(issue, interactionId, "declined", { userId: actor.userId, via: actor.via ?? null });
       return interaction;
     },
   };

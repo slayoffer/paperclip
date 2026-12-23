@@ -4453,11 +4453,11 @@ export function createToolGatewayService(
     return { headers, summary };
   }
 
-  const markRemoteConnectionHealth = (
+  const markRemoteConnectionHealth = async (
     connection: typeof toolConnections.$inferSelect,
     status: "ok" | "error" | "missing_secret" | "degraded",
     message: string | null,
-  ) {
+  ) => {
     const now = new Date();
     await writeToolConnectionHealthChange(db, connection, tx => tx
       .update(toolConnections)
@@ -7436,7 +7436,7 @@ export function createToolGatewayService(
     for (const question of row.questions) {
       if (!question.interactionId) continue;
       await interactions.withdrawInteraction({ id: row.issueId, companyId: row.companyId }, question.interactionId,
-        { reason: "The app's question expired before it was answered." }, { agentId: row.agentId, runId: call.session.runId })
+        { reason: "The app's question expired before it was answered." }, { agentId: row.agentId, runId: call.session.runId, via: null })
         .catch(() => undefined);
     }
     await writeAudit({

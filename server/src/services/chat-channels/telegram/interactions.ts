@@ -18,6 +18,7 @@ import type {
 import type { ChatSdkCallbackEvent, ChatSdkMessageCallbackEvent } from "../../chat-sdk-runtime.js";
 import type { ChatSdkStatePersistence } from "../../chat-sdk-state.js";
 import { projectSafeChatPublication } from "../../chat-publication-projection.js";
+import { CHAT_RESOLUTION_VIA } from "../../interaction-resolution-attribution.js";
 import { notifyChatPublicationWork } from "../../chat-work-notifications.js";
 import { issueThreadInteractionService } from "../../issue-thread-interactions.js";
 import { questionResponseDeliveryService } from "../../question-response-delivery.js";
@@ -700,7 +701,7 @@ export function createTelegramInteractions(
             },
           ],
         },
-        { userId: principal.userId },
+        { userId: principal.userId, via: CHAT_RESOLUTION_VIA },
         {
           beforeResolveInTransaction: async (tx: DbTransaction) => {
             await requireCurrentExternalActionAuthorization(tx, {

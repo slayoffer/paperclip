@@ -38,6 +38,7 @@ export async function requestConnectionAuthorizationCard(
     resolverPolicyProvenance: "explicit",
     effectiveResolverPolicySource: "requested",
   } as const;
+  const targetKey = "key" in card.payload.target ? card.payload.target.key : null;
   let key = `${authorizationKeyPrefix}${connectionId}:${card.addresseeUserId}`;
   let previousContinuation = "none";
 
@@ -55,7 +56,7 @@ export async function requestConnectionAuthorizationCard(
       continuationPolicy: issueThreadInteractions.continuationPolicy,
       kind: issueThreadInteractions.kind,
       addresseeUserId: issueThreadInteractions.addresseeUserId,
-      matchesTarget: sql<boolean>`${issueThreadInteractions.payload}->'target'->>'key' = ${card.payload.target.key}`,
+      matchesTarget: sql<boolean>`${issueThreadInteractions.payload}->'target'->>'key' = ${targetKey}`,
       hasAnswer: sql<boolean>`${issueThreadInteractions.resolutionRequest} IS NOT NULL OR EXISTS (
         SELECT 1 FROM ${interactionResolutionOutbox}
         WHERE ${interactionResolutionOutbox.interactionId} = ${issueThreadInteractions.id}

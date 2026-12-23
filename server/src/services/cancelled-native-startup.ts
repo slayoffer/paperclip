@@ -17,11 +17,12 @@ import { executionStartedEventPredicate, isPreDispatchResourceWait, noRetainedEx
 import { nativeSessionProviderEvidence } from "./native-runtime/native-session-resume.js";
 import type { NativeRestartRecoveryClaim } from "./native-runtime/native-restart-recovery.js";
 
-type Run = HeartbeatRunStopEvidence & {
-  issueId?: string | null;
-  error?: string | null;
-  runnerInstanceId?: string | null;
-};
+type Run = Pick<typeof heartbeatRuns.$inferSelect,
+  "id" | "companyId" | "status" | "startedAt" | "finishedAt" | "runtimeMode" |
+  "runtimeModeResolvedAt" | "errorCode" | "error" | "resultJson" | "runnerProfileJson" |
+  "contextSnapshot" | "processPid" | "processGroupId" | "processStartedAt" |
+  "sessionIdAfter" | "issueId" | "nativeIssueId" | "nativeSessionId" | "executionStage" |
+  "controllerBootId" | "controllerLeaseExpiresAt"> & { runnerInstanceId?: string | null };
 type Coordinator = typeof nativeRunFinalizations.$inferSelect;
 const EMPTY_LOG_SHA256 = createHash("sha256").digest("hex");
 

@@ -332,7 +332,7 @@ export function responsibilityBarService(db: Db) {
     async accept(
       issueRef: { id: string; companyId: string },
       interactionId: string,
-      actor: { userId: string },
+      actor: { userId: string; via?: import("@paperclipai/shared").ResolutionVia | null },
       options: { keepMetrics?: readonly number[] } = {},
     ) {
       await assertEnabled();
@@ -357,7 +357,7 @@ export function responsibilityBarService(db: Db) {
         issue,
         interactionId,
         "accepted",
-        { userId: actor.userId },
+        { userId: actor.userId, via: actor.via ?? null },
         async (tx, current) => {
           if (current.payload.responsibilityId !== issue.originId) throw notFound("Interaction not found");
           const proposedBy = { agentId: current.createdByAgentId ?? null };
@@ -381,10 +381,10 @@ export function responsibilityBarService(db: Db) {
     },
 
     /** "Not right": the card closes and the conversation continues. */
-    async decline(issueRef: { id: string; companyId: string }, interactionId: string, actor: { userId: string }) {
+    async decline(issueRef: { id: string; companyId: string }, interactionId: string, actor: { userId: string; via?: import("@paperclipai/shared").ResolutionVia | null }) {
       await assertEnabled();
       const issue = await loadConversationIssue(issueRef);
-      const { interaction } = await interactions.resolveBarProposal(issue, interactionId, "declined", { userId: actor.userId });
+      const { interaction } = await interactions.resolveBarProposal(issue, interactionId, "declined", { userId: actor.userId, via: actor.via ?? null });
       return interaction;
     },
 

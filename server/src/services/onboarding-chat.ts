@@ -4,6 +4,7 @@ import { ONBOARDING_CHAT_ORIGIN_KIND, ONBOARDING_WELCOME_CHOICE_KEY_PREFIX, onbo
 import { issueService } from "./issues.js";
 import { logActivity, publishActivity, type ActivityPublication } from "./activity-log.js";
 import { issueThreadInteractionService } from "./issue-thread-interactions.js";
+import { SYSTEM_RESOLUTION_VIA } from "./interaction-resolution-attribution.js";
 
 export async function ensureOnboardingChat(db: Db, input: {
   companyId: string; agentId: string; agentName: string; userId: string;
@@ -86,7 +87,7 @@ async function saveWelcomeChoice(db: Db, issue: { id: string; companyId: string 
     continuationPolicy: "wake_assignee",
     title: "Choose a starting point",
     payload: onboardingWelcomeQuestionPayload(),
-  }, { systemId: "onboarding" }, {
+  }, { systemId: "onboarding", via: SYSTEM_RESOLUTION_VIA }, {
     async afterInsertInTransaction(tx, row) {
       await logActivity(tx, {
         companyId: row.companyId, actorType: "system", actorId: "onboarding",

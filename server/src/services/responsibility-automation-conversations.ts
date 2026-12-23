@@ -391,12 +391,12 @@ export function automationConversationService(
       issueRef: { id: string; companyId: string },
       interactionId: string,
       input: AcceptAutomationProposal,
-      actor: { userId: string; runId: string | null },
+      actor: { userId: string; runId: string | null; via?: import("@paperclipai/shared").ResolutionVia | null },
     ): Promise<AcceptedAutomation> {
       await assertEnabled();
       const issue = await loadConversationIssue(issueRef);
       const source = await suggestions.assertCanBeAutomated({ id: issue.originId!, companyId: issue.companyId });
-      const claimed = await interactions.claimAutomationProposal(issue, interactionId, "accepted", { userId: actor.userId });
+      const claimed = await interactions.claimAutomationProposal(issue, interactionId, "accepted", { userId: actor.userId, via: actor.via ?? null });
       const claim = claimed.claim!;
       const { payload } = claimed;
       let timezone: string | null = null;
@@ -461,10 +461,10 @@ export function automationConversationService(
     },
 
     /** "Not right": the card closes and the conversation continues. */
-    async decline(issueRef: { id: string; companyId: string }, interactionId: string, actor: { userId: string }) {
+    async decline(issueRef: { id: string; companyId: string }, interactionId: string, actor: { userId: string; via?: import("@paperclipai/shared").ResolutionVia | null }) {
       await assertEnabled();
       const issue = await loadConversationIssue(issueRef);
-      return interactions.claimAutomationProposal(issue, interactionId, "declined", { userId: actor.userId });
+      return interactions.claimAutomationProposal(issue, interactionId, "declined", { userId: actor.userId, via: actor.via ?? null });
     },
   };
 }

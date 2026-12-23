@@ -5,6 +5,7 @@ import { logger } from "../middleware/logger.js";
 import { logActivity } from "./activity-log.js";
 import { historicalQuestionCondition } from "./issue-question-context.js";
 import { issueThreadInteractionService } from "./issue-thread-interactions.js";
+import { SYSTEM_RESOLUTION_VIA } from "./interaction-resolution-attribution.js";
 
 const SWEEP_SOURCE = "attention.closed_issue_sweep";
 
@@ -49,7 +50,7 @@ export async function expirePendingInteractionsOnClosedIssues(db: Db) {
     const startedAt = new Date();
     let rows: Array<{ id: string; kind: string; status: string; result?: unknown }>;
     try {
-      rows = await interactions.expirePendingInteractionsForTerminalIssue(issue, {});
+      rows = await interactions.expirePendingInteractionsForTerminalIssue(issue, { via: SYSTEM_RESOLUTION_VIA });
     } catch (err) {
       // One bad card (e.g. a legacy payload) must not strand the rest; the
       // next start retries it. Each card expires in its own transaction, so

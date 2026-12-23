@@ -4,6 +4,7 @@ import { boundRunIssueIdSql } from "./run-task-binding.js";
 import { forbidden, notFound } from "../errors.js";
 import { ConfigurationIncompleteFailure } from "./configuration-incomplete.js";
 import { issueThreadInteractionService } from "./issue-thread-interactions.js";
+import { SYSTEM_RESOLUTION_VIA } from "./interaction-resolution-attribution.js";
 import { projectGitAuthorizationService } from "./project-git-authorization.js";
 import { assertTaskWorkspaceSourceProjectAccess } from "./task-workspace-access.js";
 
@@ -36,7 +37,7 @@ export async function requestProjectGitAuthorization(db: Db, input: {
     payload: { version: 1, prompt: "Choose your GitHub connection so Paperclip can prepare this project's private repositories and continue this task.",
       acceptLabel: "Authorize and continue", rejectLabel: "Decline", supersedeOnUserComment: false,
       projectGitAuthorization: { version: 1, projectId: input.projectId } },
-  }, { systemId: "system:project-git-authorization" }, { supersedePendingSiblingInteractions: false });
+  }, { systemId: "system:project-git-authorization", via: SYSTEM_RESOLUTION_VIA }, { supersedePendingSiblingInteractions: false });
 }
 
 export async function ensureProjectGitAuthorization(db: Db, input: Parameters<typeof requestProjectGitAuthorization>[1]) {
