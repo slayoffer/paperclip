@@ -36,6 +36,7 @@ export async function recheckRunBudgetReservationInTransaction(
   run: typeof heartbeatRuns.$inferSelect,
   reservationId: string,
   recoveryLeaseOwner?: string,
+  legacyRestartRecovery = false,
 ): Promise<string | null> {
   const stopRecovery = await readClaimedNativeStopRecovery(tx, run, recoveryLeaseOwner);
   if ((run.resultJson?.cancellation || run.resultJson?.startupCancellation) && !stopRecovery)
@@ -55,17 +56,18 @@ export async function recheckRunBudgetReservationInTransaction(
     { companyId: run.companyId, runId: run.id, leaseOwner: recoveryLeaseOwner })
     ? null : "Native recovery no longer owns provider dispatch";
   if (stopRecovery) return keepRecoveryClaim();
+  const admittedRecovery = Boolean(recoveryLeaseOwner || legacyRestartRecovery);
   const { block, policies, observations } = await budgetServiceInTransaction(tx, publications)
     .evaluateAdmission(run.companyId, run.agentId, { projectId: reservation.projectId, runId: run.id,
-      admittedRecovery: Boolean(recoveryLeaseOwner) });
+      admittedRecovery });
   if (block) return block.reason;
   const [agent] = await tx.select({ status: agents.status, lifecycleState: agents.lifecycleState }).from(agents)
     .where(and(eq(agents.companyId, run.companyId), eq(agents.id, run.agentId)));
   if (!agent || agent.lifecycleState !== "ready" || ["paused", "terminated", "pending_approval"].includes(agent.status))
     return "Agent is paused or its lifecycle is not ready for new work";
-  // An owned recovery reuses the hold reserveRunBudget already admitted;
-  // other runs' holds filling the budget must not refuse it.
-  if (recoveryLeaseOwner) return keepRecoveryClaim();
+  // An owned recovery or legacy restart reuses the hold reserveRunBudget
+  // already admitted; other runs' holds filling the budget must not refuse it.
+  if (admittedRecovery) return keepRecoveryClaim();
   for (const [index, policy] of policies.entries()) {
     const observed = observations[index];
     // This operation's hold is already included in exposure. Do not propose it

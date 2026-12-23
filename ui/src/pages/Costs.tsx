@@ -313,6 +313,10 @@ export function Costs({
     queryClient.invalidateQueries({ queryKey: queryKeys.projects.all(selectedCompanyId) });
   };
 
+  const [unsavedRunCapWindow, setUnsavedRunCapWindow] = useState<{
+    companyId: string;
+    windowKind: BudgetPolicySummary["windowKind"];
+  } | null>(null);
   const policyMutation = useMutation({
     mutationFn: ({ summary, changes }: {
       summary: BudgetPolicySummary;
@@ -1094,7 +1098,10 @@ export function Costs({
                           },
                         ]
                       : [];
-                  const rows = [...savedRows, ...unsavedCompanyRunCap];
+                  const rows = [...savedRows, ...unsavedCompanyRunCap.map((row) =>
+                    unsavedRunCapWindow?.companyId === companyId && row.policyId.startsWith("unsaved-")
+                      ? { ...row, windowKind: unsavedRunCapWindow.windowKind }
+                      : row)];
                   if (rows.length === 0) return null;
                   return (
                     <section key={scopeType} className="space-y-3">
@@ -1115,14 +1122,18 @@ export function Costs({
                             summary={summary}
                             onWindowKindChange={
                               summary.metric === "attempted_runs"
-                                ? (windowKind, draftAmount) => policyMutation.mutate({
-                                  summary,
-                                  changes: summary.isActive
-                                    ? { amount: summary.amount, windowKind }
-                                    : summary.policyId.startsWith("unsaved-")
-                                      ? { amount: draftAmount ?? summary.amount, windowKind }
+                                ? (windowKind) => {
+                                  if (summary.policyId.startsWith("unsaved-")) {
+                                    setUnsavedRunCapWindow({ companyId: companyId!, windowKind });
+                                    return;
+                                  }
+                                  policyMutation.mutate({
+                                    summary,
+                                    changes: summary.isActive
+                                      ? { amount: summary.amount, windowKind }
                                       : { windowKind },
-                                })
+                                  });
+                                }
                                 : undefined
                             }
                             onReservationChange={(reservationCents) => policyMutation.mutate({ summary, changes: { reservationCents } })}

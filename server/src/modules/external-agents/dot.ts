@@ -379,8 +379,8 @@ function createBroker(db: Db) {
         if (!current || current.revokedAt || current.generation !== b.generation || current.status !== "ready") throw fail("Binding changed before admission.");
         const [company] = await tx.select().from(companies).where(eq(companies.id, b.companyId));
         const [agent] = await tx.select().from(agents).where(eq(agents.id, b.agentId));
-        if (company?.status !== "active" || !agent || ["paused", "terminated", "pending_approval"].includes(agent.status)
-          || await budgetServiceInTransaction(tx as unknown as Db).getInvocationBlock(b.companyId, b.agentId, { projectId })) throw fail("Company, agent, or budget authority is unavailable.");
+        if (company?.status !== "active" || !agent || ["paused", "terminated", "pending_approval"].includes(agent.status))
+          throw fail("Company, agent, or budget authority is unavailable.");
         const decision = await authorizationService(tx as unknown as Db).decide({
           actor: { type: "agent", source: "agent_jwt", companyId: b.companyId, agentId: b.agentId, onBehalfOfUserId: b.operatorId },
           action: "tasks:assign", resource: { type: "issue", companyId: b.companyId, assigneeAgentId: b.agentId, assigneeUserId: null, projectId: projectId ?? null, parentIssueId: null },
@@ -388,6 +388,7 @@ function createBroker(db: Db) {
         if (!decision.allowed) throw fail(decision.explanation);
         const [old] = await tx.select().from(issues).where(and(eq(issues.companyId, b.companyId), eq(issues.originId, originId)));
         if (old) { if (old.originFingerprint !== fingerprint) throw fail("requestId was reused with a different prompt."); return old; }
+        if (await budgetServiceInTransaction(tx as unknown as Db).getInvocationBlock(b.companyId, b.agentId, { projectId })) throw fail("Company, agent, or budget authority is unavailable.");
         const issue = await issueService(tx as unknown as Db).create(b.companyId, {
           title: `${b.providerKind === "grok_bot" ? "Grok Bot" : "Dot"} request: ${prompt.trim().split("\n")[0]!.slice(0, 120)}`, description: prompt,
           status: "todo", projectId: projectId ?? null, assigneeAgentId: b.agentId, responsibleUserId: b.operatorId, trustExplicitResponsibleUserId: true,

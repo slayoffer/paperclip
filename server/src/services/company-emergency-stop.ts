@@ -537,7 +537,7 @@ export async function emergencyStopCompany(
         // A workspace lease with writer tracking had a tracked remote process. It confirms
         // termination like any other SSH lease; only an untracked one runs nothing.
         const writerTracking = readSshInPlaceWriterTracking(current);
-        if (isWorkspaceLease({ metadata: current.metadata }) && !writerTracking) {
+        if (!writerTracking) {
           // No tracked writer record: only the pinned remote liveness probe can prove
           // that no remote command of this workspace is still alive.
           const probe = await probeLeaseRemoteLiveness(db, current);

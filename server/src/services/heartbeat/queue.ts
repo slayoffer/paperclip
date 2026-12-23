@@ -1988,11 +1988,35 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               return null;
             }
             if (!retried.allowed && retried.block) {
-              await cancelRunInternal(claimed.id, retried.block.reason, {
-                resultJson: { budgetAdmissionStop: {
-                  scopeType: retried.block.scopeType, scopeId: retried.block.scopeId,
-                  policyId: retried.block.policyId ?? null, reason: retried.block.reason.slice(0, 512),
-                } },
+              const retriedStop = {
+                scopeType: retried.block.scopeType, scopeId: retried.block.scopeId,
+                policyId: retried.block.policyId ?? null, reason: retried.block.reason.slice(0, 512),
+              };
+              const stampedRetry = await db.transaction(async tx => {
+                const open = await tx.update(budgetIncidents).set({ updatedAt: new Date() }).where(and(
+                  eq(budgetIncidents.companyId, claimed.companyId),
+                  eq(budgetIncidents.scopeType, retriedStop.scopeType),
+                  eq(budgetIncidents.scopeId, retriedStop.scopeId),
+                  eq(budgetIncidents.status, "open"),
+                  eq(budgetIncidents.thresholdType, "hard"),
+                  retriedStop.policyId ? eq(budgetIncidents.policyId, retriedStop.policyId) : undefined,
+                )).returning({ id: budgetIncidents.id });
+                if (!open.length) return false;
+                const updated = await tx.update(heartbeatRuns).set({ resultJson: sql`coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb)
+                  || jsonb_build_object('budgetAdmissionStop', jsonb_build_object('scopeType', ${retriedStop.scopeType}::text,
+                    'scopeId', ${retriedStop.scopeId}::text, 'policyId', ${retriedStop.policyId}::text,
+                    'reason', ${retriedStop.reason}::text))` })
+                  .where(and(eq(heartbeatRuns.id, claimed.id), eq(heartbeatRuns.companyId, claimed.companyId),
+                    eq(heartbeatRuns.status, claimed.status)))
+                  .returning({ id: heartbeatRuns.id });
+                return updated.length > 0;
+              });
+              if (!stampedRetry) {
+                await releaseRunClaimedJustBeforeSuppression(claimed.id);
+                return null;
+              }
+              await cancelRunInternal(claimed.id, retriedStop.reason, {
+                resultJson: { budgetAdmissionStop: retriedStop },
               });
               return null;
             }

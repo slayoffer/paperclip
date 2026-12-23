@@ -1631,7 +1631,7 @@ export function createPostgresRunDispatchAdapter(
       }
 
       const admissionBlockReason = await recheckRunBudgetReservationInTransaction(
-        tx, publications, run, input.reservationId, input.recoveryLeaseOwner,
+        tx, publications, run, input.reservationId, input.recoveryLeaseOwner, Boolean(legacyGeneration),
       );
       // Commit budget-owned hold/enforcement changes before the caller handles
       // denial. Throwing here would roll back the very stop intent we found.

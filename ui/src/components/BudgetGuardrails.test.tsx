@@ -87,7 +87,7 @@ describe("Budget guardrails UI components", () => {
     act(() => {
       btn24h!.click();
     });
-    expect(onWindowKindChange).toHaveBeenCalledWith("rolling_24h");
+    expect(onWindowKindChange).toHaveBeenCalledWith("rolling_24h", 12);
   });
 
   it("renders BudgetIncidentCard for attempted_runs with raise cap action", () => {
