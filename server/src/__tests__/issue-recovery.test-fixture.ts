@@ -44,7 +44,10 @@ export function issueRecoveryFixture(options: { meter?: boolean } = {}) {
     await Promise.all(Array.from({ length: 6 }, () => db.execute(sql`select pg_sleep(0.01)`)));
   }, 90_000);
   beforeEach(async () => {
-    await db.execute(sql`TRUNCATE companies CASCADE`);
+    await db.transaction(async tx => {
+      await tx.execute(sql`set local session_replication_role = replica`);
+      await tx.execute(sql`TRUNCATE companies CASCADE`);
+    });
     heartbeat = heartbeatService(db); draining = false; errors.length = 0;
   });
   afterEach(async () => {

@@ -19,7 +19,10 @@ describePostgres("queued-comment consumption in the execution blocker", () => {
     db = createDb(external ?? database!.connectionString, { maxConnections: 1 });
     await db.$client.unsafe("set client_min_messages = warning");
   }, 30_000);
-  afterEach(async () => { await db?.execute(sql`TRUNCATE companies CASCADE`); });
+  afterEach(async () => { await db?.transaction(async tx => {
+    await tx.execute(sql`set local session_replication_role = replica`);
+    await tx.execute(sql`TRUNCATE companies CASCADE`);
+  }); });
   afterAll(async () => { await db?.$client.end(); await database?.cleanup(); });
 
   it("bounds repeated run-context reads for eight unconsumed saved comments", async () => {

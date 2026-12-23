@@ -1236,31 +1236,6 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       return null;
     }
 
-    if (budgets.recordRunAttempt) {
-      const attemptResult = await budgets.recordRunAttempt(run.companyId, {
-        agentId: run.agentId,
-        projectId: readNonEmptyString(context.projectId),
-        heartbeatRunId: run.id,
-        triggerKind: classifyRunAttemptTrigger({
-          invocationSource: run.invocationSource,
-          triggerDetail: run.triggerDetail,
-          isRetry: run.status === "scheduled_retry" || Boolean(context.retryOfRunId),
-        }),
-      });
-      if (!attemptResult.allowed && attemptResult.block) {
-        await cancelRunInternal(run.id, attemptResult.block.reason, {
-          resultJson: {
-            budgetAdmissionStop: {
-              scopeType: attemptResult.block.scopeType,
-              scopeId: attemptResult.block.scopeId,
-              reason: attemptResult.block.reason.slice(0, 512),
-            },
-          },
-        });
-        return null;
-      }
-    }
-
     const issueId = readNonEmptyString(context.issueId);
     if (issueId && activeRunExecutions.size > 0) {
       // Native finalization publishes success before workspace synchronization,
@@ -1293,6 +1268,31 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         return null;
       }
     }
+    if (budgets.recordRunAttempt) {
+      const attemptResult = await budgets.recordRunAttempt(run.companyId, {
+        agentId: run.agentId,
+        projectId: readNonEmptyString(context.projectId),
+        heartbeatRunId: run.id,
+        triggerKind: classifyRunAttemptTrigger({
+          invocationSource: run.invocationSource,
+          triggerDetail: run.triggerDetail,
+          isRetry: run.status === "scheduled_retry" || Boolean(context.retryOfRunId),
+        }),
+      });
+      if (!attemptResult.allowed && attemptResult.block) {
+        await cancelRunInternal(run.id, attemptResult.block.reason, {
+          resultJson: {
+            budgetAdmissionStop: {
+              scopeType: attemptResult.block.scopeType,
+              scopeId: attemptResult.block.scopeId,
+              reason: attemptResult.block.reason.slice(0, 512),
+            },
+          },
+        });
+        return null;
+      }
+    }
+
     if (issueId) {
       const activePauseHold = await treeControlSvc.getActivePauseHoldGate(
         run.companyId,

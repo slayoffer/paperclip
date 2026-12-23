@@ -1,6 +1,6 @@
 import { registerTaskWatchdogWork } from "../task-watchdog-work.js";
 import { and, asc, eq, gt, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
-import { issueRecoveryActions, issueRelations, issues, type Db } from "@paperclipai/db";
+import { agentWakeupRequests, issueRecoveryActions, issueRelations, issues, type Db } from "@paperclipai/db";
 import type { createDeliveryWorkCoordinator } from "../delivery-work-coordinator.js";
 import { DELIVERY_QUEUES, type DeliveryQueue } from "../delivery-work-notifications.js";
 import { decodeIssueRecoveryHint, ISSUE_RECOVERY_BACKSTOP_MS, ISSUE_RECOVERY_FULL_BACKSTOP_MS, ISSUE_RECOVERY_RELOAD_HINT, issueRecoveryBackstopHint,
@@ -9,6 +9,7 @@ import { setDatabaseWorkReconnectHint } from "@paperclipai/db/work-signals";
 import { registerScopedDeadlineWork } from "../scoped-deadline-work.js";
 import { workSignalDebug } from "@paperclipai/db/work-signal-debug";
 import { recoveryActionSweepCondition } from "./blocker-stall-wakeups.js";
+import { dependencyReleaseRetryCondition } from "../issue-dependency-release.js";
 import { changedTaskCondition } from "./changed-tasks.js";
 import { createRecoveryPassReads, type RecoveryPassReads } from "./pass-reads.js";
 
@@ -31,6 +32,18 @@ export const resolvedDependencyCandidate = sql`exists (select 1 from ${issueRela
       on blocker.id = r.issue_id and blocker.company_id = r.company_id
       where r.company_id = ${issues.companyId} and r.related_issue_id = ${issues.id}
         and r.type = 'blocks' and blocker.status <> 'done' offset 0)`;
+
+const resolvedDependencyQueueCandidate = and(
+  resolvedDependencyCandidate,
+  or(
+    eq(issues.status, "blocked"),
+    dependencyReleaseRetryCondition(),
+    sql`exists (select 1 from ${agentWakeupRequests} w where w.company_id = ${issues.companyId}
+      and w.requested_by_actor_type = 'system' and w.requested_by_actor_id = 'blocked-dependency-release'
+      and w.status in ('pending_dependency_dispatch', 'dispatching_dependency')
+      and w.payload->>'issueId' = ${issues.id}::text offset 0)`,
+  ),
+);
 
 export function registerIssueRecoveryWork(
   db: Db,
@@ -431,10 +444,10 @@ export function registerIssueRecoveryWork(
     const retryAt = result && typeof result === "object" && "blockerStallRetryAt" in result ? result.blockerStallRetryAt : null;
     return typeof retryAt === "number" ? retryAt : null;
   });
-  const dependencies = register(DELIVERY_QUEUES.resolvedDependencies, ["blocked"], async scope => {
+  const dependencies = register(DELIVERY_QUEUES.resolvedDependencies, ["blocked", "todo"], async scope => {
     const result = await owner.dependencies(scope);
     if (result.enqueueFailed > 0) throw new Error("Resolved dependency wake remains undelivered");
-  }, resolvedDependencyCandidate);
+  }, resolvedDependencyQueueCandidate);
   const locks = register(DELIVERY_QUEUES.staleIssueLocks, null, owner.locks);
   const assignedWork = owner.assignedWork ? registerAssignedWork(owner.assignedWork) : null;
   // A reconnect can lose only another server's hints, whose writes the changed

@@ -544,12 +544,13 @@ export function AgentDetail() {
   });
 
   const budgetMutation = useMutation({
-    mutationFn: (amount: number) =>
+    mutationFn: ({ amount, metric, windowKind }: Pick<BudgetPolicySummary, "amount" | "metric" | "windowKind">) =>
       budgetsApi.upsertPolicy(resolvedCompanyId!, {
         scopeType: "agent",
         scopeId: agent?.id ?? routeAgentRef,
+        metric,
+        windowKind,
         amount,
-        windowKind: "calendar_month_utc",
       }),
     onSuccess: () => {
       if (!resolvedCompanyId) return;
@@ -1090,7 +1091,7 @@ export function AgentDetail() {
           <BudgetPolicyCard
             summary={agentBudgetSummary}
             isSaving={budgetMutation.isPending}
-            onSave={(amount) => budgetMutation.mutate(amount)}
+            onSave={(amount) => budgetMutation.mutate({ amount, metric: agentBudgetSummary.metric, windowKind: agentBudgetSummary.windowKind })}
             variant="plain"
           />
         </div>

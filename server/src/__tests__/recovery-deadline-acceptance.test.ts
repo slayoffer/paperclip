@@ -90,7 +90,10 @@ describe.skipIf(!fixtureUrl)("recovery deadline producer, proof and resumed exec
     } });
   });
   beforeEach(async () => {
-    await db.execute(sql`TRUNCATE companies CASCADE`);
+    await db.transaction(async tx => {
+      await tx.execute(sql`set local session_replication_role = replica`);
+      await tx.execute(sql`TRUNCATE companies CASCADE`);
+    });
     heartbeat = heartbeatService(db);
     owners = {}; draining = false; errors.length = 0;
     holdStartedAt = new Date(Date.now() - 1000); holdExpiresAt = new Date(Date.now() + 300_000);

@@ -37,7 +37,7 @@ export async function persistDependencyReleaseWake(tx: Db, issue: typeof issues.
 /** Dispatch only committed intents. A failed dispatch or expired lease remains recoverable. */
 export async function dispatchPendingDependencyReleaseWakes(
   db: Db, enqueueWakeup: EnqueueWakeup,
-  opts?: { companyId?: string | null; blockerIssueId?: string | null; intentId?: string },
+  opts?: { companyId?: string | null; blockerIssueId?: string | null; issueId?: string | null; intentId?: string },
 ) {
   const result = { checked: 0, healed: 0, deferredOrFailed: 0, enqueueFailed: 0, issueIds: [] as string[] };
   if (!blockedStateIntegrityEnabled()) return result;
@@ -48,6 +48,7 @@ export async function dispatchPendingDependencyReleaseWakes(
   const candidates = await db.select().from(agentWakeupRequests).where(and(
     eq(agentWakeupRequests.requestedByActorType, "system"), eq(agentWakeupRequests.requestedByActorId, actor), eligible,
     opts?.companyId ? eq(agentWakeupRequests.companyId, opts.companyId) : undefined,
+    opts?.issueId ? sql`${agentWakeupRequests.payload}->>'issueId' = ${opts.issueId}` : undefined,
     opts?.intentId ? eq(agentWakeupRequests.id, opts.intentId) : undefined,
     opts?.blockerIssueId ? sql`${agentWakeupRequests.payload}->'blockerIssueIds' ? ${opts.blockerIssueId}` : undefined,
   )).orderBy(asc(agentWakeupRequests.updatedAt), asc(agentWakeupRequests.id)).limit(500);

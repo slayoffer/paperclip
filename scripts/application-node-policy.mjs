@@ -50,8 +50,8 @@ export function applicationNodePolicy({ version, dockerfile, workflows }) {
         const toolchain = (file === ".github/workflows/release-verify.yml" && job === "runner_binaries")
           || (file === ".github/workflows/macos-runner-runtime.yml" && job === "build");
         if (toolchain) {
-          if (version !== "24.21.0" || pin !== undefined) {
-            failures.push(`${file}: ${job} must preserve its Node 24.21.0 artifact toolchain`);
+          if (version !== "24.22.1" || pin !== undefined) {
+            failures.push(`${file}: ${job} must preserve its Node 24.22.1 artifact toolchain`);
           }
         } else if (pin !== ".nvmrc" || version !== undefined) {
           failures.push(`${file}: ${job} must use node-version-file: .nvmrc without an overriding version`);

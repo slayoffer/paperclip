@@ -671,12 +671,13 @@ export function ProjectDetail() {
   }, [budgetOverview?.policies, project, resolvedCompanyId, routeProjectRef]);
 
   const budgetMutation = useMutation({
-    mutationFn: (amount: number) =>
+    mutationFn: ({ amount, metric, windowKind }: Pick<BudgetPolicySummary, "amount" | "metric" | "windowKind">) =>
       budgetsApi.upsertPolicy(resolvedCompanyId!, {
         scopeType: "project",
         scopeId: project?.id ?? routeProjectRef,
+        metric,
+        windowKind,
         amount,
-        windowKind: "lifetime",
       }),
     onSuccess: () => {
       if (!resolvedCompanyId) return;
@@ -963,7 +964,7 @@ export function ProjectDetail() {
             summary={projectBudgetSummary}
             variant="plain"
             isSaving={budgetMutation.isPending}
-            onSave={(amount) => budgetMutation.mutate(amount)}
+            onSave={(amount) => budgetMutation.mutate({ amount, metric: projectBudgetSummary.metric, windowKind: projectBudgetSummary.windowKind })}
           />
         </div>
       ) : null}

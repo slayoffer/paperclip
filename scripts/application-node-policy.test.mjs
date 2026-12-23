@@ -65,7 +65,7 @@ test("a cached-major setup or an override cannot silently replace the pin", () =
 });
 
 test("only the separate Runner producer retains its artifact toolchain", () => {
-  const source = workflow({ "node-version": "24.21.0" }).replace("  tests:", "  runner_binaries:");
+  const source = workflow({ "node-version": "24.22.1" }).replace("  tests:", "  runner_binaries:");
   assert.deepEqual(applicationNodePolicy({ ...fixture(), workflows: {
     ".github/workflows/release-verify.yml": source,
   } }), []);

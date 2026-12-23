@@ -2,6 +2,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { expect, it } from "vitest";
 import { issueRelations, issues } from "@paperclipai/db";
 import { resolvedDependencyCandidate } from "../services/recovery/work.js";
+import { queryResolvedDependencyCandidates } from "../services/recovery/resolved-dependency-candidates.js";
 import { describeIssueRecovery, issueRecoveryFixture } from "./issue-recovery.test-fixture.js";
 
 const earlierPredicate = sql`exists (select 1 from ${issueRelations} r where r.company_id = ${issues.companyId}
@@ -39,6 +40,21 @@ describeIssueRecovery("resolved dependency candidates", () => {
     const current = await candidates(f.companyId, resolvedDependencyCandidate);
     expect(current).toEqual(await candidates(f.companyId, earlierPredicate));
     expect(current).toHaveLength(10);
+  });
+  it("finds a targeted issue even after more than one page of earlier candidates", async () => {
+    const f = await state.fixture();
+    await blockedGraph(f.companyId, f.agentId, 500);
+    const doneBlocker = await state.db.insert(issues).values({
+      companyId: f.companyId, title: "Done blocker for target", status: "done",
+    }).returning({ id: issues.id });
+    const targetId = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+    await state.db.insert(issues).values({ id: targetId, companyId: f.companyId,
+      title: "Targeted dependent", status: "blocked", assigneeAgentId: f.agentId });
+    await state.db.insert(issueRelations).values({ companyId: f.companyId,
+      issueId: doneBlocker[0].id, relatedIssueId: targetId, type: "blocks" });
+    const rows = await queryResolvedDependencyCandidates(state.db,
+      { companyId: f.companyId, issueId: targetId }, null);
+    expect(rows.map(row => row.id)).toEqual([targetId]);
   });
   it("probes the relations of each task, whatever the planner statistics say", async () => {
     const small = await state.fixture();

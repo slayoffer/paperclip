@@ -26,6 +26,7 @@ const support = await getEmbeddedPostgresTestSupport();
   }, 60_000);
   afterEach(async () => { await db.transaction(async tx => {
     await tx.execute(sql`SET LOCAL client_min_messages = warning`);
+    await tx.execute(sql`set local session_replication_role = replica`);
     await tx.execute(sql`TRUNCATE companies CASCADE`);
   }); });
   afterAll(async () => { await database?.cleanup(); });
